@@ -28,6 +28,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.R
+import com.example.data.model.OfficeSettingsEntity
 import com.example.data.model.StudentEntity
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -159,7 +160,7 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                     longitude = todayAttendance?.longitude ?: 0.0,
                     selfieUri = todayAttendance?.selfieUri ?: "",
                     workedMinutes = todayAttendance?.workedMinutes ?: 0,
-                    allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: 10.0,
+                    allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
                     holidayReason = holidayReason,
                     markButtonTestTag = "button_mark_employee_attendance",
                     clockOutButtonTestTag = "button_clock_out_employee",

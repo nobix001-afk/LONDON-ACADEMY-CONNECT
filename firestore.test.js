@@ -307,3 +307,65 @@ test("Audit logs: append-only (create succeeds, update and delete denied)", asyn
   await assertFails(logRef.update({ action: "TAMPERED" }));
   await assertFails(logRef.delete());
 });
+
+test("Student Interviews: owner CRUD succeeds; invalid status, ghost fields, immutable mutation & cross-user fail", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const bobDb = testEnv.authenticatedContext(BOB_UID).firestore();
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  const interviewRef = aliceDb.collection("users").doc(ALICE_UID).collection("student_interviews").doc("INT_1001");
+
+  // Valid create
+  await assertSucceeds(interviewRef.set({
+    interviewId: "INT_1001",
+    admissionNo: "LA10025",
+    studentName: "Rahul Kumar",
+    courseName: "Full Stack Web Development",
+    companyName: "TCS Digital",
+    jobRole: "Junior Developer",
+    interviewDate: "2026-11-25",
+    interviewLocation: "Noida Sector 62",
+    status: "SCHEDULED",
+    remarks: "Round 1 technical interview",
+    addedBy: "ADMIN",
+    createdAt: serverTimestamp(),
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Owner read & list
+  await assertSucceeds(interviewRef.get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("student_interviews").get());
+
+  // Valid update (status + remarks)
+  await assertSucceeds(interviewRef.update({
+    status: "SELECTED",
+    remarks: "Offer letter received",
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Invalid status rejected
+  await assertFails(interviewRef.update({
+    status: "HIRED_MAGIC",
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Immutable admissionNo change rejected
+  await assertFails(interviewRef.update({
+    admissionNo: "LA99999",
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Extra/ghost field rejected
+  await assertFails(interviewRef.update({
+    secretSalary: 999999,
+    updatedAt: serverTimestamp(),
+  }));
+
+  // Cross-user and unauthenticated access denied
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("student_interviews").doc("INT_1001").get());
+  await assertFails(bobDb.collection("users").doc(ALICE_UID).collection("student_interviews").doc("INT_1001").delete());
+  await assertFails(unauthDb.collection("users").doc(ALICE_UID).collection("student_interviews").get());
+
+  // Owner delete succeeds
+  await assertSucceeds(interviewRef.delete());
+});
+

@@ -254,6 +254,50 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                 .get()
                 .await()
             instSnap.documents.forEach { it.reference.delete().await() }
+            val interviewSnap = userDoc(userId).collection("student_interviews")
+                .whereEqualTo("admissionNo", admissionNo)
+                .get()
+                .await()
+            interviewSnap.documents.forEach { it.reference.delete().await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.DELETE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    // Student Interviews / Placements
+    fun observeStudentInterviews(userId: String): Flow<List<FirestoreStudentInterview>> =
+        userDoc(userId).collection("student_interviews").snapshots().map { snapshot ->
+            snapshot.toObjects(FirestoreStudentInterview::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+        }
+
+    suspend fun saveStudentInterview(userId: String, interview: StudentInterviewEntity): Result<String> {
+        val docModel = interview.toFirestoreDoc()
+        val docRef = userDoc(userId).collection("student_interviews").document(docModel.id)
+        return try {
+            val snap = docRef.get().await()
+            if (snap.exists()) {
+                docRef.update(docModel.toUpdateMap()).await()
+            } else {
+                docRef.set(docModel.toCreateMap()).await()
+            }
+            Result.success(docModel.id)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.WRITE, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun deleteStudentInterview(userId: String, interviewId: String): Result<Unit> {
+        val docId = sanitizeFirestoreId(interviewId, "int")
+        val docRef = userDoc(userId).collection("student_interviews").document(docId)
+        return try {
+            docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e

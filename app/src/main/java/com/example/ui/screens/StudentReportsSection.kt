@@ -443,13 +443,15 @@ fun StudentDetailReportDialog(
     val allStudentAttendance by viewModel.allStudentAttendance.collectAsState()
     val allPayments by viewModel.allPayments.collectAsState()
     val allInstallments by viewModel.allInstallments.collectAsState()
+    val allInterviews by viewModel.allStudentInterviews.collectAsState()
     val holidays by viewModel.allHolidays.collectAsState()
     val officeSettings by viewModel.officeSettings.collectAsState()
 
     var selectedMonth by remember { mutableStateOf(initialMonthFilter) }
-    var detailTab by remember { mutableIntStateOf(0) } // 0 = Attendance & Hours, 1 = Fee Payment Days
+    var detailTab by remember { mutableIntStateOf(0) } // 0 = Attendance & Hours, 1 = Fee Payment Days, 2 = Interviews
     var editingRecord by remember { mutableStateOf<StudentAttendanceEntity?>(null) }
     var showAddEntryDialog by remember { mutableStateOf(false) }
+    var showInterviewsDialog by remember { mutableStateOf(false) }
     var viewingReceipt by remember { mutableStateOf<FeePaymentEntity?>(null) }
 
     val availableMonths = remember(allStudentAttendance, allPayments) { viewModel.getAvailableReportMonths() }
@@ -458,6 +460,9 @@ fun StudentDetailReportDialog(
     }
     val allTimePaymentsCount = remember(allPayments, student) {
         allPayments.count { it.admissionNo == student.admissionNo }
+    }
+    val studentInterviews = remember(allInterviews, student.admissionNo) {
+        allInterviews.filter { it.admissionNo == student.admissionNo }
     }
 
     Dialog(
@@ -569,6 +574,11 @@ fun StudentDetailReportDialog(
                                     accent = if (report.pendingFees > 0) TertiaryAmber else SuccessGreen,
                                     modifier = Modifier.fillMaxWidth()
                                 )
+                                StudentInterviewSummaryStrip(
+                                    interviews = studentInterviews,
+                                    onManageClick = { showInterviewsDialog = true },
+                                    modifier = Modifier.testTag("report_dialog_interview_strip")
+                                )
                             }
                         }
                     }
@@ -609,6 +619,25 @@ fun StudentDetailReportDialog(
                                 Text("Share Excel", fontSize = 12.sp)
                             }
                         }
+                        if (!hideFees) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            FilledTonalButton(
+                                onClick = { showInterviewsDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("dialog_manage_interviews_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.WorkOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (studentInterviews.isEmpty()) "+ Add Interview Details" else "Manage Student Interviews (${studentInterviews.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
                         if (onRemove != null && !hideFees) {
                             Spacer(modifier = Modifier.height(6.dp))
                             OutlinedButton(
@@ -628,7 +657,7 @@ fun StudentDetailReportDialog(
                         }
                     }
 
-                    // Sub-tabs: Daily Attendance & Hours (vs Fee Payment Days if not hidden)
+                    // Sub-tabs: Daily Attendance & Hours, Fee Paid Days, Interviews
                     if (!hideFees) {
                         item {
                             TabRow(
@@ -638,12 +667,17 @@ fun StudentDetailReportDialog(
                                 Tab(
                                     selected = detailTab == 0,
                                     onClick = { detailTab = 0 },
-                                    text = { Text("Attendance & Hours (${report.records.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                    text = { Text("Attendance (${report.records.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
                                 )
                                 Tab(
                                     selected = detailTab == 1,
                                     onClick = { detailTab = 1 },
-                                    text = { Text("Fee Paid Days (${report.payments.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                                    text = { Text("Fees (${report.payments.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
+                                )
+                                Tab(
+                                    selected = detailTab == 2,
+                                    onClick = { detailTab = 2 },
+                                    text = { Text("Interviews (${studentInterviews.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold) }
                                 )
                             }
                         }
@@ -671,7 +705,7 @@ fun StudentDetailReportDialog(
                                 )
                             }
                         }
-                    } else {
+                    } else if (detailTab == 1) {
                         if (report.payments.isEmpty()) {
                             item {
                                 EmptyStateView(
@@ -710,6 +744,24 @@ fun StudentDetailReportDialog(
                                 }
                             }
                         }
+                    } else {
+                        if (studentInterviews.isEmpty()) {
+                            item {
+                                EmptyStateView(
+                                    icon = Icons.Default.WorkOutline,
+                                    message = "No interviews recorded yet. Tap '+ Add Interview Details' above."
+                                )
+                            }
+                        } else {
+                            items(studentInterviews, key = { it.interviewId }) { iv ->
+                                StudentInterviewItemCard(
+                                    interview = iv,
+                                    readOnly = false,
+                                    onEdit = { showInterviewsDialog = true },
+                                    onDelete = { viewModel.deleteStudentInterview(iv) }
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -733,6 +785,14 @@ fun StudentDetailReportDialog(
             payment = receipt,
             student = student,
             onDismiss = { viewingReceipt = null }
+        )
+    }
+
+    if (showInterviewsDialog) {
+        StudentInterviewsDialog(
+            student = student,
+            viewModel = viewModel,
+            onDismiss = { showInterviewsDialog = false }
         )
     }
 }

@@ -174,11 +174,15 @@ data class OfficeSettingsEntity(
     val officeName: String = "Main Campus",
     val latitude: Double = 28.6139,
     val longitude: Double = 77.2090,
-    val allowedRadiusMeters: Double = 10.0,
+    val allowedRadiusMeters: Double = DEFAULT_GEOFENCE_RADIUS_METERS,
     val weeklyOff: String = "SUNDAY", // "SUNDAY" or "SAT_SUN"
     val standardDailyHours: Double = 8.0,
     val standardStudentDailyHours: Double = 2.0
-)
+) {
+    companion object {
+        const val DEFAULT_GEOFENCE_RADIUS_METERS: Double = 50.0
+    }
+}
 
 @Entity(tableName = "employee_categories")
 data class EmployeeCategoryEntity(
@@ -258,4 +262,21 @@ data class BranchEntity(
     val addedBy: String = "ADMIN",
     val createdAt: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "student_interviews")
+data class StudentInterviewEntity(
+    @PrimaryKey val interviewId: String,
+    val admissionNo: String,
+    val studentName: String,
+    val courseName: String = "",
+    val companyName: String,
+    val jobRole: String = "",
+    val interviewDate: String, // YYYY-MM-DD
+    val interviewLocation: String = "",
+    val status: String = "SCHEDULED", // SCHEDULED, ATTENDED, SELECTED, REJECTED, PENDING
+    val remarks: String = "",
+    val addedBy: String = "ADMIN",
+    val createdAt: Long = System.currentTimeMillis()
+)
+
 

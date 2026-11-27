@@ -234,6 +234,22 @@ service cloud.firestore {
              isValidTimestamp(data.createdAt);
     }
 
+    function isValidStudentInterview(data) {
+      return data.interviewId is string && data.interviewId.size() >= 1 && data.interviewId.size() <= 80 &&
+             data.admissionNo is string && data.admissionNo.size() >= 1 && data.admissionNo.size() <= 60 &&
+             data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140 &&
+             data.interviewDate is string && data.interviewDate.size() >= 1 && data.interviewDate.size() <= 20 &&
+             data.status is string && data.status in ['SCHEDULED', 'ATTENDED', 'SELECTED', 'REJECTED', 'PENDING'] &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 80 &&
+             isOptionalString(data, 'courseName', 120) &&
+             isOptionalString(data, 'jobRole', 120) &&
+             isOptionalString(data, 'interviewLocation', 200) &&
+             isOptionalString(data, 'remarks', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             (!('updatedAt' in data) || data.updatedAt == null || isValidTimestamp(data.updatedAt));
+    }
+
     // 1. Authenticated User Root Profile
     match /users/{userId} {
       allow get, list: if isOwner(userId);
@@ -435,6 +451,23 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['actorId', 'role', 'action', 'details', 'date', 'time', 'deviceInfo', 'createdAt']) &&
                          isValidAuditLog(incoming());
         allow update, delete: if false;
+      }
+
+      // 14. Student Interviews / Placements
+      match /student_interviews/{interviewId} {
+        allow get: if isOwner(userId) && isValidId(interviewId);
+        allow list: if isOwner(userId);
+        allow create: if isOwner(userId) && isValidId(interviewId) &&
+                         incoming().keys().hasAll(['interviewId', 'admissionNo', 'studentName', 'companyName', 'interviewDate', 'status', 'addedBy', 'createdAt']) &&
+                         incoming().keys().hasOnly(['interviewId', 'admissionNo', 'studentName', 'courseName', 'companyName', 'jobRole', 'interviewDate', 'interviewLocation', 'status', 'remarks', 'addedBy', 'createdAt', 'updatedAt']) &&
+                         isValidStudentInterview(incoming());
+        allow update: if isOwner(userId) && isValidId(interviewId) &&
+                         isValidStudentInterview(incoming()) &&
+                         incoming().interviewId == existing().interviewId &&
+                         incoming().admissionNo == existing().admissionNo &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['studentName', 'courseName', 'companyName', 'jobRole', 'interviewDate', 'interviewLocation', 'status', 'remarks', 'addedBy', 'updatedAt']);
+        allow delete: if isOwner(userId) && isValidId(interviewId);
       }
     }
   }

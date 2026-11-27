@@ -7,20 +7,26 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface AppDao {
     // Users
-    @Query("SELECT * FROM users WHERE userId = :userId AND password = :password AND isActive = 1 LIMIT 1")
-    suspend fun login(userId: String, password: String): UserEntity?
+    @Query("SELECT * FROM users WHERE userId = :userId AND isActive = 1 LIMIT 1")
+    suspend fun getActiveUserById(userId: String): UserEntity?
 
     @Query("SELECT * FROM users WHERE userId = :userId LIMIT 1")
     suspend fun getUserById(userId: String): UserEntity?
 
-    @Query("SELECT * FROM users WHERE userId = :userId AND contactNo = :contactNo LIMIT 1")
-    suspend fun getUserByContact(userId: String, contactNo: String): UserEntity?
+    @Query("SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND isActive = 1")
+    suspend fun getAdminCount(): Int
+
+    @Query("SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND isActive = 1")
+    fun getAdminCountFlow(): Flow<Int>
+
+    @Query("SELECT * FROM users WHERE role = 'ADMIN' AND isActive = 1")
+    suspend fun getActiveAdmins(): List<UserEntity>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertUser(user: UserEntity)
 
-    @Query("UPDATE users SET password = :newPassword WHERE userId = :userId")
-    suspend fun updatePassword(userId: String, newPassword: String)
+    @Query("UPDATE users SET password = :newPasswordHash, isActive = 1 WHERE userId = :userId")
+    suspend fun updatePasswordHashAndActivate(userId: String, newPasswordHash: String)
 
     @Query("SELECT * FROM users")
     fun getAllUsersFlow(): Flow<List<UserEntity>>
@@ -241,4 +247,26 @@ interface AppDao {
 
     @Query("DELETE FROM branches WHERE branchName = :branchName")
     suspend fun deleteBranch(branchName: String)
+
+    // Student Interviews / Placements
+    @Query("SELECT * FROM student_interviews ORDER BY interviewDate DESC, createdAt DESC")
+    fun getAllStudentInterviewsFlow(): Flow<List<StudentInterviewEntity>>
+
+    @Query("SELECT * FROM student_interviews WHERE admissionNo = :admissionNo ORDER BY interviewDate DESC, createdAt DESC")
+    fun getInterviewsForStudentFlow(admissionNo: String): Flow<List<StudentInterviewEntity>>
+
+    @Query("SELECT * FROM student_interviews WHERE interviewId = :interviewId LIMIT 1")
+    suspend fun getStudentInterviewById(interviewId: String): StudentInterviewEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertStudentInterview(interview: StudentInterviewEntity)
+
+    @Update
+    suspend fun updateStudentInterview(interview: StudentInterviewEntity)
+
+    @Query("DELETE FROM student_interviews WHERE interviewId = :interviewId")
+    suspend fun deleteStudentInterview(interviewId: String)
+
+    @Query("DELETE FROM student_interviews WHERE admissionNo = :admissionNo")
+    suspend fun deleteInterviewsForStudent(admissionNo: String)
 }

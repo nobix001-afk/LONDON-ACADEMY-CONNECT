@@ -23,6 +23,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.model.FeePaymentEntity
+import com.example.data.model.OfficeSettingsEntity
 import com.example.ui.components.*
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
@@ -43,6 +44,7 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
     val notifications by viewModel.allNotifications.collectAsState()
     val officeSettings by viewModel.officeSettings.collectAsState()
     val allHolidays by viewModel.allHolidays.collectAsState()
+    val allInterviews by viewModel.allStudentInterviews.collectAsState()
     var viewingReceipt by remember { mutableStateOf<FeePaymentEntity?>(null) }
 
     val student = currentStudent
@@ -56,6 +58,7 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
     val myPayments = allPayments.filter { it.admissionNo == student.admissionNo }
     val myInstallments = allInstallments.filter { it.admissionNo == student.admissionNo }.sortedBy { it.installmentNumber }
     val myAttendance = allStudentAttendance.filter { it.admissionNo == student.admissionNo }
+    val myInterviews = allInterviews.filter { it.admissionNo == student.admissionNo }
     val myNotices = notifications.filter {
         it.targetType == "ALL_STUDENTS" ||
         it.targetType == "COURSE" && it.targetValue == student.courseName ||
@@ -201,7 +204,7 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                 longitude = todayStudentAttendance?.longitude ?: 0.0,
                                 selfieUri = todayStudentAttendance?.selfieUri ?: "",
                                 workedMinutes = todayStudentAttendance?.workedMinutes ?: 0,
-                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: 10.0,
+                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
                                 holidayReason = holidayReason,
                                 markButtonTestTag = "button_mark_student_attendance",
                                 clockOutButtonTestTag = "button_clock_out_student",
@@ -272,6 +275,28 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                         }
 
                         item {
+                            SectionHeader(
+                                title = "My Interviews & Placements (${myInterviews.size})",
+                                subtitle = "Companies & interviews arranged by London Academy"
+                            )
+                        }
+                        if (myInterviews.isEmpty()) {
+                            item {
+                                EmptyStateView(
+                                    icon = Icons.Default.WorkOutline,
+                                    message = "No interviews scheduled yet"
+                                )
+                            }
+                        } else {
+                            items(myInterviews, key = { it.interviewId }) { iv ->
+                                StudentInterviewItemCard(
+                                    interview = iv,
+                                    readOnly = true
+                                )
+                            }
+                        }
+
+                        item {
                             SectionHeader(title = "Recent Notices")
                         }
                         if (myNotices.isEmpty()) {
@@ -310,7 +335,7 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                 longitude = todayStudentAttendance?.longitude ?: 0.0,
                                 selfieUri = todayStudentAttendance?.selfieUri ?: "",
                                 workedMinutes = todayStudentAttendance?.workedMinutes ?: 0,
-                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: 10.0,
+                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
                                 holidayReason = holidayReason,
                                 markButtonTestTag = "button_mark_student_attendance_tab",
                                 clockOutButtonTestTag = "button_clock_out_student_tab",

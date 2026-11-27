@@ -27,6 +27,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import com.example.data.PasswordHasher
 import com.example.ui.theme.ErrorRed
 import com.example.ui.theme.PrimaryBlue
 import com.example.ui.theme.SecondaryTeal
@@ -159,8 +160,26 @@ fun StudentRegistrationDialog(
 
     // 4. Student Login Credentials
     var studentUserId by remember { mutableStateOf("") }
-    var studentPassword by remember { mutableStateOf("stud123") }
+    var studentPassword by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
+
+    // 5. Optional Interview / Placement Details at Admission
+    data class DraftInterview(
+        val companyName: String,
+        val jobRole: String,
+        val interviewDate: String,
+        val interviewLocation: String,
+        val status: String,
+        val remarks: String
+    )
+    var showInterviewEntry by remember { mutableStateOf(false) }
+    var draftCompany by remember { mutableStateOf("") }
+    var draftRole by remember { mutableStateOf("") }
+    var draftInterviewDate by remember { mutableStateOf(today) }
+    var draftLocation by remember { mutableStateOf("") }
+    var draftStatus by remember { mutableStateOf("SCHEDULED") }
+    var draftRemarks by remember { mutableStateOf("") }
+    val pendingInterviews = remember { mutableStateListOf<DraftInterview>() }
 
     LaunchedEffect(admissionNo) {
         if (studentUserId.isEmpty() && admissionNo.isNotEmpty()) {
@@ -810,13 +829,196 @@ fun StudentRegistrationDialog(
 
                     OutlinedTextField(
                         value = studentPassword,
-                        onValueChange = { studentPassword = it },
+                        onValueChange = {
+                            studentPassword = it
+                            errorMessage = null
+                        },
                         label = { Text("Password *") },
-                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("Min 8 chars, letters & numbers") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("input_student_password"),
                         visualTransformation = PasswordVisualTransformation(),
                         singleLine = true,
                         leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) }
                     )
+
+                    HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+                    // 5. Interview / Placement Details (Optional)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            "5. Interview / Placement Details (Optional)",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp,
+                            color = PrimaryBlue
+                        )
+                        TextButton(
+                            onClick = { showInterviewEntry = !showInterviewEntry },
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("reg_toggle_interview_section_button")
+                        ) {
+                            Icon(
+                                if (showInterviewEntry) Icons.Default.ExpandLess else Icons.Default.AddCircleOutline,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                if (showInterviewEntry) "Hide" else "+ Add Interview",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (pendingInterviews.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            pendingInterviews.forEachIndexed { idx, draft ->
+                                Surface(
+                                    color = PrimaryBlue.copy(alpha = 0.08f),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${draft.companyName}${if (draft.jobRole.isNotBlank()) " • ${draft.jobRole}" else ""}",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            Text(
+                                                text = "${draft.interviewDate} • ${interviewStatusLabel(draft.status)}${if (draft.interviewLocation.isNotBlank()) " • ${draft.interviewLocation}" else ""}",
+                                                fontSize = 10.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { pendingInterviews.removeAt(idx) },
+                                            modifier = Modifier.size(48.dp)
+                                        ) {
+                                            Icon(Icons.Default.DeleteOutline, contentDescription = "Remove Interview Draft", tint = ErrorRed)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (showInterviewEntry) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = "Mention companies/interviews this student is being sent to:",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                OutlinedTextField(
+                                    value = draftCompany,
+                                    onValueChange = { draftCompany = it },
+                                    label = { Text("Company / Organization Name") },
+                                    placeholder = { Text("e.g., TCS, HDFC Bank, Concentrix") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("reg_input_interview_company"),
+                                    singleLine = true,
+                                    leadingIcon = { Icon(Icons.Default.Business, contentDescription = null) }
+                                )
+                                OutlinedTextField(
+                                    value = draftRole,
+                                    onValueChange = { draftRole = it },
+                                    label = { Text("Job Role / Position") },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("reg_input_interview_role"),
+                                    singleLine = true
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    OutlinedTextField(
+                                        value = draftInterviewDate,
+                                        onValueChange = { draftInterviewDate = it },
+                                        label = { Text("Interview Date") },
+                                        placeholder = { Text("YYYY-MM-DD") },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true
+                                    )
+                                    OutlinedTextField(
+                                        value = draftLocation,
+                                        onValueChange = { draftLocation = it },
+                                        label = { Text("Location / Mode") },
+                                        placeholder = { Text("Noida / Online") },
+                                        modifier = Modifier.weight(1f),
+                                        singleLine = true
+                                    )
+                                }
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(INTERVIEW_STATUS_OPTIONS) { st ->
+                                        FilterChip(
+                                            selected = draftStatus == st,
+                                            onClick = { draftStatus = st },
+                                            label = { Text(interviewStatusLabel(st), fontSize = 11.sp) }
+                                        )
+                                    }
+                                }
+                                OutlinedTextField(
+                                    value = draftRemarks,
+                                    onValueChange = { draftRemarks = it },
+                                    label = { Text("Remarks / Notes") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    maxLines = 2
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        if (draftCompany.isNotBlank()) {
+                                            pendingInterviews.add(
+                                                DraftInterview(
+                                                    companyName = draftCompany.trim(),
+                                                    jobRole = draftRole.trim(),
+                                                    interviewDate = draftInterviewDate.trim().ifBlank { today },
+                                                    interviewLocation = draftLocation.trim(),
+                                                    status = draftStatus,
+                                                    remarks = draftRemarks.trim()
+                                                )
+                                            )
+                                            draftCompany = ""
+                                            draftRole = ""
+                                            draftInterviewDate = today
+                                            draftLocation = ""
+                                            draftStatus = "SCHEDULED"
+                                            draftRemarks = ""
+                                        }
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("reg_add_interview_draft_button"),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Add Interview to Admission", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                }
+                            }
+                        }
+                    }
 
                     if (errorMessage != null) {
                         Text(
@@ -834,6 +1036,11 @@ fun StudentRegistrationDialog(
                     onClick = {
                         if (name.isBlank() || contact.isBlank() || admissionNo.isBlank() || studentUserId.isBlank() || effectiveCourseName.isBlank() || duration.isBlank() || doj.isBlank()) {
                             errorMessage = "Please fill all required fields marked with *"
+                            return@Button
+                        }
+                        val pwdError = PasswordHasher.validateStrength(studentPassword)
+                        if (pwdError != null) {
+                            errorMessage = pwdError
                             return@Button
                         }
                         if (totalFees <= 0.0) {
@@ -879,6 +1086,34 @@ fun StudentRegistrationDialog(
                             nextDueDate = nextDueDate
                         ) { success, msg ->
                             if (success) {
+                                val allDrafts = buildList {
+                                    addAll(pendingInterviews)
+                                    if (draftCompany.isNotBlank()) {
+                                        add(
+                                            DraftInterview(
+                                                companyName = draftCompany.trim(),
+                                                jobRole = draftRole.trim(),
+                                                interviewDate = draftInterviewDate.trim().ifBlank { today },
+                                                interviewLocation = draftLocation.trim(),
+                                                status = draftStatus,
+                                                remarks = draftRemarks.trim()
+                                            )
+                                        )
+                                    }
+                                }
+                                allDrafts.forEach { iv ->
+                                    viewModel.saveStudentInterview(
+                                        admissionNo = admissionNo.trim(),
+                                        studentName = name.trim(),
+                                        courseName = effectiveCourseName,
+                                        companyName = iv.companyName,
+                                        jobRole = iv.jobRole,
+                                        interviewDate = iv.interviewDate,
+                                        interviewLocation = iv.interviewLocation,
+                                        status = iv.status,
+                                        remarks = iv.remarks
+                                    )
+                                }
                                 onDismiss()
                             } else {
                                 errorMessage = msg

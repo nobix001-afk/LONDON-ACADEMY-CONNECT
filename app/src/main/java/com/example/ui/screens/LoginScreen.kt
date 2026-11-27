@@ -38,7 +38,9 @@ import com.example.R
 import com.example.data.AppUpdateCheckResult
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateInfo
+import com.example.data.PasswordHasher
 import com.example.data.firebase.GoogleAuthManager
+import com.example.data.firebase.GoogleSignInResult
 import com.example.ui.components.AppUpdateDialog
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
@@ -50,6 +52,7 @@ fun LoginScreen(viewModel: EduViewModel) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val cloudSyncStatus by viewModel.cloudSyncStatus.collectAsStateWithLifecycle()
+    val hasAdminAccount by viewModel.hasAdminAccount.collectAsStateWithLifecycle()
 
     var userId by remember { mutableStateOf("") }
     var password by remember { mutableStateOf("") }
@@ -59,6 +62,17 @@ fun LoginScreen(viewModel: EduViewModel) {
     var showFirebaseDialog by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
+
+    // First-run Administrator Setup state (when no Admin account exists yet)
+    var setupAdminId by remember { mutableStateOf("admin") }
+    var setupAdminName by remember(viewModel.firebaseDisplayName) {
+        mutableStateOf(viewModel.firebaseDisplayName.ifBlank { "" })
+    }
+    var setupAdminContact by remember { mutableStateOf("") }
+    var setupAdminPassword by remember { mutableStateOf("") }
+    var setupAdminConfirmPassword by remember { mutableStateOf("") }
+    var setupPasswordVisible by remember { mutableStateOf(false) }
+    var setupError by remember { mutableStateOf<String?>(null) }
 
     val scrollState = rememberScrollState()
 
@@ -212,7 +226,7 @@ fun LoginScreen(viewModel: EduViewModel) {
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Card Container
+            // Card Container: First-Run Admin Setup OR Standard Portal Sign In
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -223,197 +237,278 @@ fun LoginScreen(viewModel: EduViewModel) {
                 ),
                 elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
             ) {
-                Column(
-                    modifier = Modifier
-                        .padding(24.dp)
-                        .fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Sign In",
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "Enter your User ID and password to access your role dashboard",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
-
-                    OutlinedTextField(
-                        value = userId,
-                        onValueChange = { userId = it },
-                        label = { Text("User ID") },
-                        placeholder = { Text("e.g. admin or emp01") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("login_userid_input"),
-                        singleLine = true,
-                        leadingIcon = {
-                            Icon(Icons.Default.Person, contentDescription = null, tint = PrimaryBlue)
-                        },
-                        shape = RoundedCornerShape(12.dp)
-                    )
-
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    OutlinedTextField(
-                        value = password,
-                        onValueChange = { password = it },
-                        label = { Text("Password") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("login_password_input"),
-                        singleLine = true,
-                        visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                        leadingIcon = {
-                            Icon(Icons.Default.Lock, contentDescription = null, tint = PrimaryBlue)
-                        },
-                        trailingIcon = {
-                            val image = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff
-                            IconButton(onClick = { passwordVisible = !passwordVisible }) {
-                                Icon(image, contentDescription = "Toggle password visibility")
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp)
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 8.dp),
-                        horizontalArrangement = Arrangement.End
-                    ) {
-                        Text(
-                            text = "Forgot Password?",
-                            color = PrimaryBlue,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
+                when (hasAdminAccount) {
+                    null -> {
+                        Box(
                             modifier = Modifier
-                                .clickable { showForgotPasswordDialog = true }
-                                .padding(vertical = 4.dp)
-                                .testTag("button_forgot_password")
-                        )
+                                .fillMaxWidth()
+                                .padding(32.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            CircularProgressIndicator(color = PrimaryBlue)
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Button(
-                        onClick = {
-                            if (userId.isNotBlank() && password.isNotBlank()) {
-                                viewModel.login(userId, password)
-                            } else {
-                                viewModel.showMessage("Please enter both User ID and Password", isError = true)
+                    false -> {
+                        Column(
+                            modifier = Modifier
+                                .padding(24.dp)
+                                .fillMaxWidth()
+                                .testTag("first_run_admin_setup_card"),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.AdminPanelSettings,
+                                    contentDescription = null,
+                                    tint = PrimaryBlue,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "First-Time Admin Setup",
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
                             }
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("login_submit_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
-                    ) {
-                        Text(
-                            text = "Login to Portal",
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Text(
+                                text = "Create your private Administrator credentials to secure this London Academy workspace. Passwords are stored using salted PBKDF2-SHA256 hashing.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            OutlinedTextField(
+                                value = setupAdminName,
+                                onValueChange = { setupAdminName = it },
+                                label = { Text("Administrator Full Name *") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("setup_admin_name_input"),
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Default.Badge, contentDescription = null, tint = PrimaryBlue) },
+                                shape = RoundedCornerShape(12.dp)
+                            )
+
+                            OutlinedTextField(
+                                value = setupAdminId,
+                                onValueChange = { setupAdminId = it },
+                                label = { Text("Admin User ID *") },
+                                placeholder = { Text("e.g. admin") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("setup_admin_userid_input"),
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Default.Person, contentDescription = null, tint = PrimaryBlue) },
+                                shape = RoundedCornerShape(12.dp)
+                            )
+
+                            OutlinedTextField(
+                                value = setupAdminContact,
+                                onValueChange = { setupAdminContact = it },
+                                label = { Text("Official Contact Number") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("setup_admin_contact_input"),
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
+                                singleLine = true,
+                                leadingIcon = { Icon(Icons.Default.Phone, contentDescription = null, tint = PrimaryBlue) },
+                                shape = RoundedCornerShape(12.dp)
+                            )
+
+                            OutlinedTextField(
+                                value = setupAdminPassword,
+                                onValueChange = { setupAdminPassword = it },
+                                label = { Text("Create Strong Password *") },
+                                placeholder = { Text("Min 8 chars with letters & numbers") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("setup_admin_password_input"),
+                                singleLine = true,
+                                visualTransformation = if (setupPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null, tint = PrimaryBlue) },
+                                trailingIcon = {
+                                    IconButton(onClick = { setupPasswordVisible = !setupPasswordVisible }) {
+                                        Icon(
+                                            if (setupPasswordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff,
+                                            contentDescription = "Toggle password visibility"
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp)
+                            )
+
+                            OutlinedTextField(
+                                value = setupAdminConfirmPassword,
+                                onValueChange = { setupAdminConfirmPassword = it },
+                                label = { Text("Confirm Password *") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("setup_admin_confirm_password_input"),
+                                singleLine = true,
+                                visualTransformation = if (setupPasswordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                leadingIcon = { Icon(Icons.Default.VerifiedUser, contentDescription = null, tint = PrimaryBlue) },
+                                shape = RoundedCornerShape(12.dp)
+                            )
+
+                            setupError?.let { err ->
+                                Text(
+                                    text = err,
+                                    color = MaterialTheme.colorScheme.error,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
+
+                            Spacer(modifier = Modifier.height(4.dp))
+
+                            Button(
+                                onClick = {
+                                    val strengthErr = PasswordHasher.validateStrength(setupAdminPassword)
+                                    when {
+                                        setupAdminName.isBlank() || setupAdminId.isBlank() -> {
+                                            setupError = "Please enter your name and desired Admin User ID."
+                                        }
+                                        strengthErr != null -> {
+                                            setupError = strengthErr
+                                        }
+                                        setupAdminPassword != setupAdminConfirmPassword -> {
+                                            setupError = "Passwords do not match."
+                                        }
+                                        else -> {
+                                            setupError = null
+                                            viewModel.setupInitialAdmin(
+                                                userId = setupAdminId,
+                                                password = setupAdminPassword,
+                                                name = setupAdminName,
+                                                contactNo = setupAdminContact,
+                                                email = viewModel.firebaseEmail
+                                            ) { ok, msg ->
+                                                if (!ok) setupError = msg
+                                            }
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("setup_admin_submit_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                            ) {
+                                Text(
+                                    text = "Create Admin & Continue",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
-                }
-            }
 
-            Spacer(modifier = Modifier.height(20.dp))
+                    true -> {
+                        Column(
+                            modifier = Modifier
+                                .padding(24.dp)
+                                .fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "Sign In",
+                                style = MaterialTheme.typography.titleLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Enter your assigned User ID and password to access your role dashboard",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
 
-            // Quick Demo Credentials Selector for Easy Testing & Evaluation
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("quick_demo_card"),
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = Color.White.copy(alpha = 0.12f)
-                )
-            ) {
-                Column(modifier = Modifier.padding(16.dp)) {
-                    Text(
-                        text = "🚀 Quick Test / Demo Accounts",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "Tap any role to immediately test its unique dashboard and permissions:",
-                        fontSize = 11.sp,
-                        color = Color.White.copy(alpha = 0.8f),
-                        modifier = Modifier.padding(bottom = 8.dp)
-                    )
+                            Spacer(modifier = Modifier.height(20.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        DemoRoleButton(
-                            roleName = "Admin",
-                            subtitle = "Full Access",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                userId = "admin"
-                                password = "admin123"
-                                viewModel.login("admin", "admin123")
-                            }
-                        )
-                        DemoRoleButton(
-                            roleName = "Sub-Admin",
-                            subtitle = "Restricted",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                userId = "subadmin1"
-                                password = "sub123"
-                                viewModel.login("subadmin1", "sub123")
-                            }
-                        )
-                    }
+                            OutlinedTextField(
+                                value = userId,
+                                onValueChange = { userId = it },
+                                label = { Text("User ID") },
+                                placeholder = { Text("Enter your assigned User ID") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("login_userid_input"),
+                                singleLine = true,
+                                leadingIcon = {
+                                    Icon(Icons.Default.Person, contentDescription = null, tint = PrimaryBlue)
+                                },
+                                shape = RoundedCornerShape(12.dp)
+                            )
 
-                    Spacer(modifier = Modifier.height(6.dp))
+                            Spacer(modifier = Modifier.height(14.dp))
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        DemoRoleButton(
-                            roleName = "Teacher",
-                            subtitle = "Web Trainer",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                userId = "trainer1"
-                                password = "teach123"
-                                viewModel.login("trainer1", "teach123")
+                            OutlinedTextField(
+                                value = password,
+                                onValueChange = { password = it },
+                                label = { Text("Password") },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("login_password_input"),
+                                singleLine = true,
+                                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
+                                leadingIcon = {
+                                    Icon(Icons.Default.Lock, contentDescription = null, tint = PrimaryBlue)
+                                },
+                                trailingIcon = {
+                                    val image = if (passwordVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff
+                                    IconButton(onClick = { passwordVisible = !passwordVisible }) {
+                                        Icon(image, contentDescription = "Toggle password visibility")
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp)
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 8.dp),
+                                horizontalArrangement = Arrangement.End
+                            ) {
+                                Text(
+                                    text = "Forgot Password?",
+                                    color = PrimaryBlue,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier
+                                        .clickable { showForgotPasswordDialog = true }
+                                        .padding(vertical = 8.dp)
+                                        .testTag("button_forgot_password")
+                                )
                             }
-                        )
-                        DemoRoleButton(
-                            roleName = "Office Boy",
-                            subtitle = "Support Staff",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                userId = "officeboy1"
-                                password = "staff123"
-                                viewModel.login("officeboy1", "staff123")
+
+                            Spacer(modifier = Modifier.height(14.dp))
+
+                            Button(
+                                onClick = {
+                                    if (userId.isNotBlank() && password.isNotBlank()) {
+                                        viewModel.login(userId, password)
+                                    } else {
+                                        viewModel.showMessage("Please enter both User ID and Password", isError = true)
+                                    }
+                                },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(50.dp)
+                                    .testTag("login_submit_button"),
+                                shape = RoundedCornerShape(14.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                            ) {
+                                Text(
+                                    text = "Login to Portal",
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Icon(Icons.Default.ArrowForward, contentDescription = null, modifier = Modifier.size(18.dp))
                             }
-                        )
-                        DemoRoleButton(
-                            roleName = "Student",
-                            subtitle = "Aman Gupta",
-                            modifier = Modifier.weight(1f),
-                            onClick = {
-                                userId = "student1"
-                                password = "stud123"
-                                viewModel.login("student1", "stud123")
-                            }
-                        )
+                        }
                     }
                 }
             }
@@ -643,57 +738,24 @@ fun FirebaseConnectionDialog(
 }
 
 @Composable
-fun DemoRoleButton(
-    roleName: String,
-    subtitle: String,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    Surface(
-        modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
-            .clickable(onClick = onClick)
-            .testTag("demo_button_${roleName.lowercase()}"),
-        color = Color.White.copy(alpha = 0.2f)
-    ) {
-        Column(
-            modifier = Modifier.padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally
-        ) {
-            Text(
-                text = roleName,
-                fontWeight = FontWeight.Bold,
-                fontSize = 11.sp,
-                color = Color.White
-            )
-            Text(
-                text = subtitle,
-                fontSize = 9.sp,
-                color = Color.White.copy(alpha = 0.8f)
-            )
-        }
-    }
-}
-
-@Composable
 fun ForgotPasswordDialog(
     viewModel: EduViewModel,
     onDismiss: () -> Unit
 ) {
-    var step by remember { mutableIntStateOf(1) } // 1: Enter ID & Mobile, 2: OTP, 3: New Pass
-    var resetUserId by remember { mutableStateOf("") }
-    var resetMobile by remember { mutableStateOf("") }
-    var enteredOtp by remember { mutableStateOf("") }
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var verifiedGoogleUid by remember { mutableStateOf<String?>(null) }
+    var isVerifyingGoogle by remember { mutableStateOf(false) }
+    var adminUserId by remember { mutableStateOf("") }
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
     var errorText by remember { mutableStateOf<String?>(null) }
-    val generatedOtp = "4892" // Simulated secure OTP
 
     Dialog(onDismissRequest = onDismiss) {
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(12.dp)
                 .testTag("forgot_password_dialog"),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -701,7 +763,8 @@ fun ForgotPasswordDialog(
             Column(
                 modifier = Modifier
                     .padding(20.dp)
-                    .fillMaxWidth()
+                    .fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -709,141 +772,170 @@ fun ForgotPasswordDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Reset Password",
+                        text = "Account Recovery",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(24.dp)) {
+                    IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                HorizontalDivider()
 
-                when (step) {
-                    1 -> {
+                // Staff & Student guidance (no insecure self-service OTP)
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(
-                            text = "Enter your User ID and registered contact number to receive a verification OTP:",
+                            text = "Staff, Sub-Admin & Student Accounts",
+                            fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
+                            color = PrimaryBlue
+                        )
+                        Text(
+                            text = "For security, portal passwords cannot be reset with on-device OTPs. Please contact your Academy Administrator to reset your password from the Admin Console.",
+                            fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = resetUserId,
-                            onValueChange = { resetUserId = it },
-                            label = { Text("User ID") },
-                            modifier = Modifier.fillMaxWidth(),
-                            singleLine = true
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = resetMobile,
-                            onValueChange = { resetMobile = it },
-                            label = { Text("Registered Mobile Number") },
-                            modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone),
-                            singleLine = true
-                        )
-                        if (errorText != null) {
-                            Text(errorText!!, color = MaterialTheme.colorScheme.error, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Button(
-                            onClick = {
-                                if (resetUserId.isNotBlank() && resetMobile.isNotBlank()) {
-                                    errorText = null
-                                    step = 2
-                                } else {
-                                    errorText = "Please enter User ID and registered mobile"
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Send OTP")
-                        }
                     }
-                    2 -> {
-                        Text(
-                            text = "A 4-digit verification OTP has been sent to +91 $resetMobile (Demo OTP is $generatedOtp):",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = enteredOtp,
-                            onValueChange = { enteredOtp = it },
-                            label = { Text("Enter 4-Digit OTP") },
-                            modifier = Modifier.fillMaxWidth(),
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            singleLine = true
-                        )
-                        if (errorText != null) {
-                            Text(errorText!!, color = MaterialTheme.colorScheme.error, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Button(
-                            onClick = {
-                                if (enteredOtp == generatedOtp || enteredOtp == "1234") {
-                                    errorText = null
-                                    step = 3
-                                } else {
-                                    errorText = "Invalid OTP. Please enter $generatedOtp"
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Verify OTP")
-                        }
+                }
+
+                Text(
+                    text = "Administrator Recovery (Google Verified)",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+
+                if (verifiedGoogleUid == null) {
+                    Text(
+                        text = "Re-authenticate with the workspace owner Google account (${viewModel.firebaseEmail.ifBlank { "Google Account" }}) to authorize an Administrator password reset:",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    errorText?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
                     }
-                    3 -> {
-                        Text(
-                            text = "OTP Verified! Create your new secure password:",
-                            fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        OutlinedTextField(
-                            value = newPassword,
-                            onValueChange = { newPassword = it },
-                            label = { Text("New Password") },
-                            modifier = Modifier.fillMaxWidth(),
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        OutlinedTextField(
-                            value = confirmPassword,
-                            onValueChange = { confirmPassword = it },
-                            label = { Text("Confirm Password") },
-                            modifier = Modifier.fillMaxWidth(),
-                            visualTransformation = PasswordVisualTransformation(),
-                            singleLine = true
-                        )
-                        if (errorText != null) {
-                            Text(errorText!!, color = MaterialTheme.colorScheme.error, fontSize = 11.sp, modifier = Modifier.padding(top = 4.dp))
-                        }
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Button(
-                            onClick = {
-                                if (newPassword.length < 4) {
-                                    errorText = "Password must be at least 4 characters"
-                                    return@Button
+
+                    Button(
+                        onClick = {
+                            if (isVerifyingGoogle) return@Button
+                            isVerifyingGoogle = true
+                            errorText = null
+                            coroutineScope.launch {
+                                when (val res = GoogleAuthManager.signInInteractive(context)) {
+                                    is GoogleSignInResult.Success -> {
+                                        if (res.user.uid == viewModel.firebaseUserId) {
+                                            verifiedGoogleUid = res.user.uid
+                                        } else {
+                                            errorText = "Please select the same Google account that owns this workspace."
+                                        }
+                                    }
+                                    is GoogleSignInResult.Cancelled -> {
+                                        errorText = "Google verification cancelled."
+                                    }
+                                    is GoogleSignInResult.NoSavedCredential -> {
+                                        errorText = "No Google account available for verification."
+                                    }
+                                    is GoogleSignInResult.Error -> {
+                                        errorText = res.message
+                                    }
                                 }
-                                if (newPassword != confirmPassword) {
-                                    errorText = "Passwords do not match"
-                                    return@Button
+                                isVerifyingGoogle = false
+                            }
+                        },
+                        enabled = !isVerifyingGoogle,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("verify_google_admin_reset_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(if (isVerifyingGoogle) "Verifying Google Account..." else "Verify with Google Account")
+                    }
+                } else {
+                    Text(
+                        text = "Google identity verified. Enter your Admin User ID and choose a new strong password:",
+                        fontSize = 12.sp,
+                        color = SuccessGreen,
+                        fontWeight = FontWeight.Medium
+                    )
+
+                    OutlinedTextField(
+                        value = adminUserId,
+                        onValueChange = { adminUserId = it },
+                        label = { Text("Admin User ID *") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reset_admin_userid_input"),
+                        singleLine = true
+                    )
+
+                    OutlinedTextField(
+                        value = newPassword,
+                        onValueChange = { newPassword = it },
+                        label = { Text("New Strong Password *") },
+                        placeholder = { Text("Min 8 chars, letters & numbers") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reset_admin_new_password_input"),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+
+                    OutlinedTextField(
+                        value = confirmPassword,
+                        onValueChange = { confirmPassword = it },
+                        label = { Text("Confirm New Password *") },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reset_admin_confirm_password_input"),
+                        visualTransformation = PasswordVisualTransformation(),
+                        singleLine = true
+                    )
+
+                    errorText?.let { err ->
+                        Text(err, color = MaterialTheme.colorScheme.error, fontSize = 11.sp)
+                    }
+
+                    Button(
+                        onClick = {
+                            val strengthErr = PasswordHasher.validateStrength(newPassword)
+                            when {
+                                adminUserId.isBlank() -> {
+                                    errorText = "Please enter your Admin User ID."
                                 }
-                                viewModel.resetPassword(resetUserId, resetMobile, newPassword) { success ->
-                                    if (success) onDismiss() else errorText = "Could not update password. Contact admin."
+                                strengthErr != null -> {
+                                    errorText = strengthErr
                                 }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Update Password")
-                        }
+                                newPassword != confirmPassword -> {
+                                    errorText = "Passwords do not match."
+                                }
+                                else -> {
+                                    errorText = null
+                                    viewModel.resetAdminPasswordWithGoogleVerification(
+                                        adminUserId = adminUserId,
+                                        newPassword = newPassword,
+                                        verifiedFirebaseUid = verifiedGoogleUid!!
+                                    ) { success, msg ->
+                                        if (success) onDismiss() else errorText = msg
+                                    }
+                                }
+                            }
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("submit_admin_password_reset_button"),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Update Admin Password")
                     }
                 }
             }

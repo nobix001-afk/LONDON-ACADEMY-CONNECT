@@ -1,11 +1,13 @@
 package com.example.data.repository
 
 import android.location.Location
+import com.example.data.PasswordHasher
 import com.example.data.dao.AppDao
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.model.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
 import java.text.SimpleDateFormat
 import java.util.*
 import kotlin.math.*
@@ -24,6 +26,7 @@ class EduRepository(
     }
 
     val allUsers: Flow<List<UserEntity>> = dao.getAllUsersFlow()
+    val hasAdminAccount: Flow<Boolean> = dao.getAdminCountFlow().map { it > 0 }
     val allEmployees: Flow<List<EmployeeEntity>> = dao.getAllEmployeesFlow()
     val allStudents: Flow<List<StudentEntity>> = dao.getAllStudentsFlow()
     val allEmployeeAttendance: Flow<List<EmployeeAttendanceEntity>> = dao.getAllEmployeeAttendanceFlow()
@@ -37,35 +40,162 @@ class EduRepository(
     val allAuditLogs: Flow<List<AuditLogEntity>> = dao.getAllAuditLogsFlow()
     val allCourses: Flow<List<CourseEntity>> = dao.getAllCoursesFlow()
     val allBranches: Flow<List<BranchEntity>> = dao.getAllBranchesFlow()
+    val allStudentInterviews: Flow<List<StudentInterviewEntity>> = dao.getAllStudentInterviewsFlow()
+
+    fun getInterviewsForStudent(admissionNo: String): Flow<List<StudentInterviewEntity>> =
+        dao.getInterviewsForStudentFlow(admissionNo)
+
+    suspend fun hasAdminAccountOnce(): Boolean = dao.getAdminCount() > 0
+
+    suspend fun getActiveAdmins(): List<UserEntity> = dao.getActiveAdmins()
 
     suspend fun login(userId: String, pass: String): UserEntity? {
-        val user = dao.login(userId.trim(), pass)
-        if (user != null) {
-            logAudit(user.userId, user.role.name, "LOGIN", "User logged in successfully")
+        val cleanId = userId.trim()
+        if (cleanId.isEmpty() || pass.isEmpty()) return null
+        val user = dao.getActiveUserById(cleanId) ?: return null
+        if (!PasswordHasher.verify(pass, user.password)) return null
+
+        // Transparently upgrade any legacy plaintext row from an earlier version to salted PBKDF2
+        val effectiveUser = if (!PasswordHasher.isHashed(user.password)) {
+            val upgradedHash = PasswordHasher.hash(pass)
+            dao.updatePasswordHashAndActivate(user.userId, upgradedHash)
+            user.copy(password = upgradedHash)
+        } else {
+            user
         }
-        return user
+
+        logAudit(effectiveUser.userId, effectiveUser.role.name, "LOGIN", "User logged in successfully")
+        return effectiveUser
     }
 
     suspend fun getUserById(userId: String): UserEntity? = dao.getUserById(userId)
 
-    suspend fun resetPasswordWithOtp(userId: String, contactNo: String, newPass: String): Boolean {
-        val user = dao.getUserByContact(userId.trim(), contactNo.trim()) ?: return false
-        dao.updatePassword(user.userId, newPass)
-        logAudit(user.userId, user.role.name, "PASSWORD_RESET", "Password was reset via OTP verification")
-        return true
+    /**
+     * One-time first-run administrator bootstrap. Rejects creation once an active Admin exists
+     * so unauthenticated users can never overwrite or claim an existing workspace.
+     */
+    suspend fun setupInitialAdmin(
+        userId: String,
+        password: String,
+        name: String,
+        contactNo: String,
+        email: String
+    ): Result<UserEntity> {
+        if (dao.getAdminCount() > 0) {
+            return Result.failure(IllegalStateException("An administrator account already exists."))
+        }
+        val cleanId = userId.trim()
+        val cleanName = name.trim()
+        if (cleanId.length < 3 || cleanId.any { it.isWhitespace() }) {
+            return Result.failure(IllegalArgumentException("Admin User ID must be at least 3 characters without spaces."))
+        }
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("Administrator full name is required."))
+        }
+        PasswordHasher.validateStrength(password)?.let { strengthErr ->
+            return Result.failure(IllegalArgumentException(strengthErr))
+        }
+        if (dao.getUserById(cleanId) != null) {
+            return Result.failure(IllegalArgumentException("User ID '$cleanId' is already taken."))
+        }
+        val adminUser = UserEntity(
+            userId = cleanId,
+            password = PasswordHasher.hash(password),
+            name = cleanName,
+            role = UserRole.ADMIN,
+            contactNo = contactNo.trim(),
+            email = email.trim(),
+            isActive = true
+        )
+        dao.insertUser(adminUser)
+        logAudit(adminUser.userId, UserRole.ADMIN.name, "ADMIN_INITIALIZED", "Primary administrator account created")
+        return Result.success(adminUser)
     }
 
-    suspend fun insertUser(user: UserEntity) = dao.insertUser(user)
+    /**
+     * Admin-authorized password reset for Staff, Sub-Admin, or Student portal accounts.
+     * Also activates cloud-synced accounts that were initially provisioned in a locked state.
+     */
+    suspend fun resetPasswordByAdmin(
+        targetUserId: String,
+        newPassword: String,
+        actorAdminId: String
+    ): Result<Unit> {
+        val actor = dao.getActiveUserById(actorAdminId.trim())
+        if (actor == null || actor.role != UserRole.ADMIN) {
+            return Result.failure(SecurityException("Only an active Administrator can reset portal passwords."))
+        }
+        PasswordHasher.validateStrength(newPassword)?.let { strengthErr ->
+            return Result.failure(IllegalArgumentException(strengthErr))
+        }
+        val target = dao.getUserById(targetUserId.trim())
+            ?: return Result.failure(IllegalArgumentException("Portal user '$targetUserId' not found."))
+        val hashed = PasswordHasher.hash(newPassword)
+        dao.updatePasswordHashAndActivate(target.userId, hashed)
+        logAudit(
+            actor.userId,
+            actor.role.name,
+            "PASSWORD_RESET_BY_ADMIN",
+            "Administrator reset portal password for ${target.userId} (${target.role})"
+        )
+        return Result.success(Unit)
+    }
 
-    suspend fun insertEmployee(employee: EmployeeEntity, initialPass: String = "emp123") {
+    /**
+     * Admin self-recovery authorized strictly after live Google Workspace re-authentication
+     * proves the caller owns the signed-in Firebase account.
+     */
+    suspend fun resetAdminPasswordAfterGoogleReauth(
+        adminUserId: String,
+        newPassword: String,
+        verifiedFirebaseUid: String
+    ): Result<Unit> {
+        if (verifiedFirebaseUid.isBlank()) {
+            return Result.failure(SecurityException("Google account verification is required."))
+        }
+        if (!firebaseUid.isNullOrBlank() && verifiedFirebaseUid != firebaseUid) {
+            return Result.failure(SecurityException("Verified Google account does not match the signed-in workspace owner."))
+        }
+        PasswordHasher.validateStrength(newPassword)?.let { strengthErr ->
+            return Result.failure(IllegalArgumentException(strengthErr))
+        }
+        val target = dao.getUserById(adminUserId.trim())
+            ?: return Result.failure(IllegalArgumentException("Administrator account '$adminUserId' not found."))
+        if (target.role != UserRole.ADMIN) {
+            return Result.failure(SecurityException("Google recovery is restricted to Administrator accounts. Staff and students must contact an Admin."))
+        }
+        val hashed = PasswordHasher.hash(newPassword)
+        dao.updatePasswordHashAndActivate(target.userId, hashed)
+        logAudit(
+            target.userId,
+            UserRole.ADMIN.name,
+            "ADMIN_PASSWORD_RESET",
+            "Administrator password reset after verified Google account re-authentication"
+        )
+        return Result.success(Unit)
+    }
+
+    suspend fun insertUser(user: UserEntity) {
+        val securePassword = if (PasswordHasher.isHashed(user.password)) {
+            user.password
+        } else {
+            PasswordHasher.hash(user.password)
+        }
+        dao.insertUser(user.copy(password = securePassword))
+    }
+
+    suspend fun insertEmployee(employee: EmployeeEntity, initialPass: String) {
         dao.insertEmployee(employee)
+        val isSubAdmin = employee.department.equals("Sub-Admin", ignoreCase = true)
+        val hasPassword = initialPass.isNotBlank()
         val user = UserEntity(
             userId = employee.employeeId,
-            password = initialPass,
+            password = if (hasPassword) PasswordHasher.hash(initialPass) else PasswordHasher.createLockedPlaceholder(),
             name = employee.name,
-            role = UserRole.EMPLOYEE,
+            role = if (isSubAdmin) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
             contactNo = employee.contactNo,
-            email = employee.email
+            email = employee.email,
+            isActive = hasPassword
         )
         dao.insertUser(user)
         syncCloud { fs, uid -> fs.saveEmployee(uid, employee) }
@@ -91,14 +221,16 @@ class EduRepository(
         )
     }
 
-    suspend fun insertStudent(student: StudentEntity, initialPass: String = "student123", creatorId: String = "ADMIN") {
+    suspend fun insertStudent(student: StudentEntity, initialPass: String, creatorId: String = "ADMIN") {
         dao.insertStudent(student)
+        val hasPassword = initialPass.isNotBlank()
         val user = UserEntity(
             userId = student.userId,
-            password = initialPass,
+            password = if (hasPassword) PasswordHasher.hash(initialPass) else PasswordHasher.createLockedPlaceholder(),
             name = student.name,
             role = UserRole.STUDENT,
-            contactNo = student.contactNo
+            contactNo = student.contactNo,
+            isActive = hasPassword
         )
         dao.insertUser(user)
 
@@ -205,6 +337,7 @@ class EduRepository(
         val student = dao.getStudentByAdmissionNo(admissionNo)
         dao.deleteStudent(admissionNo)
         dao.deleteInstallmentsForStudent(admissionNo)
+        dao.deleteInterviewsForStudent(admissionNo)
         student?.userId?.takeIf { it.isNotBlank() }?.let { portalUserId ->
             dao.deleteNonAdminUser(portalUserId)
         }
@@ -214,6 +347,34 @@ class EduRepository(
             "ADMIN",
             "STUDENT_REMOVED",
             "Removed student who left institute: ${student?.name ?: admissionNo} ($admissionNo)"
+        )
+    }
+
+    suspend fun saveStudentInterview(interview: StudentInterviewEntity, actorId: String = "ADMIN") {
+        val existing = dao.getStudentInterviewById(interview.interviewId)
+        if (existing != null) {
+            dao.updateStudentInterview(interview.copy(createdAt = existing.createdAt))
+        } else {
+            dao.insertStudentInterview(interview)
+        }
+        syncCloud { fs, uid -> fs.saveStudentInterview(uid, interview) }
+        logAudit(
+            actorId,
+            "STAFF",
+            if (existing != null) "STUDENT_INTERVIEW_UPDATED" else "STUDENT_INTERVIEW_ADDED",
+            "Interview for ${interview.studentName} (${interview.admissionNo}) at ${interview.companyName} [${interview.status}]"
+        )
+    }
+
+    suspend fun deleteStudentInterview(interviewId: String, actorId: String = "ADMIN") {
+        val existing = dao.getStudentInterviewById(interviewId)
+        dao.deleteStudentInterview(interviewId)
+        syncCloud { fs, uid -> fs.deleteStudentInterview(uid, interviewId) }
+        logAudit(
+            actorId,
+            "STAFF",
+            "STUDENT_INTERVIEW_DELETED",
+            "Removed interview record ${existing?.companyName ?: interviewId} for ${existing?.admissionNo ?: ""}"
         )
     }
 
@@ -456,26 +617,37 @@ class EduRepository(
             dao.insertUser(
                 UserEntity(
                     userId = employee.employeeId,
-                    password = if (employee.department.equals("Sub-Admin", ignoreCase = true)) "sub123" else "emp123",
+                    password = PasswordHasher.createLockedPlaceholder(),
                     name = employee.name,
                     role = if (employee.department.equals("Sub-Admin", ignoreCase = true)) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
                     contactNo = employee.contactNo,
-                    email = employee.email
+                    email = employee.email,
+                    isActive = false
                 )
             )
         }
     }
 
     suspend fun upsertStudentFromCloud(student: StudentEntity) {
-        dao.insertStudent(student)
-        if (student.userId.isNotBlank() && dao.getUserById(student.userId) == null) {
+        val existingLocal = dao.getStudentByAdmissionNo(student.admissionNo)
+        val mergedStudent = if (existingLocal != null) {
+            student.copy(
+                aadhaarCardUri = student.aadhaarCardUri.ifBlank { existingLocal.aadhaarCardUri },
+                studentPhotoUri = student.studentPhotoUri.ifBlank { existingLocal.studentPhotoUri }
+            )
+        } else {
+            student
+        }
+        dao.insertStudent(mergedStudent)
+        if (mergedStudent.userId.isNotBlank() && dao.getUserById(mergedStudent.userId) == null) {
             dao.insertUser(
                 UserEntity(
-                    userId = student.userId,
-                    password = "stud123",
-                    name = student.name,
+                    userId = mergedStudent.userId,
+                    password = PasswordHasher.createLockedPlaceholder(),
+                    name = mergedStudent.name,
                     role = UserRole.STUDENT,
-                    contactNo = student.contactNo
+                    contactNo = mergedStudent.contactNo,
+                    isActive = false
                 )
             )
         }
@@ -526,9 +698,25 @@ class EduRepository(
                 if (local.admissionNo !in cloudAdmissions) {
                     dao.deleteStudent(local.admissionNo)
                     dao.deleteInstallmentsForStudent(local.admissionNo)
+                    dao.deleteInterviewsForStudent(local.admissionNo)
                     if (local.userId.isNotBlank()) {
                         dao.deleteNonAdminUser(local.userId)
                     }
+                }
+            }
+        }
+    }
+
+    suspend fun syncStudentInterviewsFromCloud(
+        cloudInterviews: List<StudentInterviewEntity>,
+        pruneDeleted: Boolean
+    ) {
+        cloudInterviews.forEach { dao.insertStudentInterview(it) }
+        if (pruneDeleted) {
+            val cloudIds = cloudInterviews.map { it.interviewId }.toSet()
+            dao.getAllStudentInterviewsFlow().first().forEach { local ->
+                if (local.interviewId !in cloudIds) {
+                    dao.deleteStudentInterview(local.interviewId)
                 }
             }
         }
@@ -551,7 +739,12 @@ class EduRepository(
     suspend fun upsertEmployeeAttendanceFromCloud(record: EmployeeAttendanceEntity) {
         val existing = dao.getTodayEmployeeAttendance(record.employeeId, record.date)
         if (existing != null) {
-            dao.updateEmployeeAttendance(record.copy(id = existing.id))
+            dao.updateEmployeeAttendance(
+                record.copy(
+                    id = existing.id,
+                    selfieUri = record.selfieUri.ifBlank { existing.selfieUri }
+                )
+            )
         } else {
             dao.insertEmployeeAttendance(record)
         }
@@ -560,7 +753,12 @@ class EduRepository(
     suspend fun upsertStudentAttendanceFromCloud(record: StudentAttendanceEntity) {
         val existing = dao.getStudentAttendanceByDate(record.admissionNo, record.date)
         if (existing != null) {
-            dao.updateStudentAttendance(record.copy(id = existing.id))
+            dao.updateStudentAttendance(
+                record.copy(
+                    id = existing.id,
+                    selfieUri = record.selfieUri.ifBlank { existing.selfieUri }
+                )
+            )
         } else {
             dao.insertStudentAttendance(record)
         }
@@ -637,6 +835,9 @@ class EduRepository(
             if (fs.observeStudentAttendance(uid).first().isEmpty()) {
                 dao.getAllStudentAttendanceFlow().first().take(50).forEach { fs.saveStudentAttendance(uid, it) }
             }
+            if (fs.observeStudentInterviews(uid).first().isEmpty()) {
+                dao.getAllStudentInterviewsFlow().first().forEach { fs.saveStudentInterview(uid, it) }
+            }
         }
     }
 
@@ -655,6 +856,7 @@ class EduRepository(
             dao.getAllInstallmentsFlow().first().forEach { fs.saveFeeInstallment(uid, it) }
             dao.getAllEmployeeAttendanceFlow().first().take(50).forEach { fs.saveEmployeeAttendance(uid, it) }
             dao.getAllStudentAttendanceFlow().first().take(50).forEach { fs.saveStudentAttendance(uid, it) }
+            dao.getAllStudentInterviewsFlow().first().forEach { fs.saveStudentInterview(uid, it) }
             true
         }.getOrDefault(false)
     }
@@ -1284,151 +1486,41 @@ class EduRepository(
         )
     }
 
-    // Pre-populate realistic seed data
+    /**
+     * Initializes only structural configuration defaults (department categories and default
+     * 50m GPS geofence settings) on first run. No dummy accounts, students, fees, or
+     * attendance records are seeded in production.
+     */
     suspend fun prepopulateIfNeeded() {
-        val existingAdmin = dao.getUserById("admin")
-        if (existingAdmin != null) {
-            seedSubAdminEmployeeIfMissing()
-            seedBranchesIfEmpty()
-            seedCoursesIfEmpty()
-            seedInstallmentsIfEmpty()
-            seedEmployeeAttendanceIfEmpty()
-            seedStudentAttendanceIfEmpty()
-            return
+        val existingCategories = dao.getAllCategoriesFlow().first()
+        if (existingCategories.isEmpty()) {
+            val categories = listOf(
+                EmployeeCategoryEntity("Sub-Admin", canManageStudents = false, canViewFees = true),
+                EmployeeCategoryEntity("Web Development Trainer", canManageStudents = true, canViewFees = false),
+                EmployeeCategoryEntity("Digital Marketing Trainer", canManageStudents = true, canViewFees = false),
+                EmployeeCategoryEntity("Teaching Staff", canManageStudents = true, canViewFees = false),
+                EmployeeCategoryEntity("Video Editing Trainer", canManageStudents = true, canViewFees = false),
+                EmployeeCategoryEntity("Computer Trainer", canManageStudents = true, canViewFees = false),
+                EmployeeCategoryEntity("Office Boy", canManageStudents = false, canViewFees = false),
+                EmployeeCategoryEntity("Cleaning Staff", canManageStudents = false, canViewFees = false),
+                EmployeeCategoryEntity("Other Staff", canManageStudents = false, canViewFees = false)
+            )
+            categories.forEach { dao.insertCategory(it) }
         }
 
-        // 1. Users
-        val users = listOf(
-            UserEntity("admin", "admin123", "Super Admin", UserRole.ADMIN, "9876543210", "admin@londonacademy.edu"),
-            UserEntity("subadmin1", "sub123", "Vikram Malhotra", UserRole.SUB_ADMIN, "9876543211", "subadmin@londonacademy.edu"),
-            UserEntity("trainer1", "teach123", "Rahul Sharma", UserRole.EMPLOYEE, "9876543212", "rahul.sharma@londonacademy.edu"),
-            UserEntity("trainer2", "teach123", "Pooja Verma", UserRole.EMPLOYEE, "9876543213", "pooja.verma@londonacademy.edu"),
-            UserEntity("officeboy1", "staff123", "Ramesh Kumar", UserRole.EMPLOYEE, "9876543214", "ramesh@londonacademy.edu"),
-            UserEntity("cleaning1", "staff123", "Sunita Devi", UserRole.EMPLOYEE, "9876543215", "sunita@londonacademy.edu"),
-            UserEntity("student1", "stud123", "Aman Gupta", UserRole.STUDENT, "9876543216", "aman@example.com"),
-            UserEntity("student2", "stud123", "Sneha Patel", UserRole.STUDENT, "9876543217", "sneha@example.com"),
-            UserEntity("student3", "stud123", "Karan Johar", UserRole.STUDENT, "9876543218", "karan@example.com"),
-            UserEntity("student4", "stud123", "Rahul Kumar", UserRole.STUDENT, "9876543219", "rahul.k@example.com"),
-            UserEntity("student5", "stud123", "Amit Kumar", UserRole.STUDENT, "9876543220", "amit.k@example.com"),
-            UserEntity("student6", "stud123", "Priya Sharma", UserRole.STUDENT, "9876543221", "priya.s@example.com"),
-            UserEntity("student7", "stud123", "Rohit Verma", UserRole.STUDENT, "9876543222", "rohit.v@example.com"),
-            UserEntity("student8", "stud123", "Neha Singh", UserRole.STUDENT, "9876543223", "neha.s@example.com")
-        )
-        users.forEach { dao.insertUser(it) }
-
-        // 2. Categories
-        val categories = listOf(
-            EmployeeCategoryEntity("Sub-Admin", canManageStudents = false, canViewFees = true),
-            EmployeeCategoryEntity("Web Development Trainer", canManageStudents = true, canViewFees = false),
-            EmployeeCategoryEntity("Digital Marketing Trainer", canManageStudents = true, canViewFees = false),
-            EmployeeCategoryEntity("Teaching Staff", canManageStudents = true, canViewFees = false),
-            EmployeeCategoryEntity("Video Editing Trainer", canManageStudents = true, canViewFees = false),
-            EmployeeCategoryEntity("Computer Trainer", canManageStudents = true, canViewFees = false),
-            EmployeeCategoryEntity("Office Boy", canManageStudents = false, canViewFees = false),
-            EmployeeCategoryEntity("Cleaning Staff", canManageStudents = false, canViewFees = false),
-            EmployeeCategoryEntity("Other Staff", canManageStudents = false, canViewFees = false)
-        )
-        categories.forEach { dao.insertCategory(it) }
-
-        // 3. Employees (including Sub-Admin, Teachers, Office Boy, Cleaning Staff)
-        val employees = listOf(
-            EmployeeEntity("subadmin1", "Vikram Malhotra", "9876543211", "subadmin@londonacademy.edu", "Sub-Admin", "Main Campus (Delhi)", "2024-01-15", false, true, true),
-            EmployeeEntity("trainer1", "Rahul Sharma", "9876543212", "rahul.sharma@londonacademy.edu", "Web Development Trainer", "Main Campus (Delhi)", "2024-03-10", true, false, true),
-            EmployeeEntity("trainer2", "Pooja Verma", "9876543213", "pooja.verma@londonacademy.edu", "Digital Marketing Trainer", "South Extension Branch", "2024-05-15", true, false, true),
-            EmployeeEntity("officeboy1", "Ramesh Kumar", "9876543214", "ramesh@londonacademy.edu", "Office Boy", "Main Campus (Delhi)", "2024-06-01", false, false, true),
-            EmployeeEntity("cleaning1", "Sunita Devi", "9876543215", "sunita@londonacademy.edu", "Cleaning Staff", "Noida Branch", "2024-07-15", false, false, true)
-        )
-        employees.forEach { dao.insertEmployee(it) }
-
-        // 4. Branches, Courses & Students
-        seedBranchesIfEmpty()
-        seedCoursesIfEmpty()
-        seedStudentsAndInstallments()
-
-        // 6. Settings
-        val settings = OfficeSettingsEntity(
-            id = 1,
-            officeName = "London Academy Campus",
-            latitude = 28.6139,
-            longitude = 77.2090,
-            allowedRadiusMeters = 10.0,
-            weeklyOff = "SUNDAY"
-        )
-        dao.insertOrUpdateOfficeSettings(settings)
-
-        // 7. Holidays
-        val holidays = listOf(
-            HolidayEntity(0, "New Year's Day", "2026-01-01", "Annual Holiday"),
-            HolidayEntity(0, "Republic Day", "2026-01-26", "National Holiday"),
-            HolidayEntity(0, "Holi Festival", "2026-03-04", "Festival of Colors"),
-            HolidayEntity(0, "Independence Day", "2026-08-15", "National Holiday"),
-            HolidayEntity(0, "Gandhi Jayanti", "2026-10-02", "National Holiday"),
-            HolidayEntity(0, "Diwali Festival", "2026-11-08", "Festival of Lights")
-        )
-        holidays.forEach { dao.insertHoliday(it) }
-
-        // 8. Notifications
-        val notifications = listOf(
-            AppNotificationEntity(
-                0,
-                "September Fee Reminder",
-                "Students with pending September installments are requested to clear dues before the 15th.",
-                "Fee Reminder",
-                "ALL_STUDENTS",
-                "",
-                "2026-09-02",
-                "10:00:00",
-                "Finance Dept"
-            ),
-            AppNotificationEntity(
-                0,
-                "Welcome to London Academy Connect",
-                "Complete student and staff institutional management portal is now active.",
-                "Office Update",
-                "ALL_STUDENTS",
-                "",
-                "2026-09-01",
-                "09:00:00",
-                "Super Admin"
-            )
-        )
-        notifications.forEach { dao.insertNotification(it) }
-    }
-
-    suspend fun seedSubAdminEmployeeIfMissing() {
-        val existing = dao.getEmployeeById("subadmin1")
-        if (existing == null) {
-            dao.insertCategory(EmployeeCategoryEntity("Sub-Admin", canManageStudents = false, canViewFees = true))
-            dao.insertEmployee(
-                EmployeeEntity(
-                    employeeId = "subadmin1",
-                    name = "Vikram Malhotra",
-                    contactNo = "9876543211",
-                    email = "subadmin@londonacademy.edu",
-                    department = "Sub-Admin",
-                    branchName = "Main Campus (Delhi)",
-                    dateOfJoining = "2024-01-15",
-                    canManageStudents = false,
-                    canViewFees = true,
-                    canMarkAttendance = true
+        val existingSettings = dao.getOfficeSettingsOnce()
+        if (existingSettings == null) {
+            dao.insertOrUpdateOfficeSettings(
+                OfficeSettingsEntity(
+                    id = 1,
+                    officeName = "London Academy Campus",
+                    latitude = 28.6139,
+                    longitude = 77.2090,
+                    allowedRadiusMeters = OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
+                    weeklyOff = "SUNDAY"
                 )
             )
         }
-    }
-
-    suspend fun seedCoursesIfEmpty() {
-        if (dao.getCoursesCount() > 0) return
-        val defaults = listOf(
-            CourseEntity("Full Stack Web Development", "6 Months", 50000.0, "ADMIN"),
-            CourseEntity("Digital Marketing Masterclass", "6 Months", 35000.0, "ADMIN"),
-            CourseEntity("Video Editing & Animation Pro", "6 Months", 40000.0, "ADMIN"),
-            CourseEntity("Computer Fundamentals & Office Tools", "3 Months", 18000.0, "ADMIN"),
-            CourseEntity("Data Analytics with Python", "9 Months", 45000.0, "ADMIN"),
-            CourseEntity("UI/UX Design Masterclass", "6 Months", 35000.0, "ADMIN"),
-            CourseEntity("Python & Data Science", "9 Months", 45000.0, "ADMIN"),
-            CourseEntity("UI/UX Design & Branding", "6 Months", 30000.0, "ADMIN")
-        )
-        defaults.forEach { dao.insertCourse(it) }
     }
 
     suspend fun addCourse(course: CourseEntity, creatorId: String): Boolean {
@@ -1449,17 +1541,6 @@ class EduRepository(
         logAudit(modifierId, "STAFF", "COURSE_DELETED", "Removed course: $courseName")
     }
 
-    suspend fun seedBranchesIfEmpty() {
-        if (dao.getBranchesCount() > 0) return
-        val defaults = listOf(
-            BranchEntity("Main Campus (Delhi)", "Green Park, Sector 5, New Delhi", "9876543210", "ADMIN"),
-            BranchEntity("South Extension Branch", "Mall Road, South Ext, New Delhi", "9876543291", "ADMIN"),
-            BranchEntity("Noida Branch", "Sector 15, Noida", "9876543292", "ADMIN"),
-            BranchEntity("Gurugram Branch", "Civil Lines, Gurugram", "9876543293", "ADMIN")
-        )
-        defaults.forEach { dao.insertBranch(it) }
-    }
-
     suspend fun addBranch(branch: BranchEntity, creatorId: String): Boolean {
         val trimmed = branch.branchName.trim()
         if (trimmed.isBlank()) return false
@@ -1477,414 +1558,5 @@ class EduRepository(
         syncCloud { fs, uid -> fs.deleteBranch(uid, branchName) }
         logAudit(modifierId, "STAFF", "BRANCH_DELETED", "Removed branch: $branchName")
     }
-
-    private suspend fun seedStudentsAndInstallments() {
-        val students = listOf(
-            StudentEntity(
-                admissionNo = "LA10025",
-                name = "Rahul Kumar",
-                contactNo = "9876543219",
-                address = "Flat 402, Royal Palms, New Delhi",
-                fatherName = "Suresh Kumar",
-                motherName = "Meena Devi",
-                courseName = "Full Stack Web Development",
-                branchName = "Main Campus (Delhi)",
-                batchName = "Morning Batch A",
-                batchTiming = "09:00 AM - 10:00 AM",
-                dateOfJoining = "2026-05-10",
-                courseDuration = "12 Months",
-                totalFees = 60000.0,
-                paidFees = 35000.0,
-                pendingFees = 25000.0,
-                paymentPlan = "MONTHLY",
-                installmentCount = 12,
-                assignedTeacherId = "trainer1",
-                assignedTeacherName = "Rahul Sharma",
-                userId = "student4",
-                nextDueDate = "2026-09-10",
-                monthlyFeeAmount = 5000.0
-            ),
-            StudentEntity(
-                admissionNo = "LA10026",
-                name = "Amit Kumar",
-                contactNo = "9876543220",
-                address = "12 Mall Road, South Ext, New Delhi",
-                fatherName = "Rajesh Kumar",
-                motherName = "Sunita Devi",
-                courseName = "Digital Marketing Masterclass",
-                branchName = "South Extension Branch",
-                batchName = "Evening Batch B",
-                batchTiming = "05:00 PM - 06:00 PM",
-                dateOfJoining = "2026-06-01",
-                courseDuration = "7 Months",
-                totalFees = 35000.0,
-                paidFees = 17000.0,
-                pendingFees = 18000.0,
-                paymentPlan = "MONTHLY",
-                installmentCount = 6,
-                assignedTeacherId = "trainer2",
-                assignedTeacherName = "Pooja Verma",
-                userId = "student5",
-                nextDueDate = "2026-09-15",
-                monthlyFeeAmount = 5000.0
-            ),
-            StudentEntity(
-                admissionNo = "LA10027",
-                name = "Priya Sharma",
-                contactNo = "9876543221",
-                address = "304 Green Avenue, Noida",
-                fatherName = "Anil Sharma",
-                motherName = "Kavita Sharma",
-                courseName = "UI/UX Design & Branding",
-                branchName = "Noida Branch",
-                batchName = "Weekend Fastrack",
-                batchTiming = "10:00 AM - 11:00 AM",
-                dateOfJoining = "2026-07-01",
-                courseDuration = "6 Months",
-                totalFees = 30000.0,
-                paidFees = 10000.0,
-                pendingFees = 20000.0,
-                paymentPlan = "MONTHLY",
-                installmentCount = 6,
-                assignedTeacherId = "trainer2",
-                assignedTeacherName = "Pooja Verma",
-                userId = "student6",
-                nextDueDate = "2026-09-08",
-                monthlyFeeAmount = 5000.0
-            ),
-            StudentEntity(
-                admissionNo = "LA10028",
-                name = "Rohit Verma",
-                contactNo = "9876543222",
-                address = "88 Civil Lines, Gurugram",
-                fatherName = "Manoj Verma",
-                motherName = "Rekha Verma",
-                courseName = "Full Stack Web Development",
-                branchName = "Gurugram Branch",
-                batchName = "Morning Batch A",
-                batchTiming = "09:00 AM - 10:00 AM",
-                dateOfJoining = "2026-08-01",
-                courseDuration = "6 Months",
-                totalFees = 40000.0,
-                paidFees = 40000.0,
-                pendingFees = 0.0,
-                paymentPlan = "ONE-TIME",
-                installmentCount = 1,
-                assignedTeacherId = "trainer1",
-                assignedTeacherName = "Rahul Sharma",
-                userId = "student7",
-                nextDueDate = "",
-                monthlyFeeAmount = 0.0
-            ),
-            StudentEntity(
-                admissionNo = "LA10029",
-                name = "Neha Singh",
-                contactNo = "9876543223",
-                address = "52 Vasant Kunj, New Delhi",
-                fatherName = "Vikram Singh",
-                motherName = "Anita Singh",
-                courseName = "Python & Data Science",
-                branchName = "Main Campus (Delhi)",
-                batchName = "Morning Batch B",
-                batchTiming = "11:00 AM - 12:00 PM",
-                dateOfJoining = "2026-06-15",
-                courseDuration = "9 Months",
-                totalFees = 45000.0,
-                paidFees = 20000.0,
-                pendingFees = 25000.0,
-                paymentPlan = "MONTHLY",
-                installmentCount = 9,
-                assignedTeacherId = "trainer1",
-                assignedTeacherName = "Rahul Sharma",
-                userId = "student8",
-                nextDueDate = "2026-10-05",
-                monthlyFeeAmount = 5000.0
-            ),
-            StudentEntity(
-                admissionNo = "STU-2024-001",
-                name = "Aman Gupta",
-                contactNo = "9876543216",
-                address = "42 Green Park, Sector 5, New Delhi",
-                fatherName = "Rakesh Gupta",
-                motherName = "Seema Gupta",
-                courseName = "Full Stack Web Development",
-                branchName = "Main Campus (Delhi)",
-                batchName = "Morning Batch A",
-                batchTiming = "09:00 AM - 10:00 AM",
-                dateOfJoining = "2026-04-10",
-                courseDuration = "6 Months",
-                totalFees = 50000.0,
-                paidFees = 30000.0,
-                pendingFees = 20000.0,
-                paymentPlan = "PART PAYMENT",
-                installmentCount = 3,
-                assignedTeacherId = "trainer1",
-                assignedTeacherName = "Rahul Sharma",
-                userId = "student1",
-                nextDueDate = "2026-09-30",
-                monthlyFeeAmount = 10000.0
-            ),
-            StudentEntity(
-                admissionNo = "STU-2024-002",
-                name = "Sneha Patel",
-                contactNo = "9876543217",
-                address = "18 Lakeview Colony, Bangalore",
-                fatherName = "Harish Patel",
-                motherName = "Nita Patel",
-                courseName = "Digital Marketing Masterclass",
-                branchName = "South Extension Branch",
-                batchName = "Evening Batch B",
-                batchTiming = "05:00 PM - 06:00 PM",
-                dateOfJoining = "2026-06-01",
-                courseDuration = "3 Months",
-                totalFees = 35000.0,
-                paidFees = 35000.0,
-                pendingFees = 0.0,
-                paymentPlan = "ONE-TIME",
-                installmentCount = 1,
-                assignedTeacherId = "trainer2",
-                assignedTeacherName = "Pooja Verma",
-                userId = "student2",
-                nextDueDate = "",
-                monthlyFeeAmount = 0.0
-            ),
-            StudentEntity(
-                admissionNo = "STU-2024-003",
-                name = "Karan Johar",
-                contactNo = "9876543218",
-                address = "104 Sunrise Heights, Mumbai",
-                fatherName = "Yash Johar",
-                motherName = "Hiroo Johar",
-                courseName = "Full Stack Web Development",
-                branchName = "Noida Branch",
-                batchName = "Morning Batch A",
-                batchTiming = "11:00 AM - 12:00 PM",
-                dateOfJoining = "2026-07-15",
-                courseDuration = "6 Months",
-                totalFees = 50000.0,
-                paidFees = 15000.0,
-                pendingFees = 35000.0,
-                paymentPlan = "PART PAYMENT",
-                installmentCount = 6,
-                assignedTeacherId = "trainer1",
-                assignedTeacherName = "Rahul Sharma",
-                userId = "student3",
-                nextDueDate = "2026-09-25",
-                monthlyFeeAmount = 7000.0
-            )
-        )
-        students.forEach { dao.insertStudent(it) }
-
-        // Fee Installments
-        val installments = listOf(
-            // Rahul Kumar: 12 months x 5000
-            FeeInstallmentEntity(0, "LA10025", "Rahul Kumar", "Full Stack Web Development", "June 2026", 1, "2026-06-10", 5000.0, 5000.0, 0.0, "PAID", "UPI", "2026-06-09"),
-            FeeInstallmentEntity(0, "LA10025", "Rahul Kumar", "Full Stack Web Development", "July 2026", 2, "2026-07-10", 5000.0, 5000.0, 0.0, "PAID", "UPI", "2026-07-10"),
-            FeeInstallmentEntity(0, "LA10025", "Rahul Kumar", "Full Stack Web Development", "August 2026", 3, "2026-08-10", 5000.0, 5000.0, 0.0, "PAID", "Bank Transfer", "2026-08-08"),
-            FeeInstallmentEntity(0, "LA10025", "Rahul Kumar", "Full Stack Web Development", "September 2026", 4, "2026-09-10", 5000.0, 2000.0, 3000.0, "OVERDUE", "UPI", "2026-09-05", "Partial payment made; due date passed"),
-            FeeInstallmentEntity(0, "LA10025", "Rahul Kumar", "Full Stack Web Development", "October 2026", 5, "2026-10-10", 5000.0, 0.0, 5000.0, "PENDING", "", ""),
-            FeeInstallmentEntity(0, "LA10025", "Rahul Kumar", "Full Stack Web Development", "November 2026", 6, "2026-11-10", 5000.0, 0.0, 5000.0, "PENDING", "", ""),
-            FeeInstallmentEntity(0, "LA10025", "Rahul Kumar", "Full Stack Web Development", "December 2026", 7, "2026-12-10", 5000.0, 0.0, 5000.0, "PENDING", "", ""),
-
-            // Amit Kumar
-            FeeInstallmentEntity(0, "LA10026", "Amit Kumar", "Digital Marketing Masterclass", "June 2026", 1, "2026-06-15", 5000.0, 5000.0, 0.0, "PAID", "Cash", "2026-06-15"),
-            FeeInstallmentEntity(0, "LA10026", "Amit Kumar", "Digital Marketing Masterclass", "July 2026", 2, "2026-07-15", 5000.0, 5000.0, 0.0, "PAID", "UPI", "2026-07-14"),
-            FeeInstallmentEntity(0, "LA10026", "Amit Kumar", "Digital Marketing Masterclass", "August 2026", 3, "2026-08-15", 5000.0, 5000.0, 0.0, "PAID", "UPI", "2026-08-15"),
-            FeeInstallmentEntity(0, "LA10026", "Amit Kumar", "Digital Marketing Masterclass", "September 2026", 4, "2026-09-15", 5000.0, 2000.0, 3000.0, "PARTIAL", "Cash", "2026-09-02", "Paid 2000, balance 3000 due 15 Sep"),
-            FeeInstallmentEntity(0, "LA10026", "Amit Kumar", "Digital Marketing Masterclass", "October 2026", 5, "2026-10-15", 5000.0, 0.0, 5000.0, "PENDING", "", ""),
-
-            // Priya Sharma
-            FeeInstallmentEntity(0, "LA10027", "Priya Sharma", "UI/UX Design & Branding", "July 2026", 1, "2026-07-08", 5000.0, 5000.0, 0.0, "PAID", "Card", "2026-07-07"),
-            FeeInstallmentEntity(0, "LA10027", "Priya Sharma", "UI/UX Design & Branding", "August 2026", 2, "2026-08-08", 5000.0, 5000.0, 0.0, "PAID", "UPI", "2026-08-08"),
-            FeeInstallmentEntity(0, "LA10027", "Priya Sharma", "UI/UX Design & Branding", "September 2026", 3, "2026-09-08", 5000.0, 0.0, 5000.0, "OVERDUE", "", "", "Due date 8 Sep has passed"),
-            FeeInstallmentEntity(0, "LA10027", "Priya Sharma", "UI/UX Design & Branding", "October 2026", 4, "2026-10-08", 5000.0, 0.0, 5000.0, "PENDING", "", ""),
-
-            // Karan Johar
-            FeeInstallmentEntity(0, "STU-2024-003", "Karan Johar", "Full Stack Web Development", "July 2026", 1, "2026-07-25", 7000.0, 7000.0, 0.0, "PAID", "Cash", "2026-07-25"),
-            FeeInstallmentEntity(0, "STU-2024-003", "Karan Johar", "Full Stack Web Development", "August 2026", 2, "2026-08-25", 7000.0, 8000.0, 0.0, "PAID", "UPI", "2026-08-24"),
-            FeeInstallmentEntity(0, "STU-2024-003", "Karan Johar", "Full Stack Web Development", "September 2026", 3, "2026-09-25", 7000.0, 0.0, 7000.0, "PENDING", "", "", "Next due date 25 Sep"),
-            FeeInstallmentEntity(0, "STU-2024-003", "Karan Johar", "Full Stack Web Development", "October 2026", 4, "2026-10-25", 7000.0, 0.0, 7000.0, "PENDING", "", ""),
-
-            // Neha Singh
-            FeeInstallmentEntity(0, "LA10029", "Neha Singh", "Python & Data Science", "July 2026", 1, "2026-07-05", 5000.0, 5000.0, 0.0, "PAID", "UPI", "2026-07-05"),
-            FeeInstallmentEntity(0, "LA10029", "Neha Singh", "Python & Data Science", "August 2026", 2, "2026-08-05", 5000.0, 5000.0, 0.0, "PAID", "UPI", "2026-08-05"),
-            FeeInstallmentEntity(0, "LA10029", "Neha Singh", "Python & Data Science", "September 2026", 3, "2026-09-05", 5000.0, 5000.0, 0.0, "PAID", "UPI", "2026-09-04"),
-            FeeInstallmentEntity(0, "LA10029", "Neha Singh", "Python & Data Science", "October 2026", 4, "2026-10-05", 5000.0, 0.0, 5000.0, "PENDING", "", ""),
-
-            // Aman Gupta (Part payment plan installment tracking)
-            FeeInstallmentEntity(0, "STU-2024-001", "Aman Gupta", "Full Stack Web Development", "September 2026", 1, "2026-09-30", 10000.0, 0.0, 10000.0, "PENDING", "", "")
-        )
-        dao.insertInstallments(installments)
-
-        // Payments / Receipts
-        val payments = listOf(
-            FeePaymentEntity(0, "REC-100201", "LA10025", "Rahul Kumar", 20000.0, "2026-05-10", "Bank Transfer", "MONTHLY", "May 2026", "Full Stack Web Development", "2026-06-10", "admin", "Admission deposit"),
-            FeePaymentEntity(0, "REC-100202", "LA10025", "Rahul Kumar", 5000.0, "2026-06-09", "UPI", "MONTHLY", "June 2026", "Full Stack Web Development", "2026-07-10", "admin", "June installment"),
-            FeePaymentEntity(0, "REC-100203", "LA10025", "Rahul Kumar", 5000.0, "2026-07-10", "UPI", "MONTHLY", "July 2026", "Full Stack Web Development", "2026-08-10", "admin", "July installment"),
-            FeePaymentEntity(0, "REC-100204", "LA10025", "Rahul Kumar", 3000.0, "2026-08-08", "Bank Transfer", "MONTHLY", "August 2026", "Full Stack Web Development", "2026-09-10", "admin", "August installment"),
-            FeePaymentEntity(0, "REC-100205", "LA10025", "Rahul Kumar", 2000.0, "2026-09-05", "UPI", "MONTHLY", "September 2026", "Full Stack Web Development", "2026-09-10", "admin", "Partial September payment"),
-            FeePaymentEntity(0, "REC-100210", "LA10026", "Amit Kumar", 15000.0, "2026-06-01", "Bank Transfer", "MONTHLY", "June 2026", "Digital Marketing Masterclass", "2026-07-15", "subadmin1", "Admission + Advance"),
-            FeePaymentEntity(0, "REC-100211", "LA10026", "Amit Kumar", 2000.0, "2026-09-02", "Cash", "MONTHLY", "September 2026", "Digital Marketing Masterclass", "2026-09-15", "subadmin1", "September partial"),
-            FeePaymentEntity(0, "REC-100220", "LA10027", "Priya Sharma", 10000.0, "2026-07-01", "Card", "MONTHLY", "July 2026", "UI/UX Design & Branding", "2026-08-08", "trainer2", "Admission + 1st Inst"),
-            FeePaymentEntity(0, "REC-100230", "LA10028", "Rohit Verma", 40000.0, "2026-08-01", "UPI", "ONE-TIME", "August 2026", "Full Stack Web Development", "", "admin", "Full one-time fee"),
-            FeePaymentEntity(0, "REC-100240", "LA10029", "Neha Singh", 15000.0, "2026-06-15", "UPI", "MONTHLY", "June 2026", "Python & Data Science", "2026-07-05", "admin", "Admission deposit"),
-            FeePaymentEntity(0, "REC-100241", "LA10029", "Neha Singh", 5000.0, "2026-09-04", "UPI", "MONTHLY", "September 2026", "Python & Data Science", "2026-10-05", "admin", "September installment"),
-            FeePaymentEntity(0, "REC-100231", "STU-2024-001", "Aman Gupta", 15000.0, "2026-04-10", "UPI", "PART PAYMENT", "April 2026", "Full Stack Web Development", "2026-06-10", "admin", "Initial admission fee"),
-            FeePaymentEntity(0, "REC-100289", "STU-2024-001", "Aman Gupta", 15000.0, "2026-06-12", "Card", "PART PAYMENT", "June 2026", "Full Stack Web Development", "2026-09-30", "admin", "Second payment"),
-            FeePaymentEntity(0, "REC-100340", "STU-2024-002", "Sneha Patel", 35000.0, "2026-06-01", "Bank Transfer", "ONE-TIME", "June 2026", "Digital Marketing Masterclass", "", "subadmin1", "Full one-time payment"),
-            FeePaymentEntity(0, "REC-100410", "STU-2024-003", "Karan Johar", 15000.0, "2026-07-15", "Cash", "MONTHLY", "July 2026", "Full Stack Web Development", "2026-09-25", "trainer1", "First installment")
-        )
-        payments.forEach { dao.insertPayment(it) }
-
-        seedEmployeeAttendanceIfEmpty()
-        seedStudentAttendanceIfEmpty()
-    }
-
-    private suspend fun seedInstallmentsIfEmpty() {
-        if (dao.getInstallmentById(1) == null) {
-            seedStudentsAndInstallments()
-        }
-    }
-
-    private suspend fun seedEmployeeAttendanceIfEmpty() {
-        if (dao.getEmployeeAttendanceCount() > 0) return
-
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val todayCal = Calendar.getInstance()
-        val holidayDates = setOf("2026-01-01", "2026-01-26", "2026-03-04", "2026-08-15", "2026-10-02", "2026-11-08")
-
-        // Collect past 38 working days up to yesterday
-        val workingDates = mutableListOf<String>()
-        val cursor = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -1) }
-        var lookback = 0
-        while (workingDates.size < 32 && lookback < 50) {
-            val dow = cursor.get(Calendar.DAY_OF_WEEK)
-            val dateStr = sdf.format(cursor.time)
-            if (dow != Calendar.SUNDAY && !holidayDates.contains(dateStr)) {
-                workingDates.add(dateStr)
-            }
-            cursor.add(Calendar.DAY_OF_MONTH, -1)
-            lookback++
-        }
-        val orderedDates = workingDates.reversed()
-
-        val staffProfiles = listOf(
-            Triple("trainer1", "Rahul Sharma", "Web Development Trainer"),
-            Triple("trainer2", "Pooja Verma", "Digital Marketing Trainer"),
-            Triple("officeboy1", "Ramesh Kumar", "Office Boy"),
-            Triple("cleaning1", "Sunita Devi", "Cleaning Staff")
-        )
-
-        val records = mutableListOf<EmployeeAttendanceEntity>()
-        staffProfiles.forEachIndexed { empIdx, (empId, empName, dept) ->
-            orderedDates.forEachIndexed { dayIdx, dateStr ->
-                val seedPattern = (dayIdx + empIdx * 3) % 14
-                val (status, inTime, outTime, workedMins, note) = when {
-                    seedPattern == 5 -> SeedAttendanceTuple("LEAVE", "00:00:00", "", 0, "Approved Personal Leave")
-                    empIdx == 3 && seedPattern == 11 -> SeedAttendanceTuple("ABSENT", "00:00:00", "", 0, "Unplanned Absence")
-                    seedPattern == 9 -> SeedAttendanceTuple("HALF_DAY", "09:00:00", "13:30:00", 270, "Half-day permission")
-                    seedPattern == 10 -> SeedAttendanceTuple("PRESENT", "09:45:00", "17:00:00", 435, "Arrived 45m late")
-                    else -> SeedAttendanceTuple("PRESENT", "09:00:00", "17:00:00", 480, "Regular shift completed")
-                }
-
-                records.add(
-                    EmployeeAttendanceEntity(
-                        employeeId = empId,
-                        employeeName = empName,
-                        department = dept,
-                        date = dateStr,
-                        time = inTime,
-                        status = status,
-                        latitude = 28.6139,
-                        longitude = 77.2090,
-                        distanceMeters = if (status == "LEAVE" || status == "ABSENT") 0.0 else 4.0,
-                        selfieUri = if (status == "LEAVE" || status == "ABSENT") "" else "selfie_verified.jpg",
-                        isMockLocation = false,
-                        deviceModel = "London Academy Biometric/GPS",
-                        checkOutTime = outTime,
-                        workedMinutes = workedMins,
-                        requiredMinutes = 480,
-                        overtimeMinutes = 0,
-                        notes = note
-                    )
-                )
-            }
-        }
-        records.forEach { dao.insertEmployeeAttendance(it) }
-    }
-
-    private suspend fun seedStudentAttendanceIfEmpty() {
-        if (dao.getStudentAttendanceCount() > 0) return
-
-        val sdf = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-        val holidayDates = setOf("2026-01-01", "2026-01-26", "2026-03-04", "2026-08-15", "2026-10-02", "2026-11-08")
-
-        val workingDates = mutableListOf<String>()
-        val cursor = Calendar.getInstance().apply { add(Calendar.DAY_OF_MONTH, -1) }
-        var lookback = 0
-        while (workingDates.size < 28 && lookback < 45) {
-            val dow = cursor.get(Calendar.DAY_OF_WEEK)
-            val dateStr = sdf.format(cursor.time)
-            if (dow != Calendar.SUNDAY && !holidayDates.contains(dateStr)) {
-                workingDates.add(dateStr)
-            }
-            cursor.add(Calendar.DAY_OF_MONTH, -1)
-            lookback++
-        }
-        val orderedDates = workingDates.reversed()
-
-        val studentProfiles = listOf(
-            listOf("LA10025", "Rahul Kumar", "Full Stack Web Development", "Morning Batch A", "trainer1"),
-            listOf("LA10026", "Amit Kumar", "Digital Marketing Masterclass", "Evening Batch B", "trainer2"),
-            listOf("LA10027", "Priya Sharma", "UI/UX Design & Branding", "Weekend Fastrack", "trainer2"),
-            listOf("LA10028", "Rohit Verma", "Full Stack Web Development", "Morning Batch A", "trainer1"),
-            listOf("LA10029", "Neha Singh", "Python & Data Science", "Morning Batch B", "trainer1"),
-            listOf("STU-2024-001", "Aman Gupta", "Full Stack Web Development", "Morning Batch A", "trainer1"),
-            listOf("STU-2024-002", "Sneha Patel", "Digital Marketing Masterclass", "Evening Batch B", "trainer2"),
-            listOf("STU-2024-003", "Karan Johar", "Full Stack Web Development", "Morning Batch A", "trainer1")
-        )
-
-        val records = mutableListOf<StudentAttendanceEntity>()
-        studentProfiles.forEachIndexed { stuIdx, info ->
-            val (admNo, sName, course, batch, teacherId) = info
-            orderedDates.forEachIndexed { dayIdx, dateStr ->
-                val pattern = (dayIdx + stuIdx * 2) % 12
-                val (status, inTime, outTime, workedMins, note) = when {
-                    pattern == 4 -> SeedAttendanceTuple("LEAVE", "", "", 0, "Approved Student Leave")
-                    stuIdx % 2 == 1 && pattern == 10 -> SeedAttendanceTuple("ABSENT", "", "", 0, "Absent without notice")
-                    pattern == 8 -> SeedAttendanceTuple("HALF_DAY", "10:00:00", "11:00:00", 60, "Attended partial session")
-                    pattern == 9 -> SeedAttendanceTuple("PRESENT", "10:30:00", "12:00:00", 90, "Joined 30m late")
-                    else -> SeedAttendanceTuple("PRESENT", "10:00:00", "12:00:00", 120, "Full 2h class completed")
-                }
-
-                records.add(
-                    StudentAttendanceEntity(
-                        admissionNo = admNo,
-                        studentName = sName,
-                        courseName = course,
-                        batchName = batch,
-                        date = dateStr,
-                        status = status,
-                        markedByUserId = teacherId,
-                        checkInTime = inTime,
-                        checkOutTime = outTime,
-                        workedMinutes = workedMins,
-                        requiredMinutes = 120,
-                        overtimeMinutes = 0,
-                        notes = note
-                    )
-                )
-            }
-        }
-        records.forEach { dao.insertStudentAttendance(it) }
-    }
-
-    private data class SeedAttendanceTuple(
-        val status: String,
-        val inTime: String,
-        val outTime: String,
-        val workedMins: Int,
-        val note: String
-    )
 }
 

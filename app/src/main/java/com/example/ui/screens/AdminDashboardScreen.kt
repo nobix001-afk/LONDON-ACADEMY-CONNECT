@@ -23,11 +23,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.ExcelExporter
+import com.example.data.PasswordHasher
 import com.example.data.model.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -64,12 +66,15 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     var inspectingStudent by remember { mutableStateOf<StudentEntity?>(null) }
     var employeeToRemove by remember { mutableStateOf<EmployeeEntity?>(null) }
     var studentToRemove by remember { mutableStateOf<StudentEntity?>(null) }
+    var studentForInterviews by remember { mutableStateOf<StudentEntity?>(null) }
+    var resetPasswordTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var reportSubTab by remember { mutableIntStateOf(0) } // 0 = Staff, 1 = Students, 2 = Exports & Logs
     var selectedReportMonth by remember { mutableStateOf(viewModel.currentMonthKey()) }
 
     val context = LocalContext.current
     val employees by viewModel.allEmployees.collectAsState()
     val students by viewModel.allStudents.collectAsState()
+    val allInterviews by viewModel.allStudentInterviews.collectAsState()
     val dbCourses by viewModel.allCourses.collectAsState()
     val dbBranches by viewModel.allBranches.collectAsState()
     val employeeAttendance by viewModel.allEmployeeAttendance.collectAsState()
@@ -477,6 +482,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                 totalWorkedLabel = viewModel.formatMinutes(stats["totalWorkedMinutes"] as? Int ?: 0),
                                 leaveDays = stats["leaveDays"] as? Int ?: 0,
                                 onClick = { inspectingEmployee = emp },
+                                onResetPassword = { resetPasswordTarget = emp.employeeId to emp.name },
                                 onRemove = { employeeToRemove = emp }
                             )
                         }
@@ -589,13 +595,20 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                         }
                         items(filteredStudents) { student ->
                             val stuReport = viewModel.getStudentWorkReport(student, viewModel.currentMonthKey())
+                            val stuInterviews = allInterviews.filter { it.admissionNo == student.admissionNo }
                             StudentAdminCard(
                                 student = student,
                                 daysAttended = stuReport.daysAttended,
                                 fullHoursDays = stuReport.fullHoursCompletedDays,
                                 leaveDays = stuReport.leaveDays,
                                 paymentCount = stuReport.payments.size,
+                                interviews = stuInterviews,
                                 onClick = { inspectingStudent = student },
+                                onManageInterviews = { studentForInterviews = student },
+                                onResetPassword = {
+                                    val uid = student.userId.ifBlank { student.admissionNo.lowercase().replace("-", "") }
+                                    resetPasswordTarget = uid to student.name
+                                },
                                 onRemove = { studentToRemove = student }
                             )
                         }
@@ -630,7 +643,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                         item {
                             SectionHeader(
                                 title = "GPS & Shift Attendance Logs",
-                                subtitle = "Coordinates verified within ${officeSettings?.allowedRadiusMeters?.toInt() ?: 10}m geofence • Tap for staff report",
+                                subtitle = "Coordinates verified within ${officeSettings?.allowedRadiusMeters?.toInt() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS.toInt()}m geofence • Tap for staff report",
                                 actionText = "Staff Reports →",
                                 onAction = {
                                     reportSubTab = 0
@@ -1007,6 +1020,24 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
             }
         )
     }
+
+    studentForInterviews?.let { stu ->
+        val freshStudent = students.firstOrNull { it.admissionNo == stu.admissionNo } ?: stu
+        StudentInterviewsDialog(
+            student = freshStudent,
+            viewModel = viewModel,
+            onDismiss = { studentForInterviews = null }
+        )
+    }
+
+    resetPasswordTarget?.let { (targetUserId, targetName) ->
+        AdminResetPasswordDialog(
+            targetUserId = targetUserId,
+            targetName = targetName,
+            viewModel = viewModel,
+            onDismiss = { resetPasswordTarget = null }
+        )
+    }
 }
 
 @Composable
@@ -1021,6 +1052,7 @@ fun EmployeeAdminCard(
     totalWorkedLabel: String = "0m",
     leaveDays: Int = 0,
     onClick: (() -> Unit)? = null,
+    onResetPassword: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null
 ) {
     Card(
@@ -1117,6 +1149,20 @@ fun EmployeeAdminCard(
                     modifier = Modifier.weight(1f)
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onResetPassword != null) {
+                        TextButton(
+                            onClick = onResetPassword,
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("reset_pwd_employee_${employee.employeeId}"),
+                            colors = ButtonDefaults.textButtonColors(contentColor = PrimaryBlue),
+                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                        ) {
+                            Icon(Icons.Default.LockReset, contentDescription = "Reset password for ${employee.name}", modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text("Reset Pwd", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        }
+                    }
                     if (onRemove != null) {
                         TextButton(
                             onClick = onRemove,
@@ -1147,7 +1193,10 @@ fun StudentAdminCard(
     fullHoursDays: Int = 0,
     leaveDays: Int = 0,
     paymentCount: Int = 0,
+    interviews: List<StudentInterviewEntity> = emptyList(),
     onClick: (() -> Unit)? = null,
+    onManageInterviews: (() -> Unit)? = null,
+    onResetPassword: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null
 ) {
     Card(
@@ -1245,31 +1294,67 @@ fun StudentAdminCard(
                 }
             }
 
-            if (onClick != null || onRemove != null) {
+            if (onManageInterviews != null || interviews.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                StudentInterviewSummaryStrip(
+                    interviews = interviews,
+                    onManageClick = onManageInterviews,
+                    modifier = Modifier.testTag("admin_interview_strip_${student.admissionNo}")
+                )
+            }
+
+            if (onClick != null || onRemove != null || onManageInterviews != null || onResetPassword != null) {
                 Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (onRemove != null) {
-                        TextButton(
-                            onClick = onRemove,
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("remove_student_${student.admissionNo}"),
-                            colors = ButtonDefaults.textButtonColors(contentColor = ErrorRed),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
-                        ) {
-                            Icon(Icons.Default.PersonRemove, contentDescription = "Remove ${student.name}", modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Remove", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (onResetPassword != null) {
+                            TextButton(
+                                onClick = onResetPassword,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("reset_pwd_student_${student.admissionNo}"),
+                                colors = ButtonDefaults.textButtonColors(contentColor = PrimaryBlue),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.LockReset, contentDescription = "Reset password for ${student.name}", modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Reset Pwd", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
                         }
-                    } else {
-                        Spacer(modifier = Modifier.width(1.dp))
+                        if (onRemove != null) {
+                            TextButton(
+                                onClick = onRemove,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("remove_student_${student.admissionNo}"),
+                                colors = ButtonDefaults.textButtonColors(contentColor = ErrorRed),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.PersonRemove, contentDescription = "Remove ${student.name}", modifier = Modifier.size(15.dp))
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Remove", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (onManageInterviews != null) {
+                            TextButton(
+                                onClick = onManageInterviews,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_manage_interviews_${student.admissionNo}"),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                            ) {
+                                Icon(Icons.Default.WorkOutline, contentDescription = "Interviews for ${student.name}", modifier = Modifier.size(15.dp), tint = SecondaryTeal)
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text("Interviews (${interviews.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = SecondaryTeal)
+                            }
+                        }
                     }
                     if (onClick != null) {
-                        Text("View Report & Payments →", fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.Bold)
+                        Text("Report →", fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1317,7 +1402,11 @@ fun AdminSettingsTab(
     var officeName by remember(officeSettings) { mutableStateOf(officeSettings?.officeName ?: "Main Campus") }
     var latText by remember(officeSettings) { mutableStateOf(officeSettings?.latitude?.toString() ?: "28.6139") }
     var lonText by remember(officeSettings) { mutableStateOf(officeSettings?.longitude?.toString() ?: "77.2090") }
-    var radiusText by remember(officeSettings) { mutableStateOf(officeSettings?.allowedRadiusMeters?.toString() ?: "10.0") }
+    var radiusText by remember(officeSettings) {
+        mutableStateOf(
+            (officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS).toString()
+        )
+    }
     var weeklyOff by remember(officeSettings) { mutableStateOf(officeSettings?.weeklyOff ?: "SUNDAY") }
     var empHoursText by remember(officeSettings) { mutableStateOf(officeSettings?.standardDailyHours?.toString() ?: "8.0") }
     var stuHoursText by remember(officeSettings) { mutableStateOf(officeSettings?.standardStudentDailyHours?.toString() ?: "2.0") }
@@ -1364,7 +1453,7 @@ fun AdminSettingsTab(
                 OutlinedTextField(
                     value = radiusText,
                     onValueChange = { radiusText = it },
-                    label = { Text("Allowed Radius (meters) - Default: 10m") },
+                    label = { Text("Allowed Radius (meters) - Recommended: 30–50m") },
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true
                 )
@@ -1402,7 +1491,7 @@ fun AdminSettingsTab(
                     onClick = {
                         val lat = latText.toDoubleOrNull() ?: 28.6139
                         val lon = lonText.toDoubleOrNull() ?: 77.2090
-                        val rad = radiusText.toDoubleOrNull() ?: 10.0
+                        val rad = (radiusText.toDoubleOrNull() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS).coerceAtLeast(15.0)
                         val empHrs = empHoursText.toDoubleOrNull() ?: 8.0
                         val stuHrs = stuHoursText.toDoubleOrNull() ?: 2.0
                         viewModel.updateOfficeSettings(officeName, lat, lon, rad, weeklyOff, empHrs, stuHrs)
@@ -1423,7 +1512,7 @@ fun AdminSettingsTab(
                     weeklyOff = "SUNDAY"
                     val lat = latText.toDoubleOrNull() ?: 28.6139
                     val lon = lonText.toDoubleOrNull() ?: 77.2090
-                    val rad = radiusText.toDoubleOrNull() ?: 10.0
+                    val rad = (radiusText.toDoubleOrNull() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS).coerceAtLeast(15.0)
                     viewModel.updateOfficeSettings(officeName, lat, lon, rad, "SUNDAY")
                 },
                 label = { Text("Sunday Only") }
@@ -1434,7 +1523,7 @@ fun AdminSettingsTab(
                     weeklyOff = "SAT_SUN"
                     val lat = latText.toDoubleOrNull() ?: 28.6139
                     val lon = lonText.toDoubleOrNull() ?: 77.2090
-                    val rad = radiusText.toDoubleOrNull() ?: 10.0
+                    val rad = (radiusText.toDoubleOrNull() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS).coerceAtLeast(15.0)
                     viewModel.updateOfficeSettings(officeName, lat, lon, rad, "SAT_SUN")
                 },
                 label = { Text("Saturday & Sunday") }
@@ -1496,7 +1585,8 @@ fun AddEmployeeDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
     var customBranchName by remember { mutableStateOf("") }
     var showManageBranches by remember { mutableStateOf(false) }
     var doj by remember { mutableStateOf(today) }
-    var initialPass by remember { mutableStateOf("emp123") }
+    var initialPass by remember { mutableStateOf("") }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
     var canManageStudents by remember { mutableStateOf(true) }
     val canViewFees = false
 
@@ -1570,40 +1660,73 @@ fun AddEmployeeDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
                 }
 
                 OutlinedTextField(value = doj, onValueChange = { doj = it }, label = { Text("Date of Joining (DOJ)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = initialPass, onValueChange = { initialPass = it }, label = { Text("Initial Login Password") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(
+                    value = initialPass,
+                    onValueChange = {
+                        initialPass = it
+                        errorMessage = null
+                    },
+                    label = { Text("Initial Login Password *") },
+                    placeholder = { Text("Min 8 chars, letters & numbers") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("input_employee_password")
+                )
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = canManageStudents, onCheckedChange = { canManageStudents = it })
                     Text("Can Mark Batch Attendance", fontSize = 12.sp)
                 }
 
+                if (errorMessage != null) {
+                    Text(
+                        text = errorMessage!!,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
                 Button(
                     onClick = {
-                        if (name.isNotBlank() && contact.isNotBlank()) {
-                            val effectiveBranch = if (selectedBranchOption == "Other / Custom Branch") {
-                                customBranchName.trim().ifBlank { "Main Campus (Delhi)" }
-                            } else {
-                                selectedBranchOption
-                            }
-                            if (selectedBranchOption == "Other / Custom Branch" && customBranchName.isNotBlank()) {
-                                viewModel.addBranch(effectiveBranch)
-                            }
-                            viewModel.addEmployee(
-                                employeeId = empId,
-                                name = name,
-                                contact = contact,
-                                email = email,
-                                department = selectedDept,
-                                branchName = effectiveBranch,
-                                doj = doj,
-                                initialPass = initialPass,
-                                canManageStudents = canManageStudents,
-                                canViewFees = canViewFees
-                            )
-                            onDismiss()
+                        if (name.isBlank() || contact.isBlank() || empId.isBlank()) {
+                            errorMessage = "Please fill Employee ID, Full Name, and Contact Number."
+                            return@Button
+                        }
+                        val pwdErr = PasswordHasher.validateStrength(initialPass)
+                        if (pwdErr != null) {
+                            errorMessage = pwdErr
+                            return@Button
+                        }
+                        val effectiveBranch = if (selectedBranchOption == "Other / Custom Branch") {
+                            customBranchName.trim().ifBlank { "Main Campus (Delhi)" }
+                        } else {
+                            selectedBranchOption
+                        }
+                        if (selectedBranchOption == "Other / Custom Branch" && customBranchName.isNotBlank()) {
+                            viewModel.addBranch(effectiveBranch)
+                        }
+                        viewModel.addEmployee(
+                            employeeId = empId,
+                            name = name,
+                            contact = contact,
+                            email = email,
+                            department = selectedDept,
+                            branchName = effectiveBranch,
+                            doj = doj,
+                            initialPass = initialPass,
+                            canManageStudents = canManageStudents,
+                            canViewFees = canViewFees
+                        ) { ok, msg ->
+                            if (ok) onDismiss() else errorMessage = msg
                         }
                     },
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("submit_employee_button")
                 ) {
                     Text("Create Employee Account")
                 }
@@ -1712,6 +1835,109 @@ fun AddHolidayDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text("Save Holiday")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminResetPasswordDialog(
+    targetUserId: String,
+    targetName: String,
+    viewModel: EduViewModel,
+    onDismiss: () -> Unit
+) {
+    var newPassword by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp)
+                .testTag("admin_reset_password_dialog"),
+            shape = RoundedCornerShape(20.dp)
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Reset Portal Password",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+                Text(
+                    text = "Set a new password for $targetName (ID: $targetUserId). Passwords are stored using salted PBKDF2 hashing.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = newPassword,
+                    onValueChange = {
+                        newPassword = it
+                        errorText = null
+                    },
+                    label = { Text("New Password *") },
+                    placeholder = { Text("Min 8 chars, letters & numbers") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_reset_new_password_input")
+                )
+                OutlinedTextField(
+                    value = confirmPassword,
+                    onValueChange = {
+                        confirmPassword = it
+                        errorText = null
+                    },
+                    label = { Text("Confirm New Password *") },
+                    visualTransformation = PasswordVisualTransformation(),
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_reset_confirm_password_input")
+                )
+                if (errorText != null) {
+                    Text(
+                        text = errorText!!,
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+                Button(
+                    onClick = {
+                        val pwdErr = PasswordHasher.validateStrength(newPassword)
+                        when {
+                            pwdErr != null -> errorText = pwdErr
+                            newPassword != confirmPassword -> errorText = "Passwords do not match."
+                            else -> {
+                                viewModel.resetPortalPasswordAsAdmin(targetUserId, newPassword) { ok, msg ->
+                                    if (ok) onDismiss() else errorText = msg
+                                }
+                            }
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("admin_reset_password_submit_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Update Password", fontWeight = FontWeight.Bold)
                 }
             }
         }

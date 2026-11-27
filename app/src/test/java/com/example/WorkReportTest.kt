@@ -498,7 +498,18 @@ class WorkReportTest {
 
     @Test
     fun `student GPS photo attendance and subadmin self attendance persist and calculate check-out hours`() = runBlocking {
-        repository.seedSubAdminEmployeeIfMissing()
+        repository.insertEmployee(
+            EmployeeEntity(
+                employeeId = "subadmin1",
+                name = "Operations Sub-Admin",
+                contactNo = "9876543210",
+                department = "Sub-Admin",
+                dateOfJoining = "2026-01-01",
+                canManageStudents = false,
+                canViewFees = true
+            ),
+            initialPass = "SubAdminPass99"
+        )
         val subAdminEmp = db.appDao().getEmployeeById("subadmin1")
         assertNotNull(subAdminEmp)
         assertEquals("Sub-Admin", subAdminEmp!!.department)
@@ -533,7 +544,18 @@ class WorkReportTest {
 
     @Test
     fun `markBatchStudentAttendance persists batch records and teachers cannot view student fees`() = runBlocking {
-        repository.prepopulateIfNeeded()
+        repository.insertEmployee(
+            EmployeeEntity(employeeId = "trainer1", name = "Rahul Sharma", contactNo = "9810112233", department = "Web Development Trainer", dateOfJoining = "2026-01-01", canManageStudents = true, canViewFees = false),
+            initialPass = "TrainerPass1"
+        )
+        repository.insertEmployee(
+            EmployeeEntity(employeeId = "trainer2", name = "Priya Verma", contactNo = "9810223344", department = "Digital Marketing Trainer", dateOfJoining = "2026-01-01", canManageStudents = true, canViewFees = false),
+            initialPass = "TrainerPass2"
+        )
+        repository.insertEmployee(
+            EmployeeEntity(employeeId = "subadmin1", name = "Operations Sub-Admin", contactNo = "9810334455", department = "Sub-Admin", dateOfJoining = "2026-01-01", canManageStudents = false, canViewFees = true),
+            initialPass = "SubAdminPass1"
+        )
 
         val trainer1 = db.appDao().getEmployeeById("trainer1")
         val trainer2 = db.appDao().getEmployeeById("trainer2")
@@ -646,9 +668,67 @@ class WorkReportTest {
 
     @Test
     fun `deleteEmployee and deleteStudent remove active records, installments, and portal logins while preserving admin`() = runBlocking {
-        repository.prepopulateIfNeeded()
+        repository.setupInitialAdmin(
+            userId = "admin",
+            password = "AdminPassword123",
+            name = "Director Admin",
+            contactNo = "9999000001",
+            email = "director@example.edu"
+        )
+        repository.insertEmployee(
+            EmployeeEntity(employeeId = "trainer1", name = "Rahul Sharma", contactNo = "9810112233", department = "Web Development Trainer", dateOfJoining = "2026-01-01"),
+            initialPass = "TrainerPass1"
+        )
+        repository.insertStudent(
+            student = StudentEntity(
+                admissionNo = "LA10025",
+                name = "Rahul Kumar",
+                contactNo = "9811001122",
+                address = "Delhi",
+                courseName = "Full Stack Web Development",
+                dateOfJoining = "2026-01-10",
+                courseDuration = "6 Months",
+                totalFees = 40000.0,
+                paidFees = 10000.0,
+                pendingFees = 30000.0,
+                paymentPlan = "PART PAYMENT",
+                installmentCount = 3,
+                assignedTeacherId = "trainer1",
+                assignedTeacherName = "Rahul Sharma",
+                userId = "student4"
+            ),
+            initialPass = "StudentPass1",
+            creatorId = "admin"
+        )
+        db.appDao().insertInstallments(
+            listOf(
+                FeeInstallmentEntity(
+                    admissionNo = "LA10025",
+                    studentName = "Rahul Kumar",
+                    courseName = "Full Stack Web Development",
+                    monthName = "February 2026",
+                    installmentNumber = 1,
+                    dueDate = "2026-02-10",
+                    installmentAmount = 10000.0,
+                    remainingAmount = 10000.0,
+                    status = "PENDING"
+                )
+            )
+        )
+        db.appDao().insertPayment(
+            FeePaymentEntity(
+                admissionNo = "LA10025",
+                studentName = "Rahul Kumar",
+                amount = 10000.0,
+                paymentDate = "2026-01-10",
+                paymentMode = "UPI",
+                paymentPlan = "PART PAYMENT",
+                receiptNo = "RCP-TEST-1",
+                collectedBy = "admin"
+            )
+        )
 
-        // Confirm seeded trainer1 and student1 exist before removal
+        // Confirm test fixtures exist before removal
         assertNotNull(db.appDao().getEmployeeById("trainer1"))
         assertNotNull(db.appDao().getUserById("trainer1"))
         assertNotNull(db.appDao().getStudentByAdmissionNo("LA10025"))
@@ -731,8 +811,38 @@ class WorkReportTest {
     }
 
     @Test
-    fun `cloud sync with pruneDeleted removes deleted employees and students while provisioning portal logins`() = runBlocking {
-        repository.prepopulateIfNeeded()
+    fun `cloud sync with pruneDeleted removes deleted employees and students while provisioning locked portal placeholders`() = runBlocking {
+        repository.setupInitialAdmin(
+            userId = "admin",
+            password = "AdminPassword123",
+            name = "Director Admin",
+            contactNo = "9999000001",
+            email = "director@example.edu"
+        )
+        repository.insertEmployee(
+            EmployeeEntity(employeeId = "trainer2", name = "Removed Local Trainer", contactNo = "9810223344", department = "Teaching Staff", dateOfJoining = "2026-01-01"),
+            initialPass = "TrainerPass2"
+        )
+        repository.insertStudent(
+            student = StudentEntity(
+                admissionNo = "LA10025",
+                name = "Removed Local Student",
+                contactNo = "9811001122",
+                address = "Delhi",
+                courseName = "Python",
+                dateOfJoining = "2026-01-10",
+                courseDuration = "6 Months",
+                totalFees = 20000.0,
+                paidFees = 5000.0,
+                pendingFees = 15000.0,
+                paymentPlan = "MONTHLY",
+                assignedTeacherId = "trainer1",
+                assignedTeacherName = "Rahul Sharma",
+                userId = "student4"
+            ),
+            initialPass = "StudentPass4",
+            creatorId = "admin"
+        )
 
         val cloudEmployees = listOf(
             EmployeeEntity(
@@ -753,7 +863,9 @@ class WorkReportTest {
         repository.syncEmployeesFromCloud(cloudEmployees, pruneDeleted = true)
 
         assertNotNull(db.appDao().getEmployeeById("trainer_new_cloud"))
-        assertNotNull(db.appDao().getUserById("trainer_new_cloud"))
+        val syncedEmpUser = db.appDao().getUserById("trainer_new_cloud")
+        assertNotNull(syncedEmpUser)
+        assertEquals(false, syncedEmpUser!!.isActive)
         assertEquals(null, db.appDao().getEmployeeById("trainer2"))
         assertEquals(null, db.appDao().getUserById("trainer2"))
         assertNotNull(db.appDao().getUserById("admin"))
@@ -779,8 +891,89 @@ class WorkReportTest {
         repository.syncStudentsFromCloud(cloudStudents, pruneDeleted = true)
 
         assertNotNull(db.appDao().getStudentByAdmissionNo("LA-CLOUD-1"))
-        assertNotNull(db.appDao().getUserById("stu_cloud_1"))
+        val syncedStuUser = db.appDao().getUserById("stu_cloud_1")
+        assertNotNull(syncedStuUser)
+        assertEquals(false, syncedStuUser!!.isActive)
         assertEquals(null, db.appDao().getStudentByAdmissionNo("LA10025"))
         assertEquals(null, db.appDao().getUserById("student4"))
     }
+
+    @Test
+    fun `student interviews persist, update, delete, sync from cloud, and cascade delete with student`() = runBlocking {
+        val student = StudentEntity(
+            admissionNo = "STU-INT-101",
+            name = "Aryan Verma",
+            contactNo = "9811002233",
+            address = "Delhi",
+            courseName = "Full Stack Web Development",
+            dateOfJoining = "2026-11-01",
+            courseDuration = "6 Months",
+            totalFees = 40000.0,
+            paidFees = 10000.0,
+            pendingFees = 30000.0,
+            paymentPlan = "MONTHLY",
+            assignedTeacherId = "trainer1",
+            assignedTeacherName = "Rahul Sharma",
+            userId = "stuaryan101"
+        )
+        repository.insertStudent(student, "stud123", "admin")
+
+        val interview1 = StudentInterviewEntity(
+            interviewId = "INT_1001",
+            admissionNo = student.admissionNo,
+            studentName = student.name,
+            courseName = student.courseName,
+            companyName = "TCS Digital",
+            jobRole = "Junior Developer",
+            interviewDate = "2026-11-25",
+            interviewLocation = "Noida Sector 62",
+            status = "SCHEDULED",
+            remarks = "Round 1 scheduled",
+            addedBy = "ADMIN"
+        )
+        val interview2 = StudentInterviewEntity(
+            interviewId = "INT_1002",
+            admissionNo = student.admissionNo,
+            studentName = student.name,
+            courseName = student.courseName,
+            companyName = "HDFC Bank",
+            jobRole = "Back Office Executive",
+            interviewDate = "2026-11-28",
+            interviewLocation = "Connaught Place",
+            status = "ATTENDED",
+            remarks = "HR round completed",
+            addedBy = "SUB_ADMIN"
+        )
+
+        repository.saveStudentInterview(interview1, "admin")
+        repository.saveStudentInterview(interview2, "subadmin1")
+
+        val listAfterAdd = repository.getInterviewsForStudent(student.admissionNo).first()
+        assertEquals(2, listAfterAdd.size)
+
+        // Update status & remarks
+        repository.saveStudentInterview(
+            interview1.copy(status = "SELECTED", remarks = "Offer letter received"),
+            "admin"
+        )
+        val updated = db.appDao().getStudentInterviewById("INT_1001")
+        assertNotNull(updated)
+        assertEquals("SELECTED", updated!!.status)
+        assertEquals("Offer letter received", updated.remarks)
+
+        // Cloud sync with pruneDeleted removes interviews deleted remotely
+        repository.syncStudentInterviewsFromCloud(
+            cloudInterviews = listOf(updated),
+            pruneDeleted = true
+        )
+        val afterSync = repository.getInterviewsForStudent(student.admissionNo).first()
+        assertEquals(1, afterSync.size)
+        assertEquals("INT_1001", afterSync.first().interviewId)
+
+        // Deleting student cascades and removes remaining interview records
+        repository.deleteStudent(student.admissionNo, "admin")
+        val afterStudentDelete = repository.getInterviewsForStudent(student.admissionNo).first()
+        assertEquals(0, afterStudentDelete.size)
+    }
 }
+

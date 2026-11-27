@@ -261,8 +261,7 @@ data class FirestoreStudent(
         if (!address.isNullOrBlank()) put("address", address.take(300))
         if (!fatherName.isNullOrBlank()) put("fatherName", fatherName.take(100))
         if (!motherName.isNullOrBlank()) put("motherName", motherName.take(100))
-        if (!studentPhotoUri.isNullOrBlank()) put("studentPhotoUri", studentPhotoUri.take(500))
-        if (!aadhaarCardUri.isNullOrBlank()) put("aadhaarCardUri", aadhaarCardUri.take(500))
+        // Sensitive ID/photo files (Aadhaar & student photos) remain strictly in app-private local storage (DPDP data minimization)
         put("courseName", courseName.ifBlank { "Course" }.take(120))
         put("branchName", branchName.ifBlank { "Main Campus (Delhi)" }.take(100))
         put("batchName", batchName.ifBlank { "Batch A" }.take(80))
@@ -274,7 +273,7 @@ data class FirestoreStudent(
         put("pendingFees", pendingFees.coerceAtLeast(0.0))
         put("paymentPlan", paymentPlan.ifBlank { "MONTHLY" }.take(40))
         put("installmentCount", installmentCount.coerceIn(1L, 60L))
-        put("assignedTeacherId", assignedTeacherId.ifBlank { "trainer1" }.take(80))
+        put("assignedTeacherId", assignedTeacherId.ifBlank { "STAFF" }.take(80))
         put("assignedTeacherName", assignedTeacherName.ifBlank { "Staff" }.take(100))
         put("portalUserId", portalUserId.ifBlank { admissionNo }.take(80))
         if (!nextDueDate.isNullOrBlank()) put("nextDueDate", nextDueDate.take(20))
@@ -290,8 +289,7 @@ data class FirestoreStudent(
         if (!address.isNullOrBlank()) put("address", address.take(300))
         if (!fatherName.isNullOrBlank()) put("fatherName", fatherName.take(100))
         if (!motherName.isNullOrBlank()) put("motherName", motherName.take(100))
-        if (!studentPhotoUri.isNullOrBlank()) put("studentPhotoUri", studentPhotoUri.take(500))
-        if (!aadhaarCardUri.isNullOrBlank()) put("aadhaarCardUri", aadhaarCardUri.take(500))
+        // Sensitive ID/photo files remain strictly on-device (excluded from cloud sync)
         put("courseName", courseName.ifBlank { "Course" }.take(120))
         put("branchName", branchName.ifBlank { "Main Campus (Delhi)" }.take(100))
         put("batchName", batchName.ifBlank { "Batch A" }.take(80))
@@ -303,7 +301,7 @@ data class FirestoreStudent(
         put("pendingFees", pendingFees.coerceAtLeast(0.0))
         put("paymentPlan", paymentPlan.ifBlank { "MONTHLY" }.take(40))
         put("installmentCount", installmentCount.coerceIn(1L, 60L))
-        put("assignedTeacherId", assignedTeacherId.ifBlank { "trainer1" }.take(80))
+        put("assignedTeacherId", assignedTeacherId.ifBlank { "STAFF" }.take(80))
         put("assignedTeacherName", assignedTeacherName.ifBlank { "Staff" }.take(100))
         put("portalUserId", portalUserId.ifBlank { admissionNo }.take(80))
         if (!nextDueDate.isNullOrBlank()) put("nextDueDate", nextDueDate.take(20))
@@ -321,8 +319,8 @@ fun StudentEntity.toFirestoreDoc(): FirestoreStudent = FirestoreStudent(
     address = address.takeIf { it.isNotBlank() },
     fatherName = fatherName.takeIf { it.isNotBlank() },
     motherName = motherName.takeIf { it.isNotBlank() },
-    studentPhotoUri = studentPhotoUri.takeIf { it.isNotBlank() },
-    aadhaarCardUri = aadhaarCardUri.takeIf { it.isNotBlank() },
+    studentPhotoUri = null,
+    aadhaarCardUri = null,
     courseName = courseName,
     branchName = branchName,
     batchName = batchName,
@@ -394,7 +392,7 @@ data class FirestoreEmployeeAttendance(
         put("latitude", latitude)
         put("longitude", longitude)
         put("distanceMeters", distanceMeters.coerceAtLeast(0.0))
-        if (!selfieUri.isNullOrBlank()) put("selfieUri", selfieUri.take(500))
+        // Attendance selfies remain strictly in app-private local storage (DPDP data minimization)
         put("isMockLocation", isMockLocation)
         if (!deviceModel.isNullOrBlank()) put("deviceModel", deviceModel.take(120))
         if (!checkOutTime.isNullOrBlank()) put("checkOutTime", checkOutTime.take(20))
@@ -413,7 +411,6 @@ data class FirestoreEmployeeAttendance(
         put("latitude", latitude)
         put("longitude", longitude)
         put("distanceMeters", distanceMeters.coerceAtLeast(0.0))
-        if (!selfieUri.isNullOrBlank()) put("selfieUri", selfieUri.take(500))
         put("isMockLocation", isMockLocation)
         if (!deviceModel.isNullOrBlank()) put("deviceModel", deviceModel.take(120))
         if (!checkOutTime.isNullOrBlank()) put("checkOutTime", checkOutTime.take(20))
@@ -435,7 +432,7 @@ fun EmployeeAttendanceEntity.toFirestoreDoc(): FirestoreEmployeeAttendance = Fir
     latitude = latitude,
     longitude = longitude,
     distanceMeters = distanceMeters,
-    selfieUri = selfieUri.takeIf { it.isNotBlank() },
+    selfieUri = null,
     isMockLocation = isMockLocation,
     deviceModel = deviceModel.takeIf { it.isNotBlank() },
     checkOutTime = checkOutTime.takeIf { it.isNotBlank() },
@@ -506,7 +503,7 @@ data class FirestoreStudentAttendance(
         put("latitude", latitude)
         put("longitude", longitude)
         put("distanceMeters", distanceMeters.coerceAtLeast(0.0))
-        if (!selfieUri.isNullOrBlank()) put("selfieUri", selfieUri.take(500))
+        // Attendance selfies remain strictly in app-private local storage (DPDP data minimization)
         put("isMockLocation", isMockLocation)
         if (!deviceModel.isNullOrBlank()) put("deviceModel", deviceModel.take(120))
         put("createdAt", FieldValue.serverTimestamp())
@@ -527,7 +524,6 @@ data class FirestoreStudentAttendance(
         put("latitude", latitude)
         put("longitude", longitude)
         put("distanceMeters", distanceMeters.coerceAtLeast(0.0))
-        if (!selfieUri.isNullOrBlank()) put("selfieUri", selfieUri.take(500))
         put("isMockLocation", isMockLocation)
         if (!deviceModel.isNullOrBlank()) put("deviceModel", deviceModel.take(120))
         put("updatedAt", FieldValue.serverTimestamp())
@@ -551,7 +547,7 @@ fun StudentAttendanceEntity.toFirestoreDoc(): FirestoreStudentAttendance = Fires
     latitude = latitude,
     longitude = longitude,
     distanceMeters = distanceMeters,
-    selfieUri = selfieUri.takeIf { it.isNotBlank() },
+    selfieUri = null,
     isMockLocation = isMockLocation,
     deviceModel = deviceModel.takeIf { it.isNotBlank() }
 )
@@ -792,7 +788,7 @@ data class FirestoreOfficeSettings(
     val officeName: String = "London Academy Campus",
     val latitude: Double = 28.6139,
     val longitude: Double = 77.2090,
-    val allowedRadiusMeters: Double = 10.0,
+    val allowedRadiusMeters: Double = OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
     val weeklyOff: String = "SUNDAY",
     val standardDailyHours: Double = 8.0,
     val standardStudentDailyHours: Double = 2.0,
@@ -844,3 +840,86 @@ fun OfficeSettingsEntity.toFirestoreDoc(): FirestoreOfficeSettings = FirestoreOf
     standardDailyHours = standardDailyHours,
     standardStudentDailyHours = standardStudentDailyHours
 )
+
+@IgnoreExtraProperties
+data class FirestoreStudentInterview(
+    @DocumentId val id: String = "",
+    val interviewId: String = "",
+    val admissionNo: String = "",
+    val studentName: String = "",
+    val courseName: String? = null,
+    val companyName: String = "",
+    val jobRole: String? = null,
+    val interviewDate: String = "",
+    val interviewLocation: String? = null,
+    val status: String = "SCHEDULED",
+    val remarks: String? = null,
+    val addedBy: String = "ADMIN",
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
+) {
+    fun toEntity(): StudentInterviewEntity = StudentInterviewEntity(
+        interviewId = interviewId.ifBlank { id },
+        admissionNo = admissionNo,
+        studentName = studentName,
+        courseName = courseName.orEmpty(),
+        companyName = companyName,
+        jobRole = jobRole.orEmpty(),
+        interviewDate = interviewDate,
+        interviewLocation = interviewLocation.orEmpty(),
+        status = status,
+        remarks = remarks.orEmpty(),
+        addedBy = addedBy,
+        createdAt = createdAt?.toDate()?.time ?: System.currentTimeMillis()
+    )
+
+    fun toCreateMap(): Map<String, Any> = buildMap<String, Any?> {
+        val validStatus = if (status in listOf("SCHEDULED", "ATTENDED", "SELECTED", "REJECTED", "PENDING")) status else "SCHEDULED"
+        put("interviewId", interviewId.ifBlank { id }.take(80))
+        put("admissionNo", admissionNo.take(60))
+        put("studentName", studentName.take(100))
+        if (!courseName.isNullOrBlank()) put("courseName", courseName.take(120))
+        put("companyName", companyName.take(140))
+        if (!jobRole.isNullOrBlank()) put("jobRole", jobRole.take(120))
+        put("interviewDate", interviewDate.ifBlank { "2026-01-01" }.take(20))
+        if (!interviewLocation.isNullOrBlank()) put("interviewLocation", interviewLocation.take(200))
+        put("status", validStatus)
+        if (!remarks.isNullOrBlank()) put("remarks", remarks.take(500))
+        put("addedBy", addedBy.ifBlank { "ADMIN" }.take(80))
+        put("createdAt", FieldValue.serverTimestamp())
+        put("updatedAt", FieldValue.serverTimestamp())
+    }.filterValues { it != null } as Map<String, Any>
+
+    fun toUpdateMap(): Map<String, Any> = buildMap<String, Any?> {
+        val validStatus = if (status in listOf("SCHEDULED", "ATTENDED", "SELECTED", "REJECTED", "PENDING")) status else "SCHEDULED"
+        put("studentName", studentName.take(100))
+        if (!courseName.isNullOrBlank()) put("courseName", courseName.take(120))
+        put("companyName", companyName.take(140))
+        if (!jobRole.isNullOrBlank()) put("jobRole", jobRole.take(120))
+        put("interviewDate", interviewDate.ifBlank { "2026-01-01" }.take(20))
+        if (!interviewLocation.isNullOrBlank()) put("interviewLocation", interviewLocation.take(200))
+        put("status", validStatus)
+        if (!remarks.isNullOrBlank()) put("remarks", remarks.take(500))
+        put("addedBy", addedBy.ifBlank { "ADMIN" }.take(80))
+        put("updatedAt", FieldValue.serverTimestamp())
+    }.filterValues { it != null } as Map<String, Any>
+}
+
+fun StudentInterviewEntity.toFirestoreDoc(): FirestoreStudentInterview {
+    val cleanId = sanitizeFirestoreId(interviewId, "int")
+    return FirestoreStudentInterview(
+        id = cleanId,
+        interviewId = cleanId,
+        admissionNo = admissionNo,
+        studentName = studentName,
+        courseName = courseName.takeIf { it.isNotBlank() },
+        companyName = companyName,
+        jobRole = jobRole.takeIf { it.isNotBlank() },
+        interviewDate = interviewDate,
+        interviewLocation = interviewLocation.takeIf { it.isNotBlank() },
+        status = status,
+        remarks = remarks.takeIf { it.isNotBlank() },
+        addedBy = addedBy.ifBlank { "ADMIN" }
+    )
+}
+

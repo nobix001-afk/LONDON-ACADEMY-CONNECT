@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.model.OfficeSettingsEntity
 import com.example.data.model.StudentEntity
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -45,6 +46,8 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
     val currentUser by viewModel.currentUser.collectAsState()
     val employees by viewModel.allEmployees.collectAsState()
     val students by viewModel.allStudents.collectAsState()
+    val allInterviews by viewModel.allStudentInterviews.collectAsState()
+    var studentForInterviews by remember { mutableStateOf<StudentEntity?>(null) }
     val payments by viewModel.allPayments.collectAsState()
     val installments by viewModel.allInstallments.collectAsState()
     val notifications by viewModel.allNotifications.collectAsState()
@@ -53,7 +56,7 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
     val allHolidays by viewModel.allHolidays.collectAsState()
 
     val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()) }
-    val subAdminId = currentUser?.userId ?: "subadmin1"
+    val subAdminId = currentUser?.userId ?: ""
     val myTodayAttendance = remember(allEmployeeAttendance, subAdminId, todayStr) {
         allEmployeeAttendance.firstOrNull { it.employeeId == subAdminId && it.date == todayStr }
     }
@@ -177,7 +180,7 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                                 longitude = myTodayAttendance?.longitude ?: 0.0,
                                 selfieUri = myTodayAttendance?.selfieUri ?: "",
                                 workedMinutes = myTodayAttendance?.workedMinutes ?: 0,
-                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: 10.0,
+                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
                                 holidayReason = holidayReason,
                                 markButtonTestTag = "button_mark_subadmin_attendance",
                                 clockOutButtonTestTag = "button_clock_out_subadmin",
@@ -521,14 +524,17 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                         } else {
                             items(filtered, key = { it.admissionNo }) { student ->
                                 val paymentCount = payments.count { it.admissionNo == student.admissionNo }
+                                val studentInterviews = allInterviews.filter { it.admissionNo == student.admissionNo }
                                 SubAdminStudentCard(
                                     student = student,
                                     paymentCount = paymentCount,
+                                    interviews = studentInterviews,
                                     onViewDetails = { selectedStudentForDetails = student },
                                     onCollectFee = {
                                         preselectedStudentForFee = student
                                         showCollectFee = true
-                                    }
+                                    },
+                                    onManageInterviews = { studentForInterviews = student }
                                 )
                             }
                         }
@@ -552,7 +558,7 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                                 longitude = myTodayAttendance?.longitude ?: 0.0,
                                 selfieUri = myTodayAttendance?.selfieUri ?: "",
                                 workedMinutes = myTodayAttendance?.workedMinutes ?: 0,
-                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: 10.0,
+                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
                                 holidayReason = holidayReason,
                                 markButtonTestTag = "button_mark_subadmin_attendance_tab",
                                 clockOutButtonTestTag = "button_clock_out_subadmin_tab",
@@ -689,6 +695,15 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                 showCollectFee = true
             },
             onDismiss = { selectedStudentForDetails = null }
+        )
+    }
+
+    studentForInterviews?.let { stu ->
+        val freshStudent = students.firstOrNull { it.admissionNo == stu.admissionNo } ?: stu
+        StudentInterviewsDialog(
+            student = freshStudent,
+            viewModel = viewModel,
+            onDismiss = { studentForInterviews = null }
         )
     }
 }

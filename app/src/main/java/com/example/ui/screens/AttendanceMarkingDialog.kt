@@ -33,6 +33,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.example.data.model.OfficeSettingsEntity
 import com.example.data.model.UserRole
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
@@ -117,7 +118,7 @@ fun AttendanceMarkingDialog(
         viewModel.checkLocationAndDistance()
     }
 
-    val allowedRadius = officeSettings?.allowedRadiusMeters ?: 10.0
+    val allowedRadius = officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS
     val isWithinRadius = (distance ?: 9999.0) <= allowedRadius
     val displayLat = lastLocation?.latitude ?: officeSettings?.latitude ?: 28.6139
     val displayLon = lastLocation?.longitude ?: officeSettings?.longitude ?: 77.2090
@@ -543,7 +544,7 @@ fun DailyGpsPhotoAttendanceCard(
     longitude: Double = 0.0,
     selfieUri: String = "",
     workedMinutes: Int = 0,
-    allowedRadiusMeters: Double = 10.0,
+    allowedRadiusMeters: Double = OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
     holidayReason: String? = null,
     markButtonTestTag: String,
     clockOutButtonTestTag: String,

@@ -29,6 +29,7 @@ import coil.compose.AsyncImage
 import com.example.data.model.FeeInstallmentEntity
 import com.example.data.model.FeePaymentEntity
 import com.example.data.model.StudentEntity
+import com.example.data.model.StudentInterviewEntity
 import com.example.ui.components.StatusPill
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
@@ -53,8 +54,10 @@ private fun resolveImageModel(uriOrPath: String): Any? {
 fun SubAdminStudentCard(
     student: StudentEntity,
     paymentCount: Int = 0,
+    interviews: List<StudentInterviewEntity> = emptyList(),
     onViewDetails: () -> Unit,
-    onCollectFee: () -> Unit
+    onCollectFee: () -> Unit,
+    onManageInterviews: () -> Unit = {}
 ) {
     Card(
         modifier = Modifier
@@ -228,6 +231,14 @@ fun SubAdminStudentCard(
 
             Spacer(modifier = Modifier.height(8.dp))
 
+            StudentInterviewSummaryStrip(
+                interviews = interviews,
+                onManageClick = onManageInterviews,
+                modifier = Modifier.testTag("subadmin_interview_strip_${student.admissionNo}")
+            )
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -237,19 +248,32 @@ fun SubAdminStudentCard(
                     onClick = onCollectFee,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .testTag("subadmin_collect_fee_${student.admissionNo}")
+                        .testTag("subadmin_collect_fee_${student.admissionNo}"),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Collect Fee", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Collect Fee", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                }
+                TextButton(
+                    onClick = onManageInterviews,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("subadmin_manage_interviews_${student.admissionNo}"),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.WorkOutline, contentDescription = null, modifier = Modifier.size(15.dp), tint = SecondaryTeal)
+                    Spacer(modifier = Modifier.width(3.dp))
+                    Text("Interviews (${interviews.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = SecondaryTeal)
                 }
                 TextButton(
                     onClick = onViewDetails,
                     modifier = Modifier
                         .heightIn(min = 48.dp)
-                        .testTag("subadmin_view_details_${student.admissionNo}")
+                        .testTag("subadmin_view_details_${student.admissionNo}"),
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    Text("Full Details & Edit →", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PrimaryBlue)
+                    Text("Details →", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = PrimaryBlue)
                 }
             }
         }
@@ -269,6 +293,12 @@ fun SubAdminStudentDetailsDialog(
     var isEditing by remember { mutableStateOf(false) }
     var showFullAadhaarPreview by remember { mutableStateOf(false) }
     var showRemoveConfirm by remember { mutableStateOf(false) }
+    var showInterviewsDialog by remember { mutableStateOf(false) }
+
+    val allInterviews by viewModel.allStudentInterviews.collectAsState()
+    val studentInterviews = remember(allInterviews, student.admissionNo) {
+        allInterviews.filter { it.admissionNo == student.admissionNo }
+    }
 
     // Editable fields initialized from student
     var name by remember(student) { mutableStateOf(student.name) }
@@ -495,6 +525,85 @@ fun SubAdminStudentDetailsDialog(
                             }
                             if (student.nextDueDate.isNotBlank()) {
                                 DetailRow("Next Due Date", student.nextDueDate)
+                            }
+                        }
+
+                        // Interviews & Placements Sent Section (Admission Record)
+                        DetailSectionCard(
+                            title = "Interviews & Placements Sent (${studentInterviews.size})",
+                            icon = Icons.Default.WorkOutline
+                        ) {
+                            if (studentInterviews.isEmpty()) {
+                                Text(
+                                    text = "No interview records added yet for this student.",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            } else {
+                                studentInterviews.forEach { iv ->
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = iv.companyName,
+                                                    fontSize = 13.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                                InterviewStatusChip(status = iv.status)
+                                            }
+                                            if (iv.jobRole.isNotBlank()) {
+                                                Text(
+                                                    text = "Role: ${iv.jobRole}",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Medium,
+                                                    color = SecondaryTeal
+                                                )
+                                            }
+                                            Text(
+                                                text = "Date: ${iv.interviewDate}${if (iv.interviewLocation.isNotBlank()) " • ${iv.interviewLocation}" else ""}",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            if (iv.remarks.isNotBlank()) {
+                                                Text(
+                                                    text = "Remarks: ${iv.remarks}",
+                                                    fontSize = 11.sp,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.height(4.dp))
+                                }
+                            }
+                            Spacer(modifier = Modifier.height(4.dp))
+                            FilledTonalButton(
+                                onClick = { showInterviewsDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                                    .testTag("details_manage_interviews_button"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.AddCircleOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (studentInterviews.isEmpty()) "+ Add Interview Details" else "Add / Edit Interviews (${studentInterviews.size})",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
 
@@ -957,6 +1066,14 @@ fun SubAdminStudentDetailsDialog(
                 }
             }
         }
+    }
+
+    if (showInterviewsDialog) {
+        StudentInterviewsDialog(
+            student = student,
+            viewModel = viewModel,
+            onDismiss = { showInterviewsDialog = false }
+        )
     }
 }
 

@@ -465,6 +465,47 @@
         }
       },
       "required": ["actorId", "role", "action", "details", "date", "time", "createdAt"]
+    },
+    "StudentInterview": {
+      "title": "StudentInterview",
+      "description": "Placement / interview record tracking which interviews a student has been sent to.",
+      "type": "object",
+      "properties": {
+        "interviewId": { "type": "string" },
+        "admissionNo": { "type": "string" },
+        "studentName": { "type": "string" },
+        "courseName": { "type": "string" },
+        "companyName": { "type": "string" },
+        "jobRole": { "type": "string" },
+        "interviewDate": { "type": "string" },
+        "interviewLocation": { "type": "string" },
+        "status": {
+          "type": "string",
+          "enum": ["SCHEDULED", "ATTENDED", "SELECTED", "REJECTED", "PENDING"]
+        },
+        "remarks": { "type": "string" },
+        "addedBy": { "type": "string" },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp set via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "interviewId",
+        "admissionNo",
+        "studentName",
+        "companyName",
+        "interviewDate",
+        "status",
+        "addedBy",
+        "createdAt"
+      ]
     }
   },
   "firestore": {
@@ -519,6 +560,10 @@
     "/users/{userId}/audit_logs/{logId}": {
       "schema": { "$ref": "#/entities/AuditLog" },
       "description": "Append-only immutable audit trail."
+    },
+    "/users/{userId}/student_interviews/{interviewId}": {
+      "schema": { "$ref": "#/entities/StudentInterview" },
+      "description": "Student placement and interview records linked to student admission numbers."
     }
   }
 }

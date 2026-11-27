@@ -112,6 +112,18 @@ fun PrivacyPolicyDialog(onDismiss: () -> Unit) {
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+
+                    Text(
+                        text = "5. Sensitive Document Protection (DPDP Act)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = PrimaryBlue
+                    )
+                    Text(
+                        text = "Aadhaar card copies and live attendance selfies are stored strictly inside app-private device storage with owner-only file permissions. They are excluded from Cloud Firestore synchronization and Android device/cloud backups, and are automatically erased from device storage when a student or staff profile is removed or updated. Portal passwords are never stored in plaintext and are protected with salted PBKDF2-HMAC-SHA256 hashing.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
 
                 Spacer(modifier = Modifier.height(12.dp))

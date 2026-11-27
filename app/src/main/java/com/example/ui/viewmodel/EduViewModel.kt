@@ -10,6 +10,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.AppMediaStorage
 import com.example.data.ExcelExporter
 import com.example.data.ExcelExporter.ExcelSheet
+import com.example.data.PasswordHasher
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
@@ -152,6 +153,13 @@ class EduViewModel(
                 docs.forEach { repository.upsertNotificationFromCloud(it.toEntity()) }
             }
             .launchIn(viewModelScope)
+
+        firestoreRepo.observeStudentInterviews(firebaseUserId)
+            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/student_interviews") }
+            .onEach { docs ->
+                repository.syncStudentInterviewsFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone)
+            }
+            .launchIn(viewModelScope)
     }
 
     fun forceSyncToFirebase() {
@@ -187,6 +195,9 @@ class EduViewModel(
     }
 
     // Live Database Flows
+    val hasAdminAccount: StateFlow<Boolean?> = repository.hasAdminAccount
+        .map<Boolean, Boolean?> { it }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val allUsers = repository.allUsers.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allEmployees = repository.allEmployees.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allStudents = repository.allStudents.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -205,6 +216,7 @@ class EduViewModel(
     val allAuditLogs = repository.allAuditLogs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allCourses = repository.allCourses.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allBranches = repository.allBranches.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allStudentInterviews = repository.allStudentInterviews.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // Auth & Navigation State
     private val _currentUser = MutableStateFlow<UserEntity?>(null)
@@ -276,27 +288,32 @@ class EduViewModel(
         }
     }
 
-    fun quickSwitchRole(userId: String) {
+    fun setupInitialAdmin(
+        userId: String,
+        password: String,
+        name: String,
+        contactNo: String,
+        email: String = firebaseEmail,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
         viewModelScope.launch {
-            val user = repository.getUserById(userId)
-            if (user != null) {
-                _currentUser.value = user
-                firestoreRepo.updateActivePortalRole(firebaseUserId, user.role.name)
-                when (user.role) {
-                    UserRole.ADMIN -> _currentDestination.value = AppDestination.ADMIN_DASHBOARD
-                    UserRole.SUB_ADMIN -> _currentDestination.value = AppDestination.SUB_ADMIN_DASHBOARD
-                    UserRole.EMPLOYEE -> {
-                        val emp = repository.allEmployees.first().firstOrNull { it.employeeId == user.userId }
-                        _currentEmployee.value = emp
-                        _currentDestination.value = AppDestination.EMPLOYEE_DASHBOARD
-                    }
-                    UserRole.STUDENT -> {
-                        val stu = repository.allStudents.first().firstOrNull { it.userId == user.userId }
-                        _currentStudent.value = stu
-                        _currentDestination.value = AppDestination.STUDENT_DASHBOARD
-                    }
-                }
-                showMessage("Switched to ${user.name} (${user.role})")
+            val result = repository.setupInitialAdmin(
+                userId = userId,
+                password = password,
+                name = name,
+                contactNo = contactNo,
+                email = email
+            )
+            result.onSuccess { adminUser ->
+                _currentUser.value = adminUser
+                firestoreRepo.updateActivePortalRole(firebaseUserId, adminUser.role.name)
+                _currentDestination.value = AppDestination.ADMIN_DASHBOARD
+                showMessage("Administrator account '${adminUser.userId}' created securely.")
+                onResult(true, "Administrator account created.")
+            }.onFailure { err ->
+                val msg = err.message ?: "Unable to create administrator account."
+                showMessage(msg, isError = true)
+                onResult(false, msg)
             }
         }
     }
@@ -316,15 +333,57 @@ class EduViewModel(
         _currentDestination.value = AppDestination.LOGIN
     }
 
-    fun resetPassword(userId: String, contactNo: String, newPass: String, onResult: (Boolean) -> Unit) {
+    fun resetAdminPasswordWithGoogleVerification(
+        adminUserId: String,
+        newPassword: String,
+        verifiedFirebaseUid: String,
+        onResult: (Boolean, String) -> Unit
+    ) {
         viewModelScope.launch {
-            val success = repository.resetPasswordWithOtp(userId, contactNo, newPass)
-            if (success) {
-                showMessage("Password reset successfully. Please login with your new password.")
-            } else {
-                showMessage("User ID and contact number do not match registered records.", isError = true)
+            val result = repository.resetAdminPasswordAfterGoogleReauth(
+                adminUserId = adminUserId,
+                newPassword = newPassword,
+                verifiedFirebaseUid = verifiedFirebaseUid
+            )
+            result.onSuccess {
+                val msg = "Administrator password updated securely. Please sign in with your new password."
+                showMessage(msg)
+                onResult(true, msg)
+            }.onFailure { err ->
+                val msg = err.message ?: "Could not reset administrator password."
+                showMessage(msg, isError = true)
+                onResult(false, msg)
             }
-            onResult(success)
+        }
+    }
+
+    fun resetPortalPasswordAsAdmin(
+        targetUserId: String,
+        newPassword: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val actor = _currentUser.value
+        if (actor == null || actor.role != UserRole.ADMIN) {
+            val msg = "Only an active Administrator can reset portal passwords."
+            showMessage(msg, isError = true)
+            onResult(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.resetPasswordByAdmin(
+                targetUserId = targetUserId,
+                newPassword = newPassword,
+                actorAdminId = actor.userId
+            )
+            result.onSuccess {
+                val msg = "Portal password updated securely for $targetUserId."
+                showMessage(msg)
+                onResult(true, msg)
+            }.onFailure { err ->
+                val msg = err.message ?: "Failed to update password."
+                showMessage(msg, isError = true)
+                onResult(false, msg)
+            }
         }
     }
 
@@ -792,6 +851,11 @@ class EduViewModel(
                 return@launch
             }
 
+            PasswordHasher.validateStrength(userPass)?.let { passErr ->
+                onResult(false, passErr)
+                return@launch
+            }
+
             val pending = max(0.0, totalFees - paidFees)
             val student = StudentEntity(
                 admissionNo = admissionNo.trim(),
@@ -838,9 +902,17 @@ class EduViewModel(
     fun updateStudentAadhaar(student: StudentEntity, uri: Uri, onComplete: (String) -> Unit = {}) {
         val modifierId = _currentUser.value?.userId ?: "SUB_ADMIN"
         viewModelScope.launch {
+            val previousAadhaarPath = student.aadhaarCardUri
             val savedPath = saveAadhaarImage(uri, student.admissionNo)
+            if (savedPath.isBlank()) {
+                showMessage("Could not save Aadhaar image securely. Please try again.", isError = true)
+                return@launch
+            }
             repository.updateStudent(student.copy(aadhaarCardUri = savedPath), modifierId)
-            showMessage("Aadhaar card image uploaded for ${student.name}")
+            if (previousAadhaarPath.isNotBlank() && previousAadhaarPath != savedPath) {
+                mediaStorage.deleteOwnedMediaFile(previousAadhaarPath)
+            }
+            showMessage("Aadhaar card stored privately on-device for ${student.name}")
             onComplete(savedPath)
         }
     }
@@ -854,6 +926,7 @@ class EduViewModel(
         val actorId = actor?.userId ?: "ADMIN"
         viewModelScope.launch {
             repository.deleteEmployee(employee.employeeId, actorId)
+            mediaStorage.deleteOwnedMediaFile(employee.photoUri)
             showMessage("Removed ${employee.name} (${employee.department}) from institute")
             onComplete()
         }
@@ -863,7 +936,71 @@ class EduViewModel(
         val actorId = _currentUser.value?.userId ?: "ADMIN"
         viewModelScope.launch {
             repository.deleteStudent(student.admissionNo, actorId)
-            showMessage("Removed ${student.name} (#${student.admissionNo}) from institute")
+            // DPDP Act data erasure: purge private local Aadhaar and photo files on deletion
+            mediaStorage.deleteOwnedMediaFile(student.aadhaarCardUri)
+            mediaStorage.deleteOwnedMediaFile(student.studentPhotoUri)
+            showMessage("Removed ${student.name} (#${student.admissionNo}) and purged private local documents")
+            onComplete()
+        }
+    }
+
+    fun saveStudentInterview(
+        admissionNo: String,
+        studentName: String,
+        courseName: String,
+        companyName: String,
+        jobRole: String,
+        interviewDate: String,
+        interviewLocation: String,
+        status: String,
+        remarks: String,
+        existingInterviewId: String? = null,
+        onComplete: () -> Unit = {}
+    ) {
+        val trimmedCompany = companyName.trim()
+        if (trimmedCompany.isBlank()) {
+            showMessage("Please enter Company / Interview Name", isError = true)
+            return
+        }
+        val actorId = _currentUser.value?.let { "${it.name} (${it.role.name})" } ?: "ADMIN"
+        val cleanStatus = if (status in listOf("SCHEDULED", "ATTENDED", "SELECTED", "REJECTED", "PENDING")) status else "SCHEDULED"
+        val finalDate = interviewDate.trim().ifBlank { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()) }
+        val interviewId = existingInterviewId?.takeIf { it.isNotBlank() }
+            ?: "INT_${System.currentTimeMillis()}_${(100..999).random()}"
+
+        viewModelScope.launch {
+            repository.saveStudentInterview(
+                StudentInterviewEntity(
+                    interviewId = interviewId,
+                    admissionNo = admissionNo.trim(),
+                    studentName = studentName.trim(),
+                    courseName = courseName.trim(),
+                    companyName = trimmedCompany,
+                    jobRole = jobRole.trim(),
+                    interviewDate = finalDate,
+                    interviewLocation = interviewLocation.trim(),
+                    status = cleanStatus,
+                    remarks = remarks.trim(),
+                    addedBy = actorId
+                ),
+                actorId = _currentUser.value?.userId ?: "ADMIN"
+            )
+            showMessage(
+                if (existingInterviewId != null) {
+                    "Updated interview details for $studentName ($trimmedCompany)"
+                } else {
+                    "Interview added for $studentName at $trimmedCompany"
+                }
+            )
+            onComplete()
+        }
+    }
+
+    fun deleteStudentInterview(interview: StudentInterviewEntity, onComplete: () -> Unit = {}) {
+        val actorId = _currentUser.value?.userId ?: "ADMIN"
+        viewModelScope.launch {
+            repository.deleteStudentInterview(interview.interviewId, actorId)
+            showMessage("Removed interview (${interview.companyName}) for ${interview.studentName}")
             onComplete()
         }
     }
@@ -1280,12 +1417,21 @@ class EduViewModel(
         doj: String,
         initialPass: String,
         canManageStudents: Boolean,
-        canViewFees: Boolean
+        canViewFees: Boolean,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch {
             val existing = allEmployees.value.firstOrNull { it.employeeId.equals(employeeId.trim(), ignoreCase = true) }
             if (existing != null) {
-                showMessage("Employee ID $employeeId already exists!", isError = true)
+                val msg = "Employee ID $employeeId already exists!"
+                showMessage(msg, isError = true)
+                onResult(false, msg)
+                return@launch
+            }
+
+            PasswordHasher.validateStrength(initialPass)?.let { passErr ->
+                showMessage(passErr, isError = true)
+                onResult(false, passErr)
                 return@launch
             }
 
@@ -1302,7 +1448,9 @@ class EduViewModel(
                 canMarkAttendance = true
             )
             repository.insertEmployee(emp, initialPass)
-            showMessage("Employee ${emp.name} created successfully in ${emp.branchName}!")
+            val msg = "Employee ${emp.name} created successfully in ${emp.branchName}!"
+            showMessage(msg)
+            onResult(true, msg)
         }
     }
 
@@ -1342,12 +1490,14 @@ class EduViewModel(
     // Quick helper: Set Office Location to user's Current Location (great for live testing!)
     fun setOfficeToCurrentLocation() {
         val loc = _lastKnownLocation.value
+        val currentRadius = officeSettings.value?.allowedRadiusMeters
+            ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS
         if (loc != null) {
             updateOfficeSettings(
                 name = officeSettings.value?.officeName ?: "Main Campus",
                 lat = loc.latitude,
                 lon = loc.longitude,
-                radius = officeSettings.value?.allowedRadiusMeters ?: 10.0,
+                radius = currentRadius,
                 weeklyOff = officeSettings.value?.weeklyOff ?: "SUNDAY"
             )
             showMessage("Office GPS set to current coordinates (${String.format(Locale.US, "%.4f, %.4f", loc.latitude, loc.longitude)})!")
@@ -1355,11 +1505,11 @@ class EduViewModel(
             checkLocationAndDistance { _, _ ->
                 _lastKnownLocation.value?.let { l ->
                     updateOfficeSettings(
-                        name = "Main Campus",
+                        name = officeSettings.value?.officeName ?: "Main Campus",
                         lat = l.latitude,
                         lon = l.longitude,
-                        radius = 10.0,
-                        weeklyOff = "SUNDAY"
+                        radius = currentRadius,
+                        weeklyOff = officeSettings.value?.weeklyOff ?: "SUNDAY"
                     )
                 }
             }
@@ -1500,6 +1650,7 @@ class EduViewModel(
         context: Context,
         monthFilter: String = currentMonthKey()
     ): File {
+        val interviewsByStudent = allStudentInterviews.value.groupBy { it.admissionNo }
         val summarySheet = ExcelSheet(
             name = "Student Summary",
             titleBanner = "London Academy Connect - Complete Student Report ($monthFilter)",
@@ -1507,10 +1658,12 @@ class EduViewModel(
                 "Admission No", "Name", "Course", "Batch", "Branch",
                 "Class Days", "Days Attended", "Full Hours Days", "Total Study Hours",
                 "Leaves Taken", "Absent Days", "Attendance %",
-                "Fee Payments Count", "Period Paid", "Total Paid", "Pending Fees"
+                "Fee Payments Count", "Period Paid", "Total Paid", "Pending Fees",
+                "Interviews Sent", "Interview Companies"
             ),
             rows = allStudents.value.map { stu ->
                 val r = getStudentWorkReport(stu, monthFilter)
+                val stuInterviews = interviewsByStudent[stu.admissionNo].orEmpty()
                 listOf(
                     stu.admissionNo,
                     stu.name,
@@ -1527,7 +1680,9 @@ class EduViewModel(
                     r.feePaymentCount,
                     r.periodFeesPaid,
                     r.totalFeesPaid,
-                    r.pendingFees
+                    r.pendingFees,
+                    stuInterviews.size,
+                    stuInterviews.joinToString("; ") { "${it.companyName} (${it.status})" }.ifBlank { "-" }
                 )
             }
         )
@@ -1577,14 +1732,37 @@ class EduViewModel(
                 )
             }
         )
+        val interviewsSheet = ExcelSheet(
+            name = "Student Interviews",
+            titleBanner = "London Academy Connect - Student Interviews & Placements",
+            headers = listOf(
+                "Admission No", "Student Name", "Course", "Company / Organization",
+                "Job Role", "Interview Date", "Location / Mode", "Status", "Remarks", "Added By"
+            ),
+            rows = allStudentInterviews.value.map { iv ->
+                listOf(
+                    iv.admissionNo,
+                    iv.studentName,
+                    iv.courseName,
+                    iv.companyName,
+                    iv.jobRole.ifBlank { "-" },
+                    iv.interviewDate,
+                    iv.interviewLocation.ifBlank { "-" },
+                    iv.status,
+                    iv.remarks.ifBlank { "-" },
+                    iv.addedBy
+                )
+            }
+        )
         return ExcelExporter.writeWorkbookToFile(
             context = context,
             fileNamePrefix = "Student_Complete_Report_$monthFilter",
-            sheets = listOf(summarySheet, attendanceSheet, paymentsSheet)
+            sheets = listOf(summarySheet, attendanceSheet, paymentsSheet, interviewsSheet)
         )
     }
 
     fun exportStudentDetailExcel(context: Context, report: StudentWorkReport): File {
+        val studentInterviews = allStudentInterviews.value.filter { it.admissionNo == report.student.admissionNo }
         val overviewSheet = ExcelSheet(
             name = "Overview",
             titleBanner = "Student Report: ${report.student.name} (${report.student.admissionNo}) - ${report.monthFilter}",
@@ -1605,7 +1783,8 @@ class EduViewModel(
                 listOf("Fee Payments Count", report.feePaymentCount),
                 listOf("Period Fees Paid", report.periodFeesPaid),
                 listOf("Total Fees Paid", report.totalFeesPaid),
-                listOf("Pending Fees", report.pendingFees)
+                listOf("Pending Fees", report.pendingFees),
+                listOf("Interviews Sent", studentInterviews.size)
             )
         )
         val attendanceSheet = ExcelSheet(
@@ -1639,10 +1818,26 @@ class EduViewModel(
                 )
             }
         )
+        val interviewsSheet = ExcelSheet(
+            name = "Interviews",
+            titleBanner = "${report.student.name} - Interviews & Placements",
+            headers = listOf("Company / Organization", "Job Role", "Interview Date", "Location / Mode", "Status", "Remarks", "Added By"),
+            rows = studentInterviews.map { iv ->
+                listOf(
+                    iv.companyName,
+                    iv.jobRole.ifBlank { "-" },
+                    iv.interviewDate,
+                    iv.interviewLocation.ifBlank { "-" },
+                    iv.status,
+                    iv.remarks.ifBlank { "-" },
+                    iv.addedBy
+                )
+            }
+        )
         return ExcelExporter.writeWorkbookToFile(
             context = context,
             fileNamePrefix = "Student_${report.student.admissionNo}_Report_${report.monthFilter}",
-            sheets = listOf(overviewSheet, attendanceSheet, paymentsSheet)
+            sheets = listOf(overviewSheet, attendanceSheet, paymentsSheet, interviewsSheet)
         )
     }
 
