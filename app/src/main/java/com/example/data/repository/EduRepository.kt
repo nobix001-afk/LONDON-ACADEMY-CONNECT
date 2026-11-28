@@ -55,8 +55,8 @@ class EduRepository(
         val user = dao.getActiveUserById(cleanId) ?: return null
         if (!PasswordHasher.verify(pass, user.password)) return null
 
-        // Transparently upgrade any legacy plaintext row from an earlier version to salted PBKDF2
-        val effectiveUser = if (!PasswordHasher.isHashed(user.password)) {
+        // Transparently upgrade any legacy plaintext or older-iteration hash to 600,000-iteration PBKDF2
+        val effectiveUser = if (PasswordHasher.needsRehash(user.password)) {
             val upgradedHash = PasswordHasher.hash(pass)
             dao.updatePasswordHashAndActivate(user.userId, upgradedHash)
             user.copy(password = upgradedHash)
@@ -475,8 +475,8 @@ class EduRepository(
             student = StudentEntity(
                 admissionNo = admissionNo,
                 name = studentName,
-                contactNo = "9876543210",
-                address = "London Academy Campus",
+                contactNo = "",
+                address = "",
                 courseName = course,
                 batchName = "Active Batch",
                 dateOfJoining = todayStr,
@@ -485,8 +485,8 @@ class EduRepository(
                 paidFees = amount,
                 pendingFees = max(0.0, total - amount),
                 paymentPlan = paymentType,
-                assignedTeacherId = "trainer1",
-                assignedTeacherName = "Rahul Sharma",
+                assignedTeacherId = collectorId.ifBlank { "ADMIN" },
+                assignedTeacherName = collectorId.ifBlank { "Administrator" },
                 userId = "stu_" + admissionNo.lowercase().replace("-", "_"),
                 nextDueDate = dueDate
             )

@@ -107,8 +107,33 @@ fun AppUpdateDialog(
                     color = MaterialTheme.colorScheme.onSurface
                 )
 
+                if (updateInfo.apkSha256.isNotBlank()) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Published APK SHA-256",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = updateInfo.apkSha256,
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+
                 Text(
-                    text = "Tap Update Now to download the latest APK in your browser. If Android shows 'App not installed', uninstall the older build once and install the downloaded APK.",
+                    text = "Tap Update Now to download the latest APK over HTTPS. If Android shows 'App not installed', uninstall the older build once and install the downloaded APK.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

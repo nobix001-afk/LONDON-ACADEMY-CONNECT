@@ -13,7 +13,7 @@ import javax.crypto.spec.PBEKeySpec
 object PasswordHasher {
     private const val ALGORITHM = "PBKDF2WithHmacSHA256"
     private const val PREFIX = "pbkdf2_sha256"
-    private const val ITERATIONS = 120_000
+    const val ITERATIONS = 600_000
     private const val SALT_BYTES = 16
     private const val KEY_LENGTH_BITS = 256
     private const val MIN_PASSWORD_LENGTH = 8
@@ -27,6 +27,12 @@ object PasswordHasher {
             (parts[1].toIntOrNull() ?: 0) >= 10_000 &&
             parts[2].isNotBlank() &&
             parts[3].isNotBlank()
+    }
+
+    fun needsRehash(stored: String): Boolean {
+        if (!isHashed(stored)) return true
+        val iterations = stored.split('$').getOrNull(1)?.toIntOrNull() ?: return true
+        return iterations < ITERATIONS
     }
 
     fun hash(password: String): String {

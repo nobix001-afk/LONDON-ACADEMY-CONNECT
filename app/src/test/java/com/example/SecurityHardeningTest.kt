@@ -62,7 +62,10 @@ class SecurityHardeningTest {
         val hash2 = PasswordHasher.hash("AcademyPass2026")
 
         assertTrue(PasswordHasher.isHashed(hash1))
-        assertTrue(hash1.startsWith("pbkdf2_sha256$120000$"))
+        assertTrue(hash1.startsWith("pbkdf2_sha256$600000$"))
+        assertFalse(PasswordHasher.needsRehash(hash1))
+        assertTrue(PasswordHasher.needsRehash("pbkdf2_sha256\$120000\$c2FsdA==\$aGFzaA=="))
+        assertTrue(PasswordHasher.needsRehash("legacyPlaintext"))
         assertNotEquals("Salts must be unique per hash", hash1, hash2)
         assertTrue(PasswordHasher.verify("AcademyPass2026", hash1))
         assertTrue(PasswordHasher.verify("AcademyPass2026", hash2))

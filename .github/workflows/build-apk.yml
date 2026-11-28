@@ -123,6 +123,22 @@ jobs:
           fi
           if [ -s app/google-services.json ]; then
             echo "Verified app/google-services.json is present."
+            python3 - <<'PY'
+          import json, os
+          signing_sha1 = os.environ.get("SIGNING_SHA1", "").replace(":", "").strip().lower()
+          with open("app/google-services.json", "r", encoding="utf-8") as f:
+              gs = json.load(f)
+          hashes = []
+          for client in gs.get("client", []):
+              for oauth in client.get("oauth_client", []):
+                  cert = oauth.get("android_info", {}).get("certificate_hash", "").replace(":", "").strip().lower()
+                  if cert:
+                      hashes.append(cert)
+          if signing_sha1 and hashes and signing_sha1 not in hashes:
+              print(f"::warning::Signing SHA-1 ({os.environ.get('SIGNING_SHA1')}) is NOT in app/google-services.json ({hashes}). Google Sign-In will fail until you add this SHA-1 in Firebase Console -> Project Settings -> Android App and refresh google-services.json, or build with the repo debug.keystore.base64.")
+          elif signing_sha1:
+              print(f"Verified signing SHA-1 ({os.environ.get('SIGNING_SHA1')}) matches app/google-services.json.")
+          PY
           else
             echo "::error::app/google-services.json is missing! Add the GOOGLE_SERVICES_JSON secret in GitHub (Settings -> Secrets and variables -> Actions) or upload google-services.json into app/ and rerun."
             exit 1
@@ -155,11 +171,13 @@ jobs:
             gradle :app:assembleDebug --no-daemon --stacktrace
           fi
 
-      - name: Generate Release Metadata (version.json)
+      - name: Generate Release Metadata (version.json with APK SHA-256)
         shell: bash
         run: |
           COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Latest update")
-          export COMMIT_MSG
+          APK_SHA256=$(sha256sum "${APK_FILE}" | awk '{print $1}')
+          echo "APK_SHA256=${APK_SHA256}" >> "$GITHUB_ENV"
+          export COMMIT_MSG APK_SHA256
           python3 - <<'PY'
           import json, os, datetime
           data = {
@@ -167,6 +185,7 @@ jobs:
               "versionName": os.environ["APP_VERSION_NAME"],
               "buildVariant": os.environ.get("BUILD_VARIANT", "debug"),
               "downloadUrl": os.environ["RESOLVED_APK_UPDATE_URL"],
+              "apkSha256": os.environ["APK_SHA256"],
               "releaseNotes": f"v{os.environ['APP_VERSION_NAME']}: {os.environ.get('COMMIT_MSG', 'Latest update').strip()}",
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
               "signingSource": os.environ.get("SIGNING_SOURCE", "unknown"),
@@ -191,7 +210,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="apk-latest"
-          NOTES="Version ${APP_VERSION_NAME} (Build ${APP_VERSION_CODE}, ${BUILD_VARIANT}) — Signing: ${SIGNING_SOURCE} (${SIGNING_SHA1})"
+          NOTES="Version ${APP_VERSION_NAME} (Build ${APP_VERSION_CODE}, ${BUILD_VARIANT}) — Signing: ${SIGNING_SOURCE} (${SIGNING_SHA1}) — APK SHA-256: ${APK_SHA256}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${APK_FILE}" version.json --clobber
             gh release edit "$TAG" \
@@ -213,9 +232,10 @@ jobs:
             echo "- **Version**: \`v${APP_VERSION_NAME}\` (Build \`${APP_VERSION_CODE}\`)"
             echo "- **Build Variant**: \`${BUILD_VARIANT}\`"
             echo "- **Signing Key Source**: \`${SIGNING_SOURCE}\` (SHA-1: \`${SIGNING_SHA1}\`)"
+            echo "- **APK SHA-256**: \`${APK_SHA256}\`"
             echo "- **Direct APK Link**: ${RESOLVED_APK_UPDATE_URL}"
             if [ "${BUILD_VARIANT}" != "release" ]; then
               echo ""
-              echo "> **Production Hardening Tip**: To publish a smaller, R8-shrunk, non-debuggable Release APK, add GitHub Actions secrets \`RELEASE_KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` (alias \`upload\`), and consider making this repository private if you do not want public APK downloads."
+              echo "> **Production Hardening Tip**: To publish a smaller, R8-shrunk, non-debuggable Release APK, add GitHub Actions secrets \`RELEASE_KEYSTORE_BASE64\`, \`STORE_PASSWORD\`, and \`KEY_PASSWORD\` (alias \`upload\`), register its SHA-1 in Firebase Console, and consider making this repository private if you do not want public APK downloads."
             fi
           } >> "$GITHUB_STEP_SUMMARY"

@@ -10,6 +10,7 @@ import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
 data class AppUpdateInfo(
@@ -17,7 +18,9 @@ data class AppUpdateInfo(
     val versionName: String,
     val downloadUrl: String,
     val releaseNotes: String,
-    val publishedAt: String
+    val publishedAt: String,
+    val apkSha256: String = "",
+    val signingSha1: String = ""
 )
 
 sealed interface AppUpdateCheckResult {
@@ -45,6 +48,9 @@ object AppUpdateChecker {
     ): AppUpdateCheckResult = withContext(Dispatchers.IO) {
         if (versionInfoUrl.isBlank()) {
             return@withContext AppUpdateCheckResult.Error("Update feed URL is not configured.")
+        }
+        if (!isSecureHttpsUrl(versionInfoUrl)) {
+            return@withContext AppUpdateCheckResult.Error("Update feed URL must use HTTPS.")
         }
 
         try {
@@ -80,6 +86,26 @@ object AppUpdateChecker {
         }
     }
 
+    fun isSecureHttpsUrl(url: String): Boolean =
+        url.trim().startsWith("https://", ignoreCase = true)
+
+    fun computeSha256(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    fun verifyApkSha256(actualBytes: ByteArray, expectedSha256: String): Boolean {
+        val normalizedExpected = expectedSha256.trim().lowercase()
+        if (normalizedExpected.length != 64 || !normalizedExpected.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return false
+        }
+        val actualHash = computeSha256(actualBytes)
+        return MessageDigest.isEqual(
+            actualHash.toByteArray(Charsets.US_ASCII),
+            normalizedExpected.toByteArray(Charsets.US_ASCII)
+        )
+    }
+
     internal fun evaluateVersionJson(
         jsonBody: String,
         fallbackDownloadUrl: String,
@@ -109,23 +135,28 @@ object AppUpdateChecker {
             val versionCode = json.optInt("versionCode", -1)
             if (versionCode <= 0) return null
             val versionName = json.optString("versionName", "").trim().ifBlank { "1.0.$versionCode" }
-            val downloadUrl = json.optString("downloadUrl", "").trim().ifBlank { fallbackDownloadUrl }
+            val rawDownloadUrl = json.optString("downloadUrl", "").trim().ifBlank { fallbackDownloadUrl.trim() }
+            if (rawDownloadUrl.isNotBlank() && !isSecureHttpsUrl(rawDownloadUrl)) return null
             val releaseNotes = json.optString("releaseNotes", "").trim()
                 .ifBlank { "New features, improvements, and bug fixes are ready." }
             val publishedAt = json.optString("publishedAt", "").trim()
+            val apkSha256 = json.optString("apkSha256", "").trim().lowercase()
+            val signingSha1 = json.optString("signingSha1", "").trim()
             AppUpdateInfo(
                 versionCode = versionCode,
                 versionName = versionName,
-                downloadUrl = downloadUrl,
+                downloadUrl = rawDownloadUrl,
                 releaseNotes = releaseNotes,
-                publishedAt = publishedAt
+                publishedAt = publishedAt,
+                apkSha256 = apkSha256,
+                signingSha1 = signingSha1
             )
         }.getOrNull()
     }
 
     fun openUpdateLink(context: Context, url: String = BuildConfig.APK_UPDATE_URL): Boolean {
-        val target = url.trim().ifBlank { BuildConfig.APK_UPDATE_URL }
-        if (target.isBlank()) return false
+        val target = url.trim().ifBlank { BuildConfig.APK_UPDATE_URL.trim() }
+        if (target.isBlank() || !isSecureHttpsUrl(target)) return false
         return runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
