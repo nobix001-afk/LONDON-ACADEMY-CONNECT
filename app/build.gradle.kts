@@ -19,11 +19,11 @@ android {
     minSdk = 24
     targetSdk = 36
     val ciVersionCode = providers.environmentVariable("APP_VERSION_CODE")
-      .map { it.trim().toIntOrNull() ?: 1 }
-      .getOrElse(1)
+      .map { it.trim().toIntOrNull() ?: 200 }
+      .getOrElse(200)
     val ciVersionName = providers.environmentVariable("APP_VERSION_NAME")
-      .map { it.trim().ifBlank { "1.0" } }
-      .getOrElse("1.0")
+      .map { it.trim().ifBlank { "2.0" } }
+      .getOrElse("2.0")
     versionCode = ciVersionCode
     versionName = ciVersionName
 

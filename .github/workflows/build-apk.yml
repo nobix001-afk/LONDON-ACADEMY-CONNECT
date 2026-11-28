@@ -37,8 +37,8 @@ jobs:
       - name: Compute Build Version
         shell: bash
         run: |
-          APP_VERSION_CODE=$((100 + GITHUB_RUN_NUMBER))
-          APP_VERSION_NAME="1.0.${GITHUB_RUN_NUMBER}"
+          APP_VERSION_CODE=$((200 + GITHUB_RUN_NUMBER))
+          APP_VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
           echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
           echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
           echo "Building version ${APP_VERSION_NAME} (versionCode=${APP_VERSION_CODE})"
