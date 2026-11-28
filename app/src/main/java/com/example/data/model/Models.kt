@@ -180,7 +180,12 @@ data class OfficeSettingsEntity(
     val standardStudentDailyHours: Double = 2.0
 ) {
     companion object {
+        const val MIN_GEOFENCE_RADIUS_METERS: Double = 30.0
+        const val MAX_GEOFENCE_RADIUS_METERS: Double = 50.0
         const val DEFAULT_GEOFENCE_RADIUS_METERS: Double = 50.0
+
+        fun clampRadius(radiusMeters: Double): Double =
+            radiusMeters.coerceIn(MIN_GEOFENCE_RADIUS_METERS, MAX_GEOFENCE_RADIUS_METERS)
     }
 }
 

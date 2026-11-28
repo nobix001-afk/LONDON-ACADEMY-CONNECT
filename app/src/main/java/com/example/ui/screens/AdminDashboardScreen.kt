@@ -1,7 +1,13 @@
 package com.example.ui.screens
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -1395,21 +1401,51 @@ fun AdminSettingsTab(
     viewModel: EduViewModel,
     onAddHoliday: () -> Unit
 ) {
+    val context = LocalContext.current
     val officeSettings by viewModel.officeSettings.collectAsState()
     val holidays by viewModel.allHolidays.collectAsState()
-    val categories by viewModel.allCategories.collectAsState()
+    val isCheckingLocation by viewModel.isCheckingLocation.collectAsState()
 
     var officeName by remember(officeSettings) { mutableStateOf(officeSettings?.officeName ?: "Main Campus") }
     var latText by remember(officeSettings) { mutableStateOf(officeSettings?.latitude?.toString() ?: "28.6139") }
     var lonText by remember(officeSettings) { mutableStateOf(officeSettings?.longitude?.toString() ?: "77.2090") }
-    var radiusText by remember(officeSettings) {
-        mutableStateOf(
-            (officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS).toString()
+    var selectedRadius by remember(officeSettings) {
+        mutableDoubleStateOf(
+            OfficeSettingsEntity.clampRadius(
+                officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS
+            )
         )
     }
     var weeklyOff by remember(officeSettings) { mutableStateOf(officeSettings?.weeklyOff ?: "SUNDAY") }
     var empHoursText by remember(officeSettings) { mutableStateOf(officeSettings?.standardDailyHours?.toString() ?: "8.0") }
     var stuHoursText by remember(officeSettings) { mutableStateOf(officeSettings?.standardStudentDailyHours?.toString() ?: "2.0") }
+
+    val captureLiveOfficeGps: () -> Unit = {
+        val empHrs = empHoursText.toDoubleOrNull() ?: 8.0
+        val stuHrs = stuHoursText.toDoubleOrNull() ?: 2.0
+        viewModel.setOfficeToCurrentLocation(
+            officeName = officeName,
+            radiusMeters = selectedRadius,
+            weeklyOff = weeklyOff,
+            standardDailyHours = empHrs,
+            standardStudentDailyHours = stuHrs
+        )
+    }
+
+    val locationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val granted = (grants[Manifest.permission.ACCESS_FINE_LOCATION] == true) ||
+            (grants[Manifest.permission.ACCESS_COARSE_LOCATION] == true)
+        if (granted) {
+            captureLiveOfficeGps()
+        } else {
+            viewModel.showMessage(
+                "Location permission is required to set your live GPS as the office location.",
+                isError = true
+            )
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1420,7 +1456,7 @@ fun AdminSettingsTab(
     ) {
         SectionHeader(
             title = "Office GPS Location & Working Hours",
-            subtitle = "Configures geofence perimeter & standard daily shift/study hours"
+            subtitle = "Capture your live institute GPS & set geofence radius (30–50 m)"
         )
 
         Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
@@ -1438,25 +1474,73 @@ fun AdminSettingsTab(
                         value = latText,
                         onValueChange = { latText = it },
                         label = { Text("Latitude") },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_latitude_input"),
                         singleLine = true
                     )
                     OutlinedTextField(
                         value = lonText,
                         onValueChange = { lonText = it },
                         label = { Text("Longitude") },
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("settings_longitude_input"),
                         singleLine = true
                     )
                 }
 
-                OutlinedTextField(
-                    value = radiusText,
-                    onValueChange = { radiusText = it },
-                    label = { Text("Allowed Radius (meters) - Recommended: 30–50m") },
-                    modifier = Modifier.fillMaxWidth(),
-                    singleLine = true
-                )
+                // 30–50m Geofence Radius selector (presets + slider)
+                Surface(
+                    color = PrimaryBlue.copy(alpha = 0.06f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Allowed Geofence Radius",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "${selectedRadius.toInt()} m (30–50 m)",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryBlue
+                            )
+                        }
+                        Slider(
+                            value = selectedRadius.toFloat(),
+                            onValueChange = { selectedRadius = OfficeSettingsEntity.clampRadius(it.toDouble()) },
+                            valueRange = OfficeSettingsEntity.MIN_GEOFENCE_RADIUS_METERS.toFloat()..OfficeSettingsEntity.MAX_GEOFENCE_RADIUS_METERS.toFloat(),
+                            steps = 3,
+                            modifier = Modifier.testTag("settings_geofence_slider")
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            listOf(30.0, 40.0, 50.0).forEach { preset ->
+                                FilterChip(
+                                    selected = selectedRadius.toInt() == preset.toInt(),
+                                    onClick = { selectedRadius = preset },
+                                    label = { Text("${preset.toInt()} m", fontWeight = FontWeight.SemiBold) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("settings_radius_chip_${preset.toInt()}")
+                                )
+                            }
+                        }
+                    }
+                }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(
@@ -1475,31 +1559,96 @@ fun AdminSettingsTab(
                     )
                 }
 
-                // Quick test helper: Set Office GPS to Current Location
+                // Live GPS Capture with runtime permission check
                 Button(
-                    onClick = { viewModel.setOfficeToCurrentLocation() },
-                    modifier = Modifier.fillMaxWidth(),
+                    onClick = {
+                        val hasFine = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_FINE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        val hasCoarse = ContextCompat.checkSelfPermission(
+                            context,
+                            Manifest.permission.ACCESS_COARSE_LOCATION
+                        ) == PackageManager.PERMISSION_GRANTED
+                        if (hasFine || hasCoarse) {
+                            captureLiveOfficeGps()
+                        } else {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION
+                                )
+                            )
+                        }
+                    },
+                    enabled = !isCheckingLocation,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_use_live_gps_button"),
                     colors = ButtonDefaults.buttonColors(containerColor = SecondaryTeal),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                    if (isCheckingLocation) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Fetching Live GPS...")
+                    } else {
+                        Icon(Icons.Default.MyLocation, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Use My Live GPS as Office Location")
+                    }
+                }
+
+                OutlinedButton(
+                    onClick = {
+                        val lat = latText.toDoubleOrNull() ?: officeSettings?.latitude ?: 28.6139
+                        val lon = lonText.toDoubleOrNull() ?: officeSettings?.longitude ?: 77.2090
+                        val label = Uri.encode(officeName.ifBlank { "London Academy Campus" })
+                        val geoUri = Uri.parse("geo:$lat,$lon?q=$lat,$lon($label)")
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, geoUri))
+                        } catch (_: Exception) {
+                            context.startActivity(
+                                Intent(Intent.ACTION_VIEW, Uri.parse("https://maps.google.com/?q=$lat,$lon"))
+                            )
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_verify_map_button"),
+                    shape = RoundedCornerShape(10.dp)
+                ) {
+                    Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Use My Current GPS as Office Location")
+                    Text("Verify Saved Pin on Google Maps")
                 }
 
                 Button(
                     onClick = {
-                        val lat = latText.toDoubleOrNull() ?: 28.6139
-                        val lon = lonText.toDoubleOrNull() ?: 77.2090
-                        val rad = (radiusText.toDoubleOrNull() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS).coerceAtLeast(15.0)
+                        val lat = latText.toDoubleOrNull()
+                        val lon = lonText.toDoubleOrNull()
+                        if (lat == null || lon == null || lat !in -90.0..90.0 || lon !in -180.0..180.0) {
+                            viewModel.showMessage("Please enter valid Latitude and Longitude coordinates.", isError = true)
+                            return@Button
+                        }
+                        val rad = OfficeSettingsEntity.clampRadius(selectedRadius)
                         val empHrs = empHoursText.toDoubleOrNull() ?: 8.0
                         val stuHrs = stuHoursText.toDoubleOrNull() ?: 2.0
                         viewModel.updateOfficeSettings(officeName, lat, lon, rad, weeklyOff, empHrs, stuHrs)
                     },
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_save_geofence_button"),
                     shape = RoundedCornerShape(10.dp)
                 ) {
-                    Text("Save Geofence & Hours Settings")
+                    Text("Save Geofence (${selectedRadius.toInt()}m) & Hours")
                 }
             }
         }
@@ -1510,10 +1659,9 @@ fun AdminSettingsTab(
                 selected = weeklyOff == "SUNDAY",
                 onClick = {
                     weeklyOff = "SUNDAY"
-                    val lat = latText.toDoubleOrNull() ?: 28.6139
-                    val lon = lonText.toDoubleOrNull() ?: 77.2090
-                    val rad = (radiusText.toDoubleOrNull() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS).coerceAtLeast(15.0)
-                    viewModel.updateOfficeSettings(officeName, lat, lon, rad, "SUNDAY")
+                    val lat = latText.toDoubleOrNull() ?: officeSettings?.latitude ?: 28.6139
+                    val lon = lonText.toDoubleOrNull() ?: officeSettings?.longitude ?: 77.2090
+                    viewModel.updateOfficeSettings(officeName, lat, lon, selectedRadius, "SUNDAY")
                 },
                 label = { Text("Sunday Only") }
             )
@@ -1521,10 +1669,9 @@ fun AdminSettingsTab(
                 selected = weeklyOff == "SAT_SUN",
                 onClick = {
                     weeklyOff = "SAT_SUN"
-                    val lat = latText.toDoubleOrNull() ?: 28.6139
-                    val lon = lonText.toDoubleOrNull() ?: 77.2090
-                    val rad = (radiusText.toDoubleOrNull() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS).coerceAtLeast(15.0)
-                    viewModel.updateOfficeSettings(officeName, lat, lon, rad, "SAT_SUN")
+                    val lat = latText.toDoubleOrNull() ?: officeSettings?.latitude ?: 28.6139
+                    val lon = lonText.toDoubleOrNull() ?: officeSettings?.longitude ?: 77.2090
+                    viewModel.updateOfficeSettings(officeName, lat, lon, selectedRadius, "SAT_SUN")
                 },
                 label = { Text("Saturday & Sunday") }
             )

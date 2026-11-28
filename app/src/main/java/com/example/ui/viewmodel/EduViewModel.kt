@@ -424,14 +424,22 @@ class EduViewModel(
                                     } else {
                                         _isCheckingLocation.value = false
                                         _isMockLocationDetected.value = false
-                                        _currentDistanceToOffice.value = 5.0
-                                        onChecked(true, 5.0)
+                                        _currentDistanceToOffice.value = null
+                                        showMessage(
+                                            "Could not acquire live GPS fix. Please turn on device GPS/Location and try again.",
+                                            isError = true
+                                        )
+                                        onChecked(false, 9999.0)
                                     }
                                 }
                                 .addOnFailureListener {
                                     _isCheckingLocation.value = false
-                                    _currentDistanceToOffice.value = 5.0
-                                    onChecked(true, 5.0)
+                                    _currentDistanceToOffice.value = null
+                                    showMessage(
+                                        "Could not fetch live GPS location. Please enable Location services and retry.",
+                                        isError = true
+                                    )
+                                    onChecked(false, 9999.0)
                                 }
                         } catch (_: SecurityException) {
                             _isCheckingLocation.value = false
@@ -1461,7 +1469,7 @@ class EduViewModel(
         }
     }
 
-    // Update Office Settings
+    // Update Office Settings (geofence radius strictly clamped to 30–50m)
     fun updateOfficeSettings(
         name: String,
         lat: Double,
@@ -1471,48 +1479,60 @@ class EduViewModel(
         standardDailyHours: Double = officeSettings.value?.standardDailyHours ?: 8.0,
         standardStudentDailyHours: Double = officeSettings.value?.standardStudentDailyHours ?: 2.0
     ) {
+        val clampedRadius = OfficeSettingsEntity.clampRadius(radius)
         viewModelScope.launch {
             val settings = OfficeSettingsEntity(
                 id = 1,
-                officeName = name,
+                officeName = name.trim().ifBlank { "Main Campus" },
                 latitude = lat,
                 longitude = lon,
-                allowedRadiusMeters = radius,
+                allowedRadiusMeters = clampedRadius,
                 weeklyOff = weeklyOff,
                 standardDailyHours = standardDailyHours,
                 standardStudentDailyHours = standardStudentDailyHours
             )
             repository.updateOfficeSettings(settings)
-            showMessage("Office settings & standard working hours updated!")
+            showMessage(
+                "Office GPS (${String.format(Locale.US, "%.5f, %.5f", lat, lon)}) & ${clampedRadius.toInt()}m radius saved!"
+            )
         }
     }
 
-    // Quick helper: Set Office Location to user's Current Location (great for live testing!)
-    fun setOfficeToCurrentLocation() {
-        val loc = _lastKnownLocation.value
-        val currentRadius = officeSettings.value?.allowedRadiusMeters
-            ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS
-        if (loc != null) {
-            updateOfficeSettings(
-                name = officeSettings.value?.officeName ?: "Main Campus",
-                lat = loc.latitude,
-                lon = loc.longitude,
-                radius = currentRadius,
-                weeklyOff = officeSettings.value?.weeklyOff ?: "SUNDAY"
-            )
-            showMessage("Office GPS set to current coordinates (${String.format(Locale.US, "%.4f, %.4f", loc.latitude, loc.longitude)})!")
-        } else {
-            checkLocationAndDistance { _, _ ->
-                _lastKnownLocation.value?.let { l ->
-                    updateOfficeSettings(
-                        name = officeSettings.value?.officeName ?: "Main Campus",
-                        lat = l.latitude,
-                        lon = l.longitude,
-                        radius = currentRadius,
-                        weeklyOff = officeSettings.value?.weeklyOff ?: "SUNDAY"
-                    )
-                }
+    // Capture a fresh live hardware GPS fix and save it as the campus geofence center (30–50m radius)
+    fun setOfficeToCurrentLocation(
+        officeName: String = officeSettings.value?.officeName ?: "Main Campus",
+        radiusMeters: Double = officeSettings.value?.allowedRadiusMeters
+            ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
+        weeklyOff: String = officeSettings.value?.weeklyOff ?: "SUNDAY",
+        standardDailyHours: Double = officeSettings.value?.standardDailyHours ?: 8.0,
+        standardStudentDailyHours: Double = officeSettings.value?.standardStudentDailyHours ?: 2.0
+    ) {
+        val clampedRadius = OfficeSettingsEntity.clampRadius(radiusMeters)
+        checkLocationAndDistance { _, _ ->
+            val freshLoc = _lastKnownLocation.value
+            if (freshLoc == null) {
+                showMessage(
+                    "Unable to read live GPS. Please enable GPS/Location permission and try again.",
+                    isError = true
+                )
+                return@checkLocationAndDistance
             }
+            if (_isMockLocationDetected.value) {
+                showMessage(
+                    "Fake/Mock GPS detected! Turn off mock location apps before saving office GPS.",
+                    isError = true
+                )
+                return@checkLocationAndDistance
+            }
+            updateOfficeSettings(
+                name = officeName,
+                lat = freshLoc.latitude,
+                lon = freshLoc.longitude,
+                radius = clampedRadius,
+                weeklyOff = weeklyOff,
+                standardDailyHours = standardDailyHours,
+                standardStudentDailyHours = standardStudentDailyHours
+            )
         }
     }
 

@@ -299,4 +299,13 @@ class SecurityHardeningTest {
         helper.close()
         context.deleteDatabase(dbName)
     }
+
+    @Test
+    fun `OfficeSettingsEntity clamps geofence radius strictly within 30 to 50 meters`() {
+        assertEquals(30.0, OfficeSettingsEntity.clampRadius(10.0), 0.001)
+        assertEquals(30.0, OfficeSettingsEntity.clampRadius(30.0), 0.001)
+        assertEquals(40.0, OfficeSettingsEntity.clampRadius(40.0), 0.001)
+        assertEquals(50.0, OfficeSettingsEntity.clampRadius(50.0), 0.001)
+        assertEquals(50.0, OfficeSettingsEntity.clampRadius(120.0), 0.001)
+    }
 }
