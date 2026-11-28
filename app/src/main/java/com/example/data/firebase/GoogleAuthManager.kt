@@ -15,6 +15,7 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.BuildConfig
 import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
@@ -41,7 +42,6 @@ sealed interface GoogleSignInResult {
 object GoogleAuthManager {
 
     private const val TAG = "GoogleAuthManager"
-    private const val REGISTERED_DEBUG_SHA1 = "D1:B5:E2:70:83:DA:15:C4:8B:36:50:4D:BC:8F:3E:84:82:31:40:2F"
     private const val INSTANT_CANCEL_THRESHOLD_MS = 1800L
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {
@@ -78,12 +78,17 @@ object GoogleAuthManager {
     }.getOrNull()
 
     fun getSigningSha1MismatchWarning(context: Context): String? {
+        val registeredRaw = BuildConfig.FIREBASE_REGISTERED_SHA1S
+            .split(',')
+            .map { it.trim().replace(":", "").uppercase() }
+            .filter { it.isNotBlank() }
+        if (registeredRaw.isEmpty()) return null
         val installedSha1 = getInstalledSigningSha1(context) ?: return null
-        if (installedSha1.equals(REGISTERED_DEBUG_SHA1, ignoreCase = true)) return null
-        return "APK signing key mismatch detected.\n" +
+        val installedNormalized = installedSha1.replace(":", "").uppercase()
+        if (installedNormalized in registeredRaw) return null
+        return "APK signing key is not in this build's google-services.json.\n" +
             "Installed APK SHA-1: $installedSha1\n" +
-            "Registered Firebase SHA-1: $REGISTERED_DEBUG_SHA1\n" +
-            "Rebuild using the repo's debug.keystore.base64 (do not overwrite with a new keystore), or add the Installed APK SHA-1 in Firebase Console -> Project Settings -> Android App."
+            "Add this SHA-1 in Firebase Console -> Project Settings -> Android App and update the GOOGLE_SERVICES_JSON secret before rebuilding."
     }
 
     private fun isPlayServicesSystemAbort(message: String, elapsedMs: Long): Boolean {
@@ -272,9 +277,6 @@ object GoogleAuthManager {
     suspend fun signInWithGoogleBrowser(activityContext: Context): GoogleSignInResult {
         val activity = activityContext.findActivity()
             ?: return GoogleSignInResult.Error("Unable to launch Google Browser Sign-In: no active Activity context.")
-        getSigningSha1MismatchWarning(activity)?.let { mismatch ->
-            return GoogleSignInResult.Error(mismatch)
-        }
 
         val provider = OAuthProvider.newBuilder("google.com")
             .setScopes(listOf("email", "profile"))

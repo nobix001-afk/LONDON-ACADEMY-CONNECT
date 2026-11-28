@@ -59,6 +59,8 @@ fun GoogleSignInScreen(
     val coroutineScope = rememberCoroutineScope()
 
     val sha1Warning = remember(context) { GoogleAuthManager.getSigningSha1MismatchWarning(context) }
+    val installedSha1 = remember(context) { GoogleAuthManager.getInstalledSigningSha1(context) }
+    var sha1Copied by remember { mutableStateOf(false) }
 
     var isSigningIn by remember { mutableStateOf(false) }
     var isBrowserSigningIn by remember { mutableStateOf(false) }
@@ -412,6 +414,25 @@ fun GoogleSignInScreen(
                     color = Color.White.copy(alpha = 0.75f),
                     textAlign = TextAlign.Center
                 )
+            }
+
+            if (!installedSha1.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(4.dp))
+                TextButton(
+                    onClick = {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                        cm?.setPrimaryClip(android.content.ClipData.newPlainText("APK SHA-1", installedSha1))
+                        sha1Copied = true
+                    },
+                    modifier = Modifier.testTag("copy_apk_sha1_button")
+                ) {
+                    Text(
+                        text = if (sha1Copied) "Copied APK SHA-1 to clipboard" else "APK SHA-1: $installedSha1 (Tap to copy)",
+                        fontSize = 10.sp,
+                        color = Color.White.copy(alpha = 0.75f),
+                        textAlign = TextAlign.Center
+                    )
+                }
             }
         }
     }

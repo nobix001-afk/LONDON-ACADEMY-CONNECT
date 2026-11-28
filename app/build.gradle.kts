@@ -28,7 +28,7 @@ android {
     versionName = ciVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    val defaultApkUrl = "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/app-debug.apk"
+    val defaultApkUrl = "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/app-release.apk"
     val defaultVersionInfoUrl = "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/version.json"
     val apkUpdateUrl = providers.environmentVariable("APK_UPDATE_URL")
       .map { it.trim().ifBlank { defaultApkUrl } }
@@ -38,8 +38,18 @@ android {
       .map { it.trim().ifBlank { defaultVersionInfoUrl } }
       .getOrElse(defaultVersionInfoUrl)
       .replace("\"", "\\\"")
+    val firebaseRegisteredSha1s = runCatching {
+      val gsFile = file("google-services.json")
+      if (!gsFile.exists()) ""
+      else Regex("\"certificate_hash\"\\s*:\\s*\"([0-9a-fA-F:]+)\"")
+        .findAll(gsFile.readText())
+        .map { it.groupValues[1].replace(":", "").uppercase() }
+        .distinct()
+        .joinToString(",")
+    }.getOrDefault("")
     buildConfigField("String", "APK_UPDATE_URL", "\"$apkUpdateUrl\"")
     buildConfigField("String", "APK_VERSION_INFO_URL", "\"$apkVersionInfoUrl\"")
+    buildConfigField("String", "FIREBASE_REGISTERED_SHA1S", "\"$firebaseRegisteredSha1s\"")
   }
 
   signingConfigs {

@@ -53,11 +53,11 @@ class EduRepository(
         val cleanId = userId.trim()
         if (cleanId.isEmpty() || pass.isEmpty()) return null
         val user = dao.getActiveUserById(cleanId) ?: return null
-        if (!PasswordHasher.verify(pass, user.password)) return null
+        if (!PasswordHasher.verifyAsync(pass, user.password)) return null
 
         // Transparently upgrade any legacy plaintext or older-iteration hash to 600,000-iteration PBKDF2
         val effectiveUser = if (PasswordHasher.needsRehash(user.password)) {
-            val upgradedHash = PasswordHasher.hash(pass)
+            val upgradedHash = PasswordHasher.hashAsync(pass)
             dao.updatePasswordHashAndActivate(user.userId, upgradedHash)
             user.copy(password = upgradedHash)
         } else {
@@ -100,7 +100,7 @@ class EduRepository(
         }
         val adminUser = UserEntity(
             userId = cleanId,
-            password = PasswordHasher.hash(password),
+            password = PasswordHasher.hashAsync(password),
             name = cleanName,
             role = UserRole.ADMIN,
             contactNo = contactNo.trim(),
@@ -130,7 +130,7 @@ class EduRepository(
         }
         val target = dao.getUserById(targetUserId.trim())
             ?: return Result.failure(IllegalArgumentException("Portal user '$targetUserId' not found."))
-        val hashed = PasswordHasher.hash(newPassword)
+        val hashed = PasswordHasher.hashAsync(newPassword)
         dao.updatePasswordHashAndActivate(target.userId, hashed)
         logAudit(
             actor.userId,
@@ -164,7 +164,7 @@ class EduRepository(
         if (target.role != UserRole.ADMIN) {
             return Result.failure(SecurityException("Google recovery is restricted to Administrator accounts. Staff and students must contact an Admin."))
         }
-        val hashed = PasswordHasher.hash(newPassword)
+        val hashed = PasswordHasher.hashAsync(newPassword)
         dao.updatePasswordHashAndActivate(target.userId, hashed)
         logAudit(
             target.userId,
@@ -179,7 +179,7 @@ class EduRepository(
         val securePassword = if (PasswordHasher.isHashed(user.password)) {
             user.password
         } else {
-            PasswordHasher.hash(user.password)
+            PasswordHasher.hashAsync(user.password)
         }
         dao.insertUser(user.copy(password = securePassword))
     }
@@ -190,7 +190,7 @@ class EduRepository(
         val hasPassword = initialPass.isNotBlank()
         val user = UserEntity(
             userId = employee.employeeId,
-            password = if (hasPassword) PasswordHasher.hash(initialPass) else PasswordHasher.createLockedPlaceholder(),
+            password = if (hasPassword) PasswordHasher.hashAsync(initialPass) else PasswordHasher.createLockedPlaceholderAsync(),
             name = employee.name,
             role = if (isSubAdmin) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
             contactNo = employee.contactNo,
@@ -226,7 +226,7 @@ class EduRepository(
         val hasPassword = initialPass.isNotBlank()
         val user = UserEntity(
             userId = student.userId,
-            password = if (hasPassword) PasswordHasher.hash(initialPass) else PasswordHasher.createLockedPlaceholder(),
+            password = if (hasPassword) PasswordHasher.hashAsync(initialPass) else PasswordHasher.createLockedPlaceholderAsync(),
             name = student.name,
             role = UserRole.STUDENT,
             contactNo = student.contactNo,
@@ -617,7 +617,7 @@ class EduRepository(
             dao.insertUser(
                 UserEntity(
                     userId = employee.employeeId,
-                    password = PasswordHasher.createLockedPlaceholder(),
+                    password = PasswordHasher.createLockedPlaceholderAsync(),
                     name = employee.name,
                     role = if (employee.department.equals("Sub-Admin", ignoreCase = true)) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
                     contactNo = employee.contactNo,
@@ -643,7 +643,7 @@ class EduRepository(
             dao.insertUser(
                 UserEntity(
                     userId = mergedStudent.userId,
-                    password = PasswordHasher.createLockedPlaceholder(),
+                    password = PasswordHasher.createLockedPlaceholderAsync(),
                     name = mergedStudent.name,
                     role = UserRole.STUDENT,
                     contactNo = mergedStudent.contactNo,

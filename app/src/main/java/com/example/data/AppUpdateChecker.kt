@@ -106,6 +106,32 @@ object AppUpdateChecker {
         )
     }
 
+    suspend fun verifyApkUriSha256(
+        context: Context,
+        uri: Uri,
+        expectedSha256: String
+    ): Boolean = withContext(Dispatchers.IO) {
+        val normalizedExpected = expectedSha256.trim().lowercase()
+        if (normalizedExpected.length != 64 || !normalizedExpected.all { it in '0'..'9' || it in 'a'..'f' }) {
+            return@withContext false
+        }
+        runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            context.contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(16 * 1024)
+                var read: Int
+                while (input.read(buffer).also { read = it } != -1) {
+                    digest.update(buffer, 0, read)
+                }
+            } ?: return@runCatching false
+            val actualHash = digest.digest().joinToString("") { "%02x".format(it) }
+            MessageDigest.isEqual(
+                actualHash.toByteArray(Charsets.US_ASCII),
+                normalizedExpected.toByteArray(Charsets.US_ASCII)
+            )
+        }.getOrDefault(false)
+    }
+
     internal fun evaluateVersionJson(
         jsonBody: String,
         fallbackDownloadUrl: String,

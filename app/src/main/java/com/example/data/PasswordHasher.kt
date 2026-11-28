@@ -1,5 +1,7 @@
 package com.example.data
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
@@ -7,7 +9,7 @@ import javax.crypto.SecretKeyFactory
 import javax.crypto.spec.PBEKeySpec
 
 /**
- * Cryptographic password hashing utility using salted PBKDF2-HMAC-SHA256.
+ * Cryptographic password hashing utility using salted PBKDF2-HMAC-SHA256 (OWASP 600,000 iterations).
  * Storage format: pbkdf2_sha256$<iterations>$<base64Salt>$<base64Hash>
  */
 object PasswordHasher {
@@ -43,6 +45,10 @@ object PasswordHasher {
         return "$PREFIX$$ITERATIONS$${encoder.encodeToString(salt)}$${encoder.encodeToString(derived)}"
     }
 
+    suspend fun hashAsync(password: String): String = withContext(Dispatchers.Default) {
+        hash(password)
+    }
+
     /**
      * Generates a high-entropy unguessable hash for cloud-synced profiles that do not yet
      * have an Admin-assigned local password. Accounts initialized with this placeholder
@@ -54,6 +60,15 @@ object PasswordHasher {
         val randomSecret = Base64.getEncoder().encodeToString(randomBytes)
         return hash(randomSecret)
     }
+
+    suspend fun createLockedPlaceholderAsync(): String = withContext(Dispatchers.Default) {
+        createLockedPlaceholder()
+    }
+
+    suspend fun verifyAsync(candidatePassword: String, storedValue: String): Boolean =
+        withContext(Dispatchers.Default) {
+            verify(candidatePassword, storedValue)
+        }
 
     /**
      * Verifies a candidate password against a stored PBKDF2 hash (or a legacy plaintext record
