@@ -1,6 +1,5 @@
 package com.example.data.firebase
 
-import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -16,12 +15,15 @@ import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
+import com.example.R
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
+import com.google.firebase.auth.FirebaseAuthException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
+import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
@@ -31,7 +33,7 @@ import java.security.MessageDigest
 
 sealed interface GoogleSignInResult {
     data class Success(val user: FirebaseUser) : GoogleSignInResult
-    data object Cancelled : GoogleSignInResult
+    data class Cancelled(val detail: String? = null) : GoogleSignInResult
     data object NoSavedCredential : GoogleSignInResult
     data class Error(val message: String) : GoogleSignInResult
 }
@@ -40,7 +42,7 @@ object GoogleAuthManager {
 
     private const val TAG = "GoogleAuthManager"
     private const val REGISTERED_DEBUG_SHA1 = "D1:B5:E2:70:83:DA:15:C4:8B:36:50:4D:BC:8F:3E:84:82:31:40:2F"
-    private const val INSTANT_CANCEL_THRESHOLD_MS = 850L
+    private const val INSTANT_CANCEL_THRESHOLD_MS = 1800L
 
     private tailrec fun Context.findActivity(): Activity? = when (this) {
         is Activity -> this
@@ -48,15 +50,8 @@ object GoogleAuthManager {
         else -> null
     }
 
-    @SuppressLint("DiscouragedApi")
     private fun resolveWebClientId(context: Context): String? {
-        val resId = context.resources.getIdentifier(
-            "default_web_client_id",
-            "string",
-            context.packageName
-        )
-        if (resId == 0) return null
-        return runCatching { context.getString(resId).trim() }
+        return runCatching { context.getString(R.string.default_web_client_id).trim() }
             .getOrNull()
             ?.takeIf { it.isNotEmpty() }
     }
@@ -82,6 +77,15 @@ object GoogleAuthManager {
         digest.joinToString(":") { "%02X".format(it) }
     }.getOrNull()
 
+    fun getSigningSha1MismatchWarning(context: Context): String? {
+        val installedSha1 = getInstalledSigningSha1(context) ?: return null
+        if (installedSha1.equals(REGISTERED_DEBUG_SHA1, ignoreCase = true)) return null
+        return "APK signing key mismatch detected.\n" +
+            "Installed APK SHA-1: $installedSha1\n" +
+            "Registered Firebase SHA-1: $REGISTERED_DEBUG_SHA1\n" +
+            "Rebuild using the repo's debug.keystore.base64 (do not overwrite with a new keystore), or add the Installed APK SHA-1 in Firebase Console -> Project Settings -> Android App."
+    }
+
     private fun isPlayServicesSystemAbort(message: String, elapsedMs: Long): Boolean {
         if (elapsedMs < INSTANT_CANCEL_THRESHOLD_MS) return true
         val lower = message.lowercase()
@@ -94,27 +98,41 @@ object GoogleAuthManager {
             lower.contains("10:") ||
             lower.contains("not whitelisted") ||
             lower.contains("cannot find") ||
-            lower.contains("no credential")
+            lower.contains("no credential") ||
+            lower.contains("failure response") ||
+            lower.contains("one tap")
     }
 
     private fun buildDiagnosticError(context: Context, rawError: String?): String {
-        val installedSha1 = getInstalledSigningSha1(context)
-        if (installedSha1 != null && !installedSha1.equals(REGISTERED_DEBUG_SHA1, ignoreCase = true)) {
-            return "Google Sign-In blocked: APK signing key mismatch.\n" +
-                "This APK SHA-1: $installedSha1\n" +
-                "Expected Firebase SHA-1: $REGISTERED_DEBUG_SHA1\n" +
-                "Rebuild using the project's debug.keystore.base64 (do not generate a new keystore), or add this SHA-1 to Firebase Console."
-        }
+        getSigningSha1MismatchWarning(context)?.let { return it }
         val detail = rawError?.trim().orEmpty()
         return when {
             detail.contains("28436") || detail.contains("blocked", ignoreCase = true) ->
-                "Google Sign-In is temporarily rate-limited by Google Play Services after repeated attempts. Please wait a few minutes or clear Google Play Services cache and retry."
+                "Google Play Services temporarily rate-limited One-Tap sign-in. Tap 'Sign in with Google (Browser)' below to sign in right away."
             detail.contains("[16]") || detail.contains("reauth", ignoreCase = true) ->
-                "Google Play Services rejected sign-in ([16] Account reauth failed). Ensure this APK uses the registered Firebase signing key and your phone has an active Google account with updated Google Play Services."
+                "Google Play Services aborted sign-in ([16] Account reauth failed). Tap 'Sign in with Google (Browser)' below, or verify this APK's SHA-1 matches Firebase."
             detail.isNotEmpty() ->
-                "Google Sign-In failed: $detail"
+                "Google Sign-In failed: $detail\nTry 'Sign in with Google (Browser)' below."
             else ->
-                "Google Sign-In could not open on this device. Please ensure Google Play Services is enabled and a Google account is signed in under phone Settings."
+                "Google Sign-In could not open via Play Services on this device. Tap 'Sign in with Google (Browser)' below."
+        }
+    }
+
+    suspend fun checkPendingBrowserSignIn(): GoogleSignInResult {
+        val pendingTask = Firebase.auth.pendingAuthResult ?: return GoogleSignInResult.NoSavedCredential
+        return try {
+            val authResult = pendingTask.await()
+            val user = authResult.user
+            if (user != null) {
+                GoogleSignInResult.Success(user)
+            } else {
+                GoogleSignInResult.NoSavedCredential
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Pending browser Google sign-in did not complete: ${e.message}", e)
+            GoogleSignInResult.Error(e.localizedMessage ?: "Browser Google Sign-In failed.")
         }
     }
 
@@ -143,7 +161,8 @@ object GoogleAuthManager {
             throw e
         } catch (_: NoCredentialException) {
             GoogleSignInResult.NoSavedCredential
-        } catch (_: GetCredentialCancellationException) {
+        } catch (e: GetCredentialCancellationException) {
+            Log.w(TAG, "Silent Google sign-in dismissed: ${e.message}")
             GoogleSignInResult.NoSavedCredential
         } catch (e: GetCredentialException) {
             Log.d(TAG, "Silent Google sign-in skipped: ${e.message}")
@@ -162,7 +181,7 @@ object GoogleAuthManager {
             )
         val credentialManager = CredentialManager.create(resolvedContext)
 
-        // Primary flow: explicit Sign in with Google button flow
+        // Primary flow: explicit Sign in with Google button flow (1 option per request for API 36 safety)
         val primaryStartMs = SystemClock.elapsedRealtime()
         val primaryRequest = GetCredentialRequest.Builder()
             .addCredentialOption(GetSignInWithGoogleOption.Builder(webClientId).build())
@@ -179,23 +198,32 @@ object GoogleAuthManager {
         } catch (e: GetCredentialCancellationException) {
             val elapsed = SystemClock.elapsedRealtime() - primaryStartMs
             val msg = e.errorMessage?.toString() ?: e.message.orEmpty()
-            Log.w(TAG, "Primary Sign-In cancelled in ${elapsed}ms: $msg", e)
+            Log.w(TAG, "Google Sign-In cancelled or dismissed in ${elapsed}ms: $msg", e)
+            getSigningSha1MismatchWarning(resolvedContext)?.let { mismatch ->
+                return GoogleSignInResult.Error(mismatch)
+            }
             if (!isPlayServicesSystemAbort(msg, elapsed)) {
-                return GoogleSignInResult.Cancelled
+                return GoogleSignInResult.Cancelled(msg.takeIf { it.isNotBlank() })
             }
             msg
         } catch (e: NoCredentialException) {
             Log.w(TAG, "Primary Sign-In returned NoCredentialException; trying fallback picker", e)
+            getSigningSha1MismatchWarning(resolvedContext)?.let { mismatch ->
+                return GoogleSignInResult.Error(mismatch)
+            }
             e.errorMessage?.toString() ?: e.message
         } catch (e: GetCredentialException) {
             Log.w(TAG, "Primary Sign-In failed (${e.type}); trying fallback picker", e)
+            getSigningSha1MismatchWarning(resolvedContext)?.let { mismatch ->
+                return GoogleSignInResult.Error(mismatch)
+            }
             e.errorMessage?.toString() ?: e.message
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected primary sign-in error", e)
             return GoogleSignInResult.Error(buildDiagnosticError(resolvedContext, e.localizedMessage))
         }
 
-        // Fallback flow: Google ID picker for all Google accounts on device (works around OEM/Play Services bottom-sheet quirks)
+        // Secondary Credential Manager flow: Google ID picker for all Google accounts on device
         val fallbackStartMs = SystemClock.elapsedRealtime()
         val fallbackOption = GetGoogleIdOption.Builder()
             .setFilterByAuthorizedAccounts(false)
@@ -206,35 +234,84 @@ object GoogleAuthManager {
             .addCredentialOption(fallbackOption)
             .build()
 
-        return try {
+        val fallbackFailureReason: String? = try {
             val response = credentialManager.getCredential(
                 context = resolvedContext,
                 request = fallbackRequest
             )
-            exchangeGoogleCredentialForFirebase(response.credential)
+            return exchangeGoogleCredentialForFirebase(response.credential)
         } catch (e: CancellationException) {
             throw e
         } catch (e: GetCredentialCancellationException) {
             val elapsed = SystemClock.elapsedRealtime() - fallbackStartMs
             val msg = e.errorMessage?.toString() ?: e.message.orEmpty()
-            Log.w(TAG, "Fallback Sign-In cancelled in ${elapsed}ms: $msg", e)
-            if (!isPlayServicesSystemAbort(msg, elapsed)) {
-                GoogleSignInResult.Cancelled
-            } else {
-                GoogleSignInResult.Error(buildDiagnosticError(resolvedContext, msg.ifBlank { primaryFailureReason }))
+            Log.w(TAG, "Fallback Google Sign-In cancelled in ${elapsed}ms: $msg", e)
+            getSigningSha1MismatchWarning(resolvedContext)?.let { mismatch ->
+                return GoogleSignInResult.Error(mismatch)
             }
+            if (!isPlayServicesSystemAbort(msg, elapsed)) {
+                return GoogleSignInResult.Cancelled(msg.takeIf { it.isNotBlank() })
+            }
+            msg.ifBlank { primaryFailureReason }
         } catch (e: NoCredentialException) {
-            Log.w(TAG, "No Google accounts available on device", e)
-            GoogleSignInResult.Error(
-                "No Google account found on this device. Please sign in to a Google account in phone Settings and try again."
-            )
+            Log.w(TAG, "No Google credential returned by Credential Manager; falling back to browser Google Sign-In", e)
+            e.errorMessage?.toString() ?: primaryFailureReason
         } catch (e: GetCredentialException) {
-            Log.e(TAG, "Fallback Credential Manager sign-in failed", e)
-            val msg = e.errorMessage?.toString() ?: e.localizedMessage ?: primaryFailureReason
-            GoogleSignInResult.Error(buildDiagnosticError(resolvedContext, msg))
+            Log.w(TAG, "Fallback Credential Manager failed; falling back to browser Google Sign-In", e)
+            e.errorMessage?.toString() ?: e.localizedMessage ?: primaryFailureReason
         } catch (e: Exception) {
             Log.e(TAG, "Unexpected fallback sign-in error", e)
-            GoogleSignInResult.Error(buildDiagnosticError(resolvedContext, e.localizedMessage ?: primaryFailureReason))
+            e.localizedMessage ?: primaryFailureReason
+        }
+
+        // Automatic Browser OAuth fallback when Credential Manager / Play Services aborts on OEM ROMs
+        Log.i(TAG, "Credential Manager aborted ($fallbackFailureReason); launching Google Browser Sign-In fallback")
+        return signInWithGoogleBrowser(resolvedContext)
+    }
+
+    suspend fun signInWithGoogleBrowser(activityContext: Context): GoogleSignInResult {
+        val activity = activityContext.findActivity()
+            ?: return GoogleSignInResult.Error("Unable to launch Google Browser Sign-In: no active Activity context.")
+        getSigningSha1MismatchWarning(activity)?.let { mismatch ->
+            return GoogleSignInResult.Error(mismatch)
+        }
+
+        val provider = OAuthProvider.newBuilder("google.com")
+            .setScopes(listOf("email", "profile"))
+            .addCustomParameter("prompt", "select_account")
+            .build()
+
+        return try {
+            val pendingTask = Firebase.auth.pendingAuthResult
+            val authResult = if (pendingTask != null) {
+                pendingTask.await()
+            } else {
+                Firebase.auth.startActivityForSignInWithProvider(activity, provider).await()
+            }
+            val user = authResult.user
+            if (user != null) {
+                GoogleSignInResult.Success(user)
+            } else {
+                GoogleSignInResult.Error("Google Browser Sign-In returned no user.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthException) {
+            Log.w(TAG, "Google Browser Sign-In FirebaseAuthException (${e.errorCode}): ${e.message}", e)
+            val msg = e.localizedMessage.orEmpty()
+            if (msg.contains("canceled", ignoreCase = true) || msg.contains("cancelled", ignoreCase = true)) {
+                GoogleSignInResult.Cancelled("Browser sign-in window was closed.")
+            } else {
+                GoogleSignInResult.Error("Google Browser Sign-In failed (${e.errorCode}): ${msg.ifBlank { "Please check internet & Firebase configuration." }}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Google Browser Sign-In failed: ${e.message}", e)
+            val msg = e.localizedMessage.orEmpty()
+            if (msg.contains("canceled", ignoreCase = true) || msg.contains("cancelled", ignoreCase = true)) {
+                GoogleSignInResult.Cancelled("Browser sign-in window was closed.")
+            } else {
+                GoogleSignInResult.Error("Google Browser Sign-In failed: ${msg.ifBlank { "Unable to open browser sign-in." }}")
+            }
         }
     }
 
@@ -257,12 +334,13 @@ object GoogleAuthManager {
 
     suspend fun signOut(context: Context) {
         withContext(NonCancellable) {
-            Firebase.auth.signOut()
             try {
                 val credentialManager = CredentialManager.create(context)
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to clear credential state on sign-out", e)
+            } finally {
+                Firebase.auth.signOut()
             }
         }
     }

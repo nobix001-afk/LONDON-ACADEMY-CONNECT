@@ -836,10 +836,10 @@ fun ForgotPasswordDialog(
                                         }
                                     }
                                     is GoogleSignInResult.Cancelled -> {
-                                        errorText = "Google verification cancelled."
+                                        errorText = "Google verification cancelled. Try 'Verify via Browser' below."
                                     }
                                     is GoogleSignInResult.NoSavedCredential -> {
-                                        errorText = "No Google account available for verification."
+                                        errorText = "No Google account available. Try 'Verify via Browser' below."
                                     }
                                     is GoogleSignInResult.Error -> {
                                         errorText = res.message
@@ -858,6 +858,42 @@ fun ForgotPasswordDialog(
                         Icon(Icons.Default.VerifiedUser, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(if (isVerifyingGoogle) "Verifying Google Account..." else "Verify with Google Account")
+                    }
+
+                    TextButton(
+                        onClick = {
+                            if (isVerifyingGoogle) return@TextButton
+                            isVerifyingGoogle = true
+                            errorText = null
+                            coroutineScope.launch {
+                                when (val res = GoogleAuthManager.signInWithGoogleBrowser(context)) {
+                                    is GoogleSignInResult.Success -> {
+                                        if (res.user.uid == viewModel.firebaseUserId) {
+                                            verifiedGoogleUid = res.user.uid
+                                        } else {
+                                            errorText = "Please select the same Google account that owns this workspace."
+                                        }
+                                    }
+                                    is GoogleSignInResult.Cancelled -> {
+                                        errorText = res.detail ?: "Browser Google verification cancelled."
+                                    }
+                                    is GoogleSignInResult.NoSavedCredential -> {
+                                        errorText = "No Google account available for verification."
+                                    }
+                                    is GoogleSignInResult.Error -> {
+                                        errorText = res.message
+                                    }
+                                }
+                                isVerifyingGoogle = false
+                            }
+                        },
+                        enabled = !isVerifyingGoogle,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("verify_google_browser_admin_reset_button")
+                    ) {
+                        Text("Verify via Browser instead")
                     }
                 } else {
                     Text(

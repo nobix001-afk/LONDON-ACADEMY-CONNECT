@@ -13,6 +13,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.*
@@ -57,7 +58,10 @@ fun GoogleSignInScreen(
     val activityContext = remember(context) { context.findActivity() ?: context }
     val coroutineScope = rememberCoroutineScope()
 
+    val sha1Warning = remember(context) { GoogleAuthManager.getSigningSha1MismatchWarning(context) }
+
     var isSigningIn by remember { mutableStateOf(false) }
+    var isBrowserSigningIn by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
@@ -65,10 +69,21 @@ fun GoogleSignInScreen(
 
     LaunchedEffect(Unit) {
         isSigningIn = true
+        val pendingResult = GoogleAuthManager.checkPendingBrowserSignIn()
+        if (pendingResult is GoogleSignInResult.Success) {
+            onSignedIn()
+            isSigningIn = false
+            return@LaunchedEffect
+        } else if (pendingResult is GoogleSignInResult.Error) {
+            errorMessage = pendingResult.message
+            isSigningIn = false
+            return@LaunchedEffect
+        }
+
         when (val result = GoogleAuthManager.attemptSilentSignIn(activityContext)) {
             is GoogleSignInResult.Success -> onSignedIn()
             is GoogleSignInResult.Error -> errorMessage = result.message
-            GoogleSignInResult.Cancelled,
+            is GoogleSignInResult.Cancelled,
             GoogleSignInResult.NoSavedCredential -> Unit
         }
         isSigningIn = false
@@ -213,7 +228,8 @@ fun GoogleSignInScreen(
                         }
                     }
 
-                    if (errorMessage != null) {
+                    val displayedError = errorMessage ?: sha1Warning
+                    if (displayedError != null) {
                         Spacer(modifier = Modifier.height(14.dp))
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
@@ -223,7 +239,7 @@ fun GoogleSignInScreen(
                                 .testTag("google_signin_error_banner")
                         ) {
                             Text(
-                                text = errorMessage.orEmpty(),
+                                text = displayedError,
                                 color = MaterialTheme.colorScheme.onErrorContainer,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(12.dp)
@@ -231,26 +247,27 @@ fun GoogleSignInScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(22.dp))
+                    Spacer(modifier = Modifier.height(20.dp))
 
                     Button(
                         onClick = {
-                            if (isSigningIn) return@Button
+                            if (isSigningIn || isBrowserSigningIn) return@Button
                             errorMessage = null
                             isSigningIn = true
                             coroutineScope.launch {
                                 when (val result = GoogleAuthManager.signInInteractive(activityContext)) {
                                     is GoogleSignInResult.Success -> onSignedIn()
                                     is GoogleSignInResult.Error -> errorMessage = result.message
-                                    GoogleSignInResult.Cancelled -> {
-                                        errorMessage = "Google Sign-In was cancelled."
+                                    is GoogleSignInResult.Cancelled -> {
+                                        val suffix = result.detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                                        errorMessage = "Google Sign-In did not complete$suffix. Tap 'Sign in with Google (Browser)' below."
                                     }
                                     GoogleSignInResult.NoSavedCredential -> Unit
                                 }
                                 isSigningIn = false
                             }
                         },
-                        enabled = !isSigningIn,
+                        enabled = !isSigningIn && !isBrowserSigningIn,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
@@ -281,6 +298,58 @@ fun GoogleSignInScreen(
                                 text = "Continue with Google",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = {
+                            if (isSigningIn || isBrowserSigningIn) return@OutlinedButton
+                            errorMessage = null
+                            isBrowserSigningIn = true
+                            coroutineScope.launch {
+                                when (val result = GoogleAuthManager.signInWithGoogleBrowser(activityContext)) {
+                                    is GoogleSignInResult.Success -> onSignedIn()
+                                    is GoogleSignInResult.Error -> errorMessage = result.message
+                                    is GoogleSignInResult.Cancelled -> {
+                                        errorMessage = result.detail ?: "Browser Google Sign-In was closed."
+                                    }
+                                    GoogleSignInResult.NoSavedCredential -> Unit
+                                }
+                                isBrowserSigningIn = false
+                            }
+                        },
+                        enabled = !isSigningIn && !isBrowserSigningIn,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("google_browser_signin_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        if (isBrowserSigningIn) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Opening Browser Sign-In...",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        } else {
+                            Icon(
+                                Icons.Default.Language,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "Sign in with Google (Browser)",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
                     }
