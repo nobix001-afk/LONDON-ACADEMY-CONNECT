@@ -68,9 +68,11 @@ class MainActivity : ComponentActivity() {
                 var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
                 LaunchedEffect(Unit) {
-                    val result = AppUpdateChecker.checkForUpdate()
-                    if (result is AppUpdateCheckResult.UpdateAvailable) {
-                        pendingUpdate = result.info
+                    if (!BuildConfig.DEBUG) {
+                        val result = AppUpdateChecker.checkForUpdate()
+                        if (result is AppUpdateCheckResult.UpdateAvailable) {
+                            pendingUpdate = result.info
+                        }
                     }
                 }
 
