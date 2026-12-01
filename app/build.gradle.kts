@@ -28,7 +28,7 @@ android {
     versionName = ciVersionName
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-    val defaultApkUrl = "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/app-release.apk"
+    val defaultApkUrl = "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/app-debug.apk"
     val defaultVersionInfoUrl = "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/version.json"
     val apkUpdateUrl = providers.environmentVariable("APK_UPDATE_URL")
       .map { it.trim().ifBlank { defaultApkUrl } }
