@@ -1,4 +1,4 @@
-name: Build Android Release APK
+name: Build Android Debug APK
 
 on:
   push:
@@ -41,48 +41,47 @@ jobs:
           APP_VERSION_NAME="2.0.${GITHUB_RUN_NUMBER}"
           echo "APP_VERSION_CODE=${APP_VERSION_CODE}" >> "$GITHUB_ENV"
           echo "APP_VERSION_NAME=${APP_VERSION_NAME}" >> "$GITHUB_ENV"
-          echo "Building release version ${APP_VERSION_NAME} (versionCode=${APP_VERSION_CODE})"
+          echo "Building debug version ${APP_VERSION_NAME} (versionCode=${APP_VERSION_CODE})"
 
-      - name: Configure Release Signing Keystore (Secrets Only — Never Repo Keystore)
+
+      - name: Configure Debug Signing Keystore (GitHub Secret)
         shell: bash
         env:
-          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
         run: |
           set -e
-          rm -f debug.keystore my-upload-key.jks
+          rm -f debug.keystore
 
-          if [ -z "${RELEASE_KEYSTORE_BASE64:-}" ] || [ -z "${STORE_PASSWORD:-}" ] || [ -z "${KEY_PASSWORD:-}" ]; then
-            echo "::error::Missing required GitHub Actions Release Signing Secrets! Add RELEASE_KEYSTORE_BASE64, STORE_PASSWORD, and KEY_PASSWORD (key alias 'upload') in GitHub -> Settings -> Secrets and variables -> Actions. Public repository keystores are intentionally disallowed for published builds."
+          if [ -z "${DEBUG_KEYSTORE_BASE64:-}" ]; then
+            echo "::error::Missing DEBUG_KEYSTORE_BASE64 GitHub Secret."
             exit 1
           fi
 
-          if ! printf '%s' "$RELEASE_KEYSTORE_BASE64" | tr -d '[:space:]"' | tr -d "'" | base64 -d > my-upload-key.jks; then
-            echo "::error::Failed to base64-decode RELEASE_KEYSTORE_BASE64."
-            rm -f my-upload-key.jks
+          if ! printf '%s' "$DEBUG_KEYSTORE_BASE64" | tr -d '[:space:]"' | tr -d "'" | base64 -d > debug.keystore; then
+            echo "::error::Failed to decode DEBUG_KEYSTORE_BASE64."
+            rm -f debug.keystore
             exit 1
           fi
 
-          if ! keytool -list -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload >/dev/null 2>&1; then
-            echo "::error::Keystore verification failed! Ensure STORE_PASSWORD matches and key alias is exactly 'upload'."
-            rm -f my-upload-key.jks
+          if ! keytool -list -keystore debug.keystore -storepass android -alias androiddebugkey >/dev/null 2>&1; then
+            echo "::error::Debug keystore verification failed. Expected alias androiddebugkey and password android."
             exit 1
           fi
 
-          chmod 600 my-upload-key.jks
-          SIGNING_SHA1=$(keytool -list -v -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload 2>/dev/null | grep -m1 "SHA1:" | awk '{print $2}')
-          SIGNING_SHA256=$(keytool -list -v -keystore my-upload-key.jks -storepass "$STORE_PASSWORD" -alias upload 2>/dev/null | grep -m1 "SHA256:" | awk '{print $2}')
+          chmod 600 debug.keystore
 
-          echo "BUILD_VARIANT=release" >> "$GITHUB_ENV"
-          echo "APK_FILE=app/build/outputs/apk/release/app-release.apk" >> "$GITHUB_ENV"
-          echo "APK_ASSET_NAME=app-release.apk" >> "$GITHUB_ENV"
-          echo "SIGNING_SOURCE=release-keystore-secret" >> "$GITHUB_ENV"
+          SIGNING_SHA1=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -m1 "SHA1:" | awk '{print $2}')
+          SIGNING_SHA256=$(keytool -list -v -keystore debug.keystore -storepass android -alias androiddebugkey 2>/dev/null | grep -m1 "SHA256:" | awk '{print $2}')
+
+          echo "BUILD_VARIANT=debug" >> "$GITHUB_ENV"
+          echo "APK_FILE=app/build/outputs/apk/debug/app-debug.apk" >> "$GITHUB_ENV"
+          echo "APK_ASSET_NAME=app-debug.apk" >> "$GITHUB_ENV"
+          echo "SIGNING_SOURCE=github-debug-secret" >> "$GITHUB_ENV"
           echo "SIGNING_SHA1=${SIGNING_SHA1:-unknown}" >> "$GITHUB_ENV"
           echo "SIGNING_SHA256=${SIGNING_SHA256:-unknown}" >> "$GITHUB_ENV"
-          echo "Configured Release signing from GitHub Secrets (SHA1=${SIGNING_SHA1:-unknown})"
+          echo "Configured Debug signing (SHA1=${SIGNING_SHA1:-unknown})"
 
-      - name: Ensure google-services.json (Secret preferred) & Verify Release SHA-1
+      - name: Ensure google-services.json (Secret preferred) & Verify Debug SHA-1
         shell: bash
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
@@ -114,9 +113,9 @@ jobs:
                   if cert:
                       hashes.append(cert)
           if signing_sha1 and hashes and signing_sha1 not in hashes:
-              print(f"::warning::Release keystore SHA-1 ({os.environ.get('SIGNING_SHA1')}) is NOT listed in app/google-services.json ({hashes}). Add this SHA-1 in Firebase Console -> Project Settings -> Android App and update the GOOGLE_SERVICES_JSON secret so Google Sign-In succeeds.")
+              print(f"::warning::Debug keystore SHA-1 ({os.environ.get('SIGNING_SHA1')}) is NOT listed in app/google-services.json ({hashes}). Add this SHA-1 in Firebase Console -> Project Settings -> Android App and update the GOOGLE_SERVICES_JSON secret so Google Sign-In succeeds.")
           elif signing_sha1:
-              print(f"Verified Release keystore SHA-1 ({os.environ.get('SIGNING_SHA1')}) matches app/google-services.json.")
+              print(f"Verified Debug keystore SHA-1 ({os.environ.get('SIGNING_SHA1')}) matches app/google-services.json.")
           PY
 
       - name: Set up Gradle
@@ -124,14 +123,11 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Build Shrunk Non-Debuggable Release APK
+      - name: Build Debug APK
         shell: bash
         env:
           JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
           GRADLE_OPTS: -Djava.awt.headless=true -Dorg.gradle.daemon=false
-          KEYSTORE_PATH: ${{ github.workspace }}/my-upload-key.jks
-          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
-          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
           GDRIVE_APK_URL: ${{ vars.GDRIVE_APK_URL }}
           APK_VERSION_INFO_URL: ${{ format('https://github.com/{0}/releases/download/apk-latest/version.json', github.repository) }}
         run: |
@@ -139,15 +135,15 @@ jobs:
           DEFAULT_APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/apk-latest/${APK_ASSET_NAME}"
           export APK_UPDATE_URL="${GDRIVE_APK_URL:-$DEFAULT_APK_URL}"
           echo "RESOLVED_APK_UPDATE_URL=${APK_UPDATE_URL}" >> "$GITHUB_ENV"
-          echo "Building R8-shrunk non-debuggable Release APK..."
-          gradle :app:assembleRelease --no-daemon --stacktrace
-          rm -f my-upload-key.jks
+          echo "Building Debug APK with existing signing key..."
+          gradle :app:assembleDebug --no-daemon --stacktrace
+          rm -f debug.keystore
 
-      - name: Verify Release APK Integrity & Generate version.json
+      - name: Verify Debug APK Integrity & Generate version.json
         shell: bash
         run: |
           set -e
-          COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Latest release")
+          COMMIT_MSG=$(git log -1 --pretty=%s 2>/dev/null || echo "Latest build")
           APK_SHA256=$(sha256sum "${APK_FILE}" | awk '{print $1}')
           APK_SIZE_MB=$(du -m "${APK_FILE}" | awk '{print $1}')
           DEX_COUNT=$(unzip -l "${APK_FILE}" | grep -c '\.dex$' || true)
@@ -160,12 +156,12 @@ jobs:
           data = {
               "versionCode": int(os.environ["APP_VERSION_CODE"]),
               "versionName": os.environ["APP_VERSION_NAME"],
-              "buildVariant": "release",
+              "buildVariant": "debug",
               "downloadUrl": os.environ["RESOLVED_APK_UPDATE_URL"],
               "apkSha256": os.environ["APK_SHA256"],
-              "releaseNotes": f"v{os.environ['APP_VERSION_NAME']}: {os.environ.get('COMMIT_MSG', 'Latest release').strip()}",
+              "releaseNotes": f"v{os.environ['APP_VERSION_NAME']}: {os.environ.get('COMMIT_MSG', 'Latest build').strip()}",
               "publishedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-              "signingSource": "release-keystore-secret",
+              "signingSource": "github-debug-secret",
               "signingSha1": os.environ.get("SIGNING_SHA1", "unknown"),
               "signingSha256": os.environ.get("SIGNING_SHA256", "unknown"),
           }
@@ -174,31 +170,34 @@ jobs:
           print(json.dumps(data, indent=2))
           PY
 
-      - name: Upload Release APK Artifact
+       
+      - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v6
         with:
-          name: london-academy-connect-release-apk
+          name: london-academy-connect-debug-apk
           path: |
             ${{ env.APK_FILE }}
             version.json
           if-no-files-found: error
 
-      - name: Publish Release APK & Update Feed in GitHub Releases
+
+      
+      - name: Publish Debug APK & Update Feed in GitHub Releases
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="apk-latest"
-          NOTES="Version ${APP_VERSION_NAME} (Build ${APP_VERSION_CODE}, release / R8 shrunk, ${APK_SIZE_MB}MB, ${DEX_COUNT} dex) — Signing: ${SIGNING_SOURCE} (SHA-1: ${SIGNING_SHA1}) — APK SHA-256: ${APK_SHA256}"
+          NOTES="Version ${APP_VERSION_NAME} (Build ${APP_VERSION_CODE}, debug build, ${APK_SIZE_MB}MB, ${DEX_COUNT} dex) — Signing: ${SIGNING_SOURCE} (SHA-1: ${SIGNING_SHA1}) — APK SHA-256: ${APK_SHA256}"
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" "${APK_FILE}" version.json --clobber
             gh release edit "$TAG" \
               --target "${{ github.sha }}" \
-              --title "London Academy Connect v${APP_VERSION_NAME} (Release)" \
+              --title "London Academy Connect v${APP_VERSION_NAME} (Debug APK)" \
               --notes "$NOTES"
           else
             gh release create "$TAG" "${APK_FILE}" version.json \
               --target "${{ github.sha }}" \
-              --title "London Academy Connect v${APP_VERSION_NAME} (Release)" \
+              --title "London Academy Connect v${APP_VERSION_NAME} (Debug APK)" \
               --notes "$NOTES"
           fi
 
@@ -206,9 +205,9 @@ jobs:
         shell: bash
         run: |
           {
-            echo "## London Academy Connect Release APK Ready"
+            echo "## London Academy Connect Debug APK Ready"
             echo "- **Version**: \`v${APP_VERSION_NAME}\` (Build \`${APP_VERSION_CODE}\`)"
-            echo "- **Build Variant**: \`release\` (R8 shrunk, \`debuggable=false\`, ~${APK_SIZE_MB} MB, ${DEX_COUNT} DEX)"
+            echo "- **Build Variant**: \`debug\`"
             echo "- **Signing Key Source**: \`${SIGNING_SOURCE}\`"
             echo "- **Signing Cert SHA-1**: \`${SIGNING_SHA1}\`"
             echo "- **Signing Cert SHA-256**: \`${SIGNING_SHA256}\`"
