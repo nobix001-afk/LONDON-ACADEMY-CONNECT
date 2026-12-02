@@ -91,7 +91,7 @@ fun AppUpdateDialog(
             Icon(
                 imageVector = Icons.Default.SystemUpdate,
                 contentDescription = "App Update Available",
-                tint = PrimaryBlue,
+                tint = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.size(32.dp)
             )
         },
@@ -128,20 +128,21 @@ fun AppUpdateDialog(
                             Text(
                                 text = "v${BuildConfig.VERSION_NAME} (#${BuildConfig.VERSION_CODE})",
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 text = "Latest",
                                 fontSize = 11.sp,
-                                color = PrimaryBlue
+                                color = MaterialTheme.colorScheme.primary
                             )
                             Text(
                                 text = "v${updateInfo.versionName} (#${updateInfo.versionCode})",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = PrimaryBlue
+                                color = MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -160,7 +161,7 @@ fun AppUpdateDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Note: This update is signed with a new release key. Uninstall the older debug build once before installing the new Release APK.",
+                            text = "Note: This update uses a different signing key than the currently installed build. On your phone, uninstall the older build once before installing this APK (AI Studio Preview always uses its own separate test key).",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onErrorContainer,
                             modifier = Modifier.padding(10.dp)
@@ -244,7 +245,10 @@ fun AppUpdateDialog(
                     .heightIn(min = 48.dp)
                     .testTag("app_update_now_button"),
                 shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = PrimaryBlue,
+                    contentColor = androidx.compose.ui.graphics.Color.White
+                )
             ) {
                 Icon(
                     imageVector = Icons.Default.Download,
