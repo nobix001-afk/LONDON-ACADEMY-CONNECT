@@ -1,6 +1,7 @@
 package com.example.data.firebase
 
 import android.content.Context
+import android.util.Log
 import com.example.R
 import com.example.data.model.*
 import com.google.firebase.auth.FirebaseUser
@@ -16,7 +17,19 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.tasks.await
 import java.util.UUID
 
+sealed interface MemberVerificationOutcome {
+    data class Active(val member: FirestoreAcademyMember) : MemberVerificationOutcome
+    data class Missing(val path: String, val message: String) : MemberVerificationOutcome
+    data class Inactive(val path: String, val role: String, val message: String) : MemberVerificationOutcome
+    data class InvalidRole(val path: String, val role: String, val message: String) : MemberVerificationOutcome
+    data class Failure(val path: String, val reason: String, val throwable: Throwable? = null) : MemberVerificationOutcome
+}
+
 class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
+
+    companion object {
+        private const val TAG = "MemberAccessVerify"
+    }
 
     constructor(context: Context) : this(
         FirebaseFirestore.getInstance(
@@ -48,27 +61,96 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
         }
     }
 
+    private fun formatFirestoreReason(operation: String, path: String, t: Throwable): String {
+        val fsEx = generateSequence(t) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (fsEx != null) {
+            val detail = fsEx.localizedMessage?.takeIf { it.isNotBlank() } ?: fsEx.code.name
+            return when (fsEx.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Permission denied while $operation ($path). $detail"
+                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                    "Network unavailable while $operation. Please check your internet connection and try again."
+                FirebaseFirestoreException.Code.NOT_FOUND ->
+                    "Firestore database or document not found while $operation ($path). $detail"
+                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                    "Authentication session expired while $operation. Please sign out and sign in again."
+                FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
+                    "Server request timed out while $operation. Please try again."
+                else ->
+                    "Firestore error (${fsEx.code.name}) while $operation ($path): $detail"
+            }
+        }
+        val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        return "Error while $operation ($path): $detail"
+    }
+
     /**
-     * Reads `/academy/main/members/{uid}` after Firebase Authentication.
-     * If the member document is missing, only the permanent Owner (`nobix001@gmail.com` with verified email)
-     * or a verified Google Admin with an active `/academy/main/admin_invites/{emailKey}` document is bootstrapped.
-     * For all other users, returns null so the caller signs out and shows "Access denied".
+     * Reads `academy/main/members/{uid}` after Firebase Authentication.
+     * - If the document exists and is active with a valid role, returns [MemberVerificationOutcome.Active].
+     * - If the document does not exist:
+     *   - For verified permanent owner `nobix001@gmail.com`, bootstraps `academy/main/members/{uid}`
+     *     via the rules-permitted bootstrap (`role = "OWNER"`, full Admin privileges) and returns Active.
+     *   - For verified invited Google Admins with an active `academy/main/admin_invites/{emailKey}`,
+     *     bootstraps `academy/main/members/{uid}` (`role = "ADMIN"`) and returns Active.
+     *   - For all other accounts, returns [MemberVerificationOutcome.Missing].
+     * Never throws non-cancellation exceptions.
      */
-    suspend fun verifyOrBootstrapAcademyMember(user: FirebaseUser): Result<FirestoreAcademyMember?> {
+    suspend fun verifyOrBootstrapAcademyMember(user: FirebaseUser): MemberVerificationOutcome {
         val docRef = memberDoc(user.uid)
+        val path = docRef.path
+        var currentStep = "reading member document"
+
         return try {
             val snap = getDocumentPreferServer(docRef)
             if (snap.exists()) {
-                return Result.success(FirestoreAcademyMember.fromSnapshot(snap))
+                val member = FirestoreAcademyMember.fromSnapshot(snap)
+                    ?: return MemberVerificationOutcome.Missing(
+                        path = path,
+                        message = "Access denied: Member document at $path could not be parsed."
+                    )
+                if (!member.isActive) {
+                    return MemberVerificationOutcome.Inactive(
+                        path = path,
+                        role = member.role,
+                        message = "Access denied: Your academy account (${member.email.ifBlank { member.portalUserId.ifBlank { user.uid } }}) is inactive."
+                    )
+                }
+                if (member.role !in FirestoreAcademyMember.VALID_ROLES) {
+                    return MemberVerificationOutcome.InvalidRole(
+                        path = path,
+                        role = member.role,
+                        message = "Access denied: Member document at $path has an invalid role ('${member.role}')."
+                    )
+                }
+                return MemberVerificationOutcome.Active(member)
             }
 
-            val normalizedEmail = user.email?.trim()?.lowercase().orEmpty()
-            if (!user.isEmailVerified || normalizedEmail.isBlank()) {
-                return Result.success(null)
+            currentStep = "checking verified email claims"
+            val tokenClaims = runCatching { user.getIdToken(false).await().claims }
+                .getOrNull()
+                ?: runCatching { user.getIdToken(true).await().claims }.getOrNull()
+                ?: emptyMap()
+
+            val normalizedEmail = (
+                user.email?.trim()?.takeIf { it.isNotBlank() }
+                    ?: (tokenClaims["email"] as? String)?.trim()?.takeIf { it.isNotBlank() }
+                    ?: user.providerData.firstNotNullOfOrNull { it.email?.trim()?.takeIf { e -> e.isNotBlank() } }
+                )?.lowercase().orEmpty()
+
+            val isEmailVerified = user.isEmailVerified || (tokenClaims["email_verified"] as? Boolean == true)
+
+            if (!isEmailVerified || normalizedEmail.isBlank()) {
+                return MemberVerificationOutcome.Missing(
+                    path = path,
+                    message = "Access denied: No member document found at $path for this account."
+                )
             }
 
-            // Permanent Owner first-sign-in bootstrap (allowed by firestore.rules)
+            // Permanent Owner first-sign-in bootstrap (permitted by firestore.rules lines 495-501)
             if (normalizedEmail == PERMANENT_OWNER_EMAIL) {
+                currentStep = "creating permanent owner member document"
                 val displayName = user.displayName?.trim()?.takeIf { it.isNotBlank() } ?: "Academy Owner"
                 val ownerPayload = mapOf(
                     "uid" to user.uid,
@@ -81,9 +163,9 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.set(ownerPayload).await()
-                val refreshed = getDocumentPreferServer(docRef)
-                return Result.success(
-                    FirestoreAcademyMember.fromSnapshot(refreshed) ?: FirestoreAcademyMember(
+                val refreshed = runCatching { getDocumentPreferServer(docRef) }.getOrNull()
+                val member = refreshed?.let { FirestoreAcademyMember.fromSnapshot(it) }
+                    ?: FirestoreAcademyMember(
                         uid = user.uid,
                         role = "OWNER",
                         isActive = true,
@@ -91,37 +173,37 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                         displayName = displayName,
                         mustChangePassword = false
                     )
-                )
+                return MemberVerificationOutcome.Active(member)
             }
 
-            // Invited Google Admin first-sign-in bootstrap (allowed by firestore.rules when active invite exists)
+            // Invited Google Admin first-sign-in bootstrap (permitted by firestore.rules lines 503-509)
+            currentStep = "checking admin invite"
             val inviteKey = emailToFirestoreKey(normalizedEmail)
             val inviteRef = adminInviteDoc(inviteKey)
             val inviteSnap = runCatching { getDocumentPreferServer(inviteRef) }.getOrNull()
             if (inviteSnap != null &&
                 inviteSnap.exists() &&
-                inviteSnap.getBoolean("isActive") == true &&
-                inviteSnap.getString("role")?.trim()?.uppercase() == "ADMIN"
+                (inviteSnap.get("isActive") as? Boolean) == true &&
+                (inviteSnap.get("role") as? String)?.trim()?.uppercase() == "ADMIN"
             ) {
-                val displayName = inviteSnap.getString("displayName")?.trim()?.takeIf { it.isNotBlank() }
+                currentStep = "creating invited admin member document"
+                val displayName = (inviteSnap.get("displayName") as? String)?.trim()?.takeIf { it.isNotBlank() }
                     ?: user.displayName?.trim()?.takeIf { it.isNotBlank() }
                     ?: "Academy Admin"
-                val invitedByUid = inviteSnap.getString("invitedByUid")?.trim()?.takeIf { it.isNotBlank() }
-                    ?: user.uid
                 val adminPayload = mapOf(
                     "uid" to user.uid,
                     "role" to "ADMIN",
                     "isActive" to true,
                     "email" to normalizedEmail,
                     "displayName" to displayName.take(100),
-                    "createdByUid" to invitedByUid,
+                    "createdByUid" to user.uid,
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
                 docRef.set(adminPayload).await()
-                val refreshed = getDocumentPreferServer(docRef)
-                return Result.success(
-                    FirestoreAcademyMember.fromSnapshot(refreshed) ?: FirestoreAcademyMember(
+                val refreshed = runCatching { getDocumentPreferServer(docRef) }.getOrNull()
+                val member = refreshed?.let { FirestoreAcademyMember.fromSnapshot(it) }
+                    ?: FirestoreAcademyMember(
                         uid = user.uid,
                         role = "ADMIN",
                         isActive = true,
@@ -129,15 +211,23 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                         displayName = displayName,
                         mustChangePassword = false
                     )
-                )
+                return MemberVerificationOutcome.Active(member)
             }
 
-            Result.success(null)
+            MemberVerificationOutcome.Missing(
+                path = path,
+                message = "Access denied: No member document found at $path for $normalizedEmail."
+            )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Member verification failed while $currentStep at $path", t)
+            runCatching { handleFirestoreError(t, OperationType.GET, path) }
+            MemberVerificationOutcome.Failure(
+                path = path,
+                reason = formatFirestoreReason(currentStep, path, t),
+                throwable = t
+            )
         }
     }
 

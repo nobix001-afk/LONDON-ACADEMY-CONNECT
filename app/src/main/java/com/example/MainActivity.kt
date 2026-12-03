@@ -2,6 +2,7 @@ package com.example
 
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -14,17 +15,32 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -32,7 +48,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -46,6 +64,7 @@ import com.example.data.AppUpdateInfo
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.GoogleAuthManager
+import com.example.data.firebase.MemberVerificationOutcome
 import com.example.data.firebase.authStateFlow
 import com.example.data.repository.EduRepository
 import com.example.ui.components.AppUpdateDialog
@@ -64,10 +83,17 @@ import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.auth
 import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+private const val TAG_ACCESS_VERIFY = "MemberAccessVerify"
+private const val ACCESS_VERIFICATION_TIMEOUT_MS = 15_000L
 
 private sealed interface MemberGateState {
     data object Loading : MemberGateState
+    data class Error(val title: String, val reason: String) : MemberGateState
     data class RequirePasswordChange(val member: FirestoreAcademyMember) : MemberGateState
     data class Authorized(val member: FirestoreAcademyMember) : MemberGateState
 }
@@ -87,6 +113,17 @@ private object PasswordChangeTracker {
     fun markCompleted(context: Context, uid: String) {
         val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit().putLong(key(uid), System.currentTimeMillis()).apply()
+    }
+}
+
+private fun createAcademyFirestore(appContext: Context): FirebaseFirestore {
+    val databaseId = runCatching {
+        appContext.getString(R.string.firestore_database_id).trim()
+    }.getOrDefault("")
+    return if (databaseId.isNotEmpty()) {
+        FirebaseFirestore.getInstance(databaseId)
+    } else {
+        FirebaseFirestore.getInstance()
     }
 }
 
@@ -156,16 +193,15 @@ class MainActivity : ComponentActivity() {
                     } else {
                         MemberVerifiedHost(
                             firebaseUser = activeUser,
-                            onAccessDenied = {
-                                accessDeniedMessage = "Access denied"
-                                coroutineScope.launch {
-                                    GoogleAuthManager.signOut(context)
-                                }
-                            },
                             onSignOut = {
                                 accessDeniedMessage = null
                                 coroutineScope.launch {
-                                    GoogleAuthManager.signOut(context)
+                                    try {
+                                        GoogleAuthManager.signOut(context)
+                                    } catch (t: Throwable) {
+                                        Log.e(TAG_ACCESS_VERIFY, "Error during sign out", t)
+                                        runCatching { Firebase.auth.signOut() }
+                                    }
                                 }
                             }
                         )
@@ -190,44 +226,99 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MemberVerifiedHost(
     firebaseUser: FirebaseUser,
-    onAccessDenied: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
-    val firestoreRepo = remember(appContext) {
-        val databaseId = appContext.getString(R.string.firestore_database_id)
-        FirestoreAcademyRepository(FirebaseFirestore.getInstance(databaseId))
-    }
 
+    var retryNonce by remember(firebaseUser.uid) { mutableIntStateOf(0) }
     var gateState by remember(firebaseUser.uid) { mutableStateOf<MemberGateState>(MemberGateState.Loading) }
 
-    LaunchedEffect(firebaseUser.uid) {
+    LaunchedEffect(firebaseUser.uid, retryNonce) {
         gateState = MemberGateState.Loading
-        val memberResult = firestoreRepo.verifyOrBootstrapAcademyMember(firebaseUser)
-        val member = memberResult.getOrNull()
+        try {
+            val (outcome, claimMustChange) = withTimeout(ACCESS_VERIFICATION_TIMEOUT_MS) {
+                val firestore = createAcademyFirestore(appContext)
+                val firestoreRepo = FirestoreAcademyRepository(firestore)
+                val verification = firestoreRepo.verifyOrBootstrapAcademyMember(firebaseUser)
+                val mustChangeClaim = if (verification is MemberVerificationOutcome.Active) {
+                    runCatching { GoogleAuthManager.hasMustChangePasswordClaim(firebaseUser) }
+                        .onFailure { t ->
+                            Log.e(TAG_ACCESS_VERIFY, "Failed to read ID token claims for uid=${firebaseUser.uid}", t)
+                        }
+                        .getOrDefault(false)
+                } else {
+                    false
+                }
+                verification to mustChangeClaim
+            }
 
-        if (memberResult.isFailure ||
-            member == null ||
-            !member.isActive ||
-            member.role !in FirestoreAcademyMember.VALID_ROLES
-        ) {
-            onAccessDenied()
-            return@LaunchedEffect
-        }
+            when (outcome) {
+                is MemberVerificationOutcome.Active -> {
+                    val member = outcome.member
+                    val serverMustChange = member.mustChangePassword || claimMustChange
+                    val alreadyCompletedLocally = runCatching {
+                        PasswordChangeTracker.isCompletedFor(
+                            context = appContext,
+                            uid = firebaseUser.uid,
+                            memberUpdatedAtMillis = member.updatedAtMillis
+                        )
+                    }.getOrDefault(false)
 
-        val claimMustChange = GoogleAuthManager.hasMustChangePasswordClaim(firebaseUser)
-        val serverMustChange = member.mustChangePassword || claimMustChange
-        val alreadyCompletedLocally = PasswordChangeTracker.isCompletedFor(
-            context = appContext,
-            uid = firebaseUser.uid,
-            memberUpdatedAtMillis = member.updatedAtMillis
-        )
-
-        gateState = if (serverMustChange && !alreadyCompletedLocally) {
-            MemberGateState.RequirePasswordChange(member)
-        } else {
-            MemberGateState.Authorized(member.copy(mustChangePassword = false))
+                    gateState = if (serverMustChange && !alreadyCompletedLocally) {
+                        MemberGateState.RequirePasswordChange(member)
+                    } else {
+                        MemberGateState.Authorized(member.copy(mustChangePassword = false))
+                    }
+                }
+                is MemberVerificationOutcome.Missing -> {
+                    Log.e(TAG_ACCESS_VERIFY, "Missing member document: ${outcome.message}")
+                    gateState = MemberGateState.Error(
+                        title = "Access Denied",
+                        reason = outcome.message
+                    )
+                }
+                is MemberVerificationOutcome.Inactive -> {
+                    Log.e(TAG_ACCESS_VERIFY, "Inactive member account at ${outcome.path} (role=${outcome.role})")
+                    gateState = MemberGateState.Error(
+                        title = "Access Denied",
+                        reason = outcome.message
+                    )
+                }
+                is MemberVerificationOutcome.InvalidRole -> {
+                    Log.e(TAG_ACCESS_VERIFY, "Invalid member role '${outcome.role}' at ${outcome.path}")
+                    gateState = MemberGateState.Error(
+                        title = "Access Denied",
+                        reason = outcome.message
+                    )
+                }
+                is MemberVerificationOutcome.Failure -> {
+                    if (outcome.throwable != null) {
+                        Log.e(TAG_ACCESS_VERIFY, "Member verification failed: ${outcome.reason}", outcome.throwable)
+                    } else {
+                        Log.e(TAG_ACCESS_VERIFY, "Member verification failed: ${outcome.reason}")
+                    }
+                    gateState = MemberGateState.Error(
+                        title = "Access Verification Failed",
+                        reason = outcome.reason
+                    )
+                }
+            }
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG_ACCESS_VERIFY, "Account access verification timed out after 15 seconds for uid=${firebaseUser.uid}", e)
+            gateState = MemberGateState.Error(
+                title = "Verification Timed Out",
+                reason = "Verifying account access timed out after 15 seconds. Please check your internet connection and tap Retry."
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(TAG_ACCESS_VERIFY, "Unexpected exception during account access verification for uid=${firebaseUser.uid}", t)
+            val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            gateState = MemberGateState.Error(
+                title = "Access Verification Failed",
+                reason = "Unable to verify account access: $detail"
+            )
         }
     }
 
@@ -256,12 +347,29 @@ private fun MemberVerifiedHost(
                 }
             }
         }
+        is MemberGateState.Error -> {
+            AccessVerificationErrorScreen(
+                title = state.title,
+                reason = state.reason,
+                accountEmail = firebaseUser.email.orEmpty(),
+                accountUid = firebaseUser.uid,
+                onRetry = { retryNonce += 1 },
+                onSignOut = onSignOut
+            )
+        }
         is MemberGateState.RequirePasswordChange -> {
             ForceChangePasswordScreen(
                 member = state.member,
                 onPasswordUpdated = {
-                    firestoreRepo.clearMustChangePasswordBestEffort(firebaseUser.uid)
-                    PasswordChangeTracker.markCompleted(appContext, firebaseUser.uid)
+                    runCatching {
+                        val firestoreRepo = FirestoreAcademyRepository(createAcademyFirestore(appContext))
+                        firestoreRepo.clearMustChangePasswordBestEffort(firebaseUser.uid)
+                    }.onFailure { t ->
+                        Log.e(TAG_ACCESS_VERIFY, "Best-effort clearMustChangePassword failed", t)
+                    }
+                    runCatching {
+                        PasswordChangeTracker.markCompleted(appContext, firebaseUser.uid)
+                    }
                     gateState = MemberGateState.Authorized(state.member.copy(mustChangePassword = false))
                 },
                 onSignOut = onSignOut
@@ -278,6 +386,137 @@ private fun MemberVerifiedHost(
 }
 
 @Composable
+private fun AccessVerificationErrorScreen(
+    title: String,
+    reason: String,
+    accountEmail: String,
+    accountUid: String,
+    onRetry: () -> Unit,
+    onSignOut: () -> Unit
+) {
+    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 500.dp)
+                    .testTag("access_verification_error_card"),
+                shape = RoundedCornerShape(24.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ErrorOutline,
+                        contentDescription = "Access verification error",
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(48.dp)
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("access_verification_error_reason")
+                    ) {
+                        Text(
+                            text = reason,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = buildString {
+                            if (accountEmail.isNotBlank()) {
+                                append("Signed-in email: ")
+                                append(accountEmail)
+                                append("\n")
+                            }
+                            append("User UID: ")
+                            append(accountUid)
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(22.dp))
+
+                    Button(
+                        onClick = onRetry,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("verify_access_retry_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Retry",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = onSignOut,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("verify_access_signout_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Logout,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Sign out",
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AuthenticatedAcademyApp(
     firebaseUser: FirebaseUser,
     member: FirestoreAcademyMember,
@@ -288,8 +527,7 @@ private fun AuthenticatedAcademyApp(
         key = "${firebaseUser.uid}_${member.role}",
         factory = viewModelFactory {
             initializer {
-                val databaseId = appContext.getString(R.string.firestore_database_id)
-                val firestore = FirebaseFirestore.getInstance(databaseId)
+                val firestore = createAcademyFirestore(appContext)
                 val firestoreRepo = FirestoreAcademyRepository(firestore)
                 val db = AppDatabase.getDatabase(appContext)
                 val repository = EduRepository(

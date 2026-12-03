@@ -19,7 +19,10 @@ fun portalIdToSyntheticEmail(portalUserId: String): String {
 }
 
 fun emailToFirestoreKey(email: String): String =
-    email.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "_")
+    email.trim().lowercase()
+        .replace("@", "_at_")
+        .replace(".", "_dot_")
+        .replace(Regex("[^a-z0-9_]"), "_")
 
 data class FirestoreSubAdminPermissions(
     val canManageStudents: Boolean = false,
@@ -49,23 +52,24 @@ data class FirestoreAcademyMember(
 
         fun fromSnapshot(snap: DocumentSnapshot): FirestoreAcademyMember? {
             if (!snap.exists()) return null
-            val role = snap.getString("role")?.trim()?.uppercase().orEmpty()
-            val isActive = snap.getBoolean("isActive") == true
-            val email = snap.getString("email")?.trim().orEmpty()
-            val portalUserId = snap.getString("portalUserId")?.trim().orEmpty()
-            val displayName = snap.getString("displayName")?.trim().orEmpty()
-            val linkedEntityId = snap.getString("linkedEntityId")?.trim().orEmpty()
-            val mustChangePassword = snap.getBoolean("mustChangePassword") == true
-            val updatedAtMillis = snap.getTimestamp("updatedAt")?.toDate()?.time
-                ?: snap.getTimestamp("createdAt")?.toDate()?.time
+            val rawUid = (snap.get("uid") as? String)?.trim().orEmpty()
+            val role = (snap.get("role") as? String)?.trim()?.uppercase().orEmpty()
+            val isActive = (snap.get("isActive") as? Boolean) == true
+            val email = (snap.get("email") as? String)?.trim().orEmpty()
+            val portalUserId = (snap.get("portalUserId") as? String)?.trim().orEmpty()
+            val displayName = (snap.get("displayName") as? String)?.trim().orEmpty()
+            val linkedEntityId = (snap.get("linkedEntityId") as? String)?.trim().orEmpty()
+            val mustChangePassword = (snap.get("mustChangePassword") as? Boolean) == true
+            val updatedAtMillis = (snap.get("updatedAt") as? Timestamp)?.toDate()?.time
+                ?: (snap.get("createdAt") as? Timestamp)?.toDate()?.time
                 ?: 0L
             @Suppress("UNCHECKED_CAST")
             val permMap = snap.get("permissions") as? Map<String, Any?>
             val permissions = permMap?.let { map ->
                 FirestoreSubAdminPermissions(
-                    canManageStudents = map["canManageStudents"] == true,
-                    canManageFees = map["canManageFees"] == true,
-                    canManageAttendance = map["canManageAttendance"] == true,
+                    canManageStudents = map["canManageStudents"] == true || map["canCreateStudents"] == true,
+                    canManageFees = map["canManageFees"] == true || map["canViewFees"] == true,
+                    canManageAttendance = map["canManageAttendance"] == true || map["canMarkAttendance"] == true,
                     canManageCourses = map["canManageCourses"] == true,
                     canManageBranches = map["canManageBranches"] == true,
                     canSendNotifications = map["canSendNotifications"] == true,
@@ -73,7 +77,7 @@ data class FirestoreAcademyMember(
                 )
             }
             return FirestoreAcademyMember(
-                uid = snap.getString("uid")?.takeIf { it.isNotBlank() } ?: snap.id,
+                uid = rawUid.ifBlank { snap.id },
                 role = role,
                 isActive = isActive,
                 email = email,
