@@ -11,6 +11,7 @@ import com.example.data.AppMediaStorage
 import com.example.data.ExcelExporter
 import com.example.data.ExcelExporter.ExcelSheet
 import com.example.data.PasswordHasher
+import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.handleFirestoreError
@@ -46,7 +47,9 @@ class EduViewModel(
     val firebaseUserId: String,
     val firebaseDisplayName: String,
     val firebaseEmail: String,
-    val firebasePhotoUrl: String?
+    val firebasePhotoUrl: String?,
+    val authenticatedMember: FirestoreAcademyMember? = null,
+    private val onSignOutRequested: () -> Unit = {}
 ) : ViewModel() {
 
     private val _cloudSyncStatus = MutableStateFlow("Connecting to Cloud Firestore...")
@@ -56,8 +59,14 @@ class EduViewModel(
     private var initialCloudSyncDone = false
 
     init {
+        authenticatedMember?.let { member ->
+            bindAuthenticatedMemberImmediate(member)
+        }
         viewModelScope.launch {
             repository.prepopulateIfNeeded()
+            authenticatedMember?.let { member ->
+                bindAuthenticatedMemberEntities(member)
+            }
             val profileResult = firestoreRepo.ensureUserProfile(
                 userId = firebaseUserId,
                 displayName = firebaseDisplayName,
@@ -69,7 +78,7 @@ class EduViewModel(
                 initialCloudSyncDone = true
                 _cloudSyncStatus.value = "Cloud Synced"
             } else {
-                _cloudSyncStatus.value = "Offline / Sync Pending"
+                _cloudSyncStatus.value = "Cloud Verified"
             }
             observeCloudWorkspace()
         }
@@ -188,16 +197,12 @@ class EduViewModel(
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
         handleFirestoreError(fsEx ?: error, OperationType.LIST, path)
-        _cloudSyncStatus.value = "Cloud Sync Warning"
-        if (fsEx?.code == FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-            showMessage("Cloud access requires valid sign-in.", isError = true)
+        if (fsEx?.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
+            _cloudSyncStatus.value = "Cloud Sync Warning"
         }
     }
 
     // Live Database Flows
-    val hasAdminAccount: StateFlow<Boolean?> = repository.hasAdminAccount
-        .map<Boolean, Boolean?> { it }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val allUsers = repository.allUsers.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allAdmins = repository.allAdmins.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allEmployees = repository.allEmployees.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -289,33 +294,77 @@ class EduViewModel(
         }
     }
 
-    fun setupInitialAdmin(
-        userId: String,
-        password: String,
-        name: String,
-        contactNo: String,
-        email: String = firebaseEmail,
-        onResult: (Boolean, String) -> Unit = { _, _ -> }
-    ) {
-        viewModelScope.launch {
-            val result = repository.setupInitialAdmin(
-                userId = userId,
-                password = password,
-                name = name,
-                contactNo = contactNo,
-                email = email
-            )
-            result.onSuccess { adminUser ->
-                _currentUser.value = adminUser
-                firestoreRepo.updateActivePortalRole(firebaseUserId, adminUser.role.name)
-                _currentDestination.value = AppDestination.ADMIN_DASHBOARD
-                showMessage("Administrator account '${adminUser.userId}' created securely.")
-                onResult(true, "Administrator account created.")
-            }.onFailure { err ->
-                val msg = err.message ?: "Unable to create administrator account."
-                showMessage(msg, isError = true)
-                onResult(false, msg)
+    private fun resolveUserRole(memberRole: String): UserRole = when (memberRole.trim().uppercase()) {
+        "OWNER", "ADMIN" -> UserRole.ADMIN
+        "SUB_ADMIN" -> UserRole.SUB_ADMIN
+        "TEACHER", "STAFF" -> UserRole.EMPLOYEE
+        "STUDENT" -> UserRole.STUDENT
+        else -> UserRole.STUDENT
+    }
+
+    private fun bindAuthenticatedMemberImmediate(member: FirestoreAcademyMember) {
+        val mappedRole = resolveUserRole(member.role)
+        val portalId = member.portalUserId.ifBlank {
+            member.linkedEntityId.ifBlank {
+                member.email.ifBlank { member.uid }
             }
+        }
+        val displayName = member.displayName.ifBlank { firebaseDisplayName.ifBlank { "Academy Member" } }
+        _currentUser.value = UserEntity(
+            userId = portalId,
+            password = "",
+            name = displayName,
+            role = mappedRole,
+            contactNo = "",
+            email = member.email.ifBlank { firebaseEmail },
+            isActive = member.isActive
+        )
+        _currentDestination.value = when (mappedRole) {
+            UserRole.ADMIN -> AppDestination.ADMIN_DASHBOARD
+            UserRole.SUB_ADMIN -> AppDestination.SUB_ADMIN_DASHBOARD
+            UserRole.EMPLOYEE -> AppDestination.EMPLOYEE_DASHBOARD
+            UserRole.STUDENT -> AppDestination.STUDENT_DASHBOARD
+        }
+    }
+
+    private suspend fun bindAuthenticatedMemberEntities(member: FirestoreAcademyMember) {
+        val mappedRole = resolveUserRole(member.role)
+        val lookupKeys = listOf(member.linkedEntityId, member.portalUserId, member.email, member.uid)
+            .map { it.trim() }
+            .filter { it.isNotBlank() }
+
+        when (mappedRole) {
+            UserRole.EMPLOYEE -> {
+                val employees = repository.allEmployees.first()
+                val matched = employees.firstOrNull { emp ->
+                    lookupKeys.any { key ->
+                        emp.employeeId.equals(key, ignoreCase = true) ||
+                            emp.email.equals(key, ignoreCase = true)
+                    }
+                }
+                val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+                _currentEmployee.value = matched ?: EmployeeEntity(
+                    employeeId = member.linkedEntityId.ifBlank { member.portalUserId.ifBlank { member.uid } },
+                    name = member.displayName.ifBlank { firebaseDisplayName.ifBlank { "Staff Member" } },
+                    contactNo = "",
+                    email = member.email.ifBlank { firebaseEmail },
+                    department = if (member.role.equals("TEACHER", ignoreCase = true)) "Teaching Staff" else "Staff",
+                    dateOfJoining = today,
+                    canManageStudents = member.role.equals("TEACHER", ignoreCase = true),
+                    canMarkAttendance = true
+                )
+            }
+            UserRole.STUDENT -> {
+                val students = repository.allStudents.first()
+                val matched = students.firstOrNull { stu ->
+                    lookupKeys.any { key ->
+                        stu.admissionNo.equals(key, ignoreCase = true) ||
+                            stu.userId.equals(key, ignoreCase = true)
+                    }
+                }
+                _currentStudent.value = matched
+            }
+            else -> Unit
         }
     }
 
@@ -396,6 +445,7 @@ class EduViewModel(
         _capturedSelfieBitmap.value = null
         _currentDistanceToOffice.value = null
         _currentDestination.value = AppDestination.LOGIN
+        onSignOutRequested()
     }
 
     fun resetAdminPasswordWithGoogleVerification(

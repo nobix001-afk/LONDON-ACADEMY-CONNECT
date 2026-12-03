@@ -97,39 +97,19 @@ class SecurityHardeningTest {
     }
 
     @Test
-    fun `initial admin setup hashes password and blocks duplicate setup claims`() = runBlocking {
-        assertFalse(repository.hasAdminAccountOnce())
-
-        val firstClaim = repository.setupInitialAdmin(
-            userId = "director_admin",
-            password = "SecureAdmin2026",
-            name = "Director",
-            contactNo = "9810000001",
-            email = "director@londonacademy.test"
+    fun `portal ID converts to lowercase synthetic email matching Cloud Functions`() {
+        assertEquals(
+            "trainer1@portal.londonacademy.internal",
+            com.example.data.firebase.portalIdToSyntheticEmail("  Trainer1 ")
         )
-        assertTrue(firstClaim.isSuccess)
-        assertTrue(repository.hasAdminAccountOnce())
-
-        // Stored credential must be PBKDF2-hashed, never plaintext
-        val storedRow = db.appDao().getUserById("director_admin")
-        assertNotNull(storedRow)
-        assertNotEquals("SecureAdmin2026", storedRow!!.password)
-        assertTrue(PasswordHasher.isHashed(storedRow.password))
-
-        // Login succeeds with right password and fails with wrong password
-        assertNotNull(repository.login("director_admin", "SecureAdmin2026"))
-        assertNull(repository.login("director_admin", "admin123"))
-
-        // Second admin setup claim must be rejected
-        val secondClaim = repository.setupInitialAdmin(
-            userId = "rogue_admin",
-            password = "RoguePassword99",
-            name = "Attacker",
-            contactNo = "",
-            email = ""
+        assertEquals(
+            "student_101@portal.londonacademy.internal",
+            com.example.data.firebase.portalIdToSyntheticEmail("STUDENT_101")
         )
-        assertTrue(secondClaim.isFailure)
-        assertNull(db.appDao().getUserById("rogue_admin"))
+        assertEquals(
+            "nobix001@gmail.com",
+            com.example.data.firebase.portalIdToSyntheticEmail("nobix001@gmail.com")
+        )
     }
 
     @Test
@@ -156,12 +136,16 @@ class SecurityHardeningTest {
     @Test
     fun `password resets require active admin or verified Google UID re-authentication`() = runBlocking {
         val scopedRepo = EduRepository(db.appDao(), firestoreRepo = null, firebaseUid = "uid_verified_owner_123")
-        scopedRepo.setupInitialAdmin(
-            userId = "director",
-            password = "InitialAdmin99",
-            name = "Director",
-            contactNo = "",
-            email = ""
+        db.appDao().insertUser(
+            UserEntity(
+                userId = "director",
+                password = PasswordHasher.hashAsync("InitialAdmin99"),
+                name = "Director",
+                role = UserRole.ADMIN,
+                contactNo = "",
+                email = "",
+                isActive = true
+            )
         )
         scopedRepo.insertEmployee(
             EmployeeEntity(employeeId = "emp_101", name = "Staff Member", contactNo = "9999999999", department = "Teaching Staff", dateOfJoining = "2026-01-01"),

@@ -3,9 +3,90 @@ package com.example.data.firebase
 import com.example.data.model.*
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.DocumentId
+import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.IgnoreExtraProperties
+import com.google.firebase.firestore.PropertyName
 import com.google.firebase.firestore.ServerTimestamp
+
+const val SYNTHETIC_EMAIL_DOMAIN = "portal.londonacademy.internal"
+const val PERMANENT_OWNER_EMAIL = "nobix001@gmail.com"
+
+fun portalIdToSyntheticEmail(portalUserId: String): String {
+    val trimmed = portalUserId.trim().lowercase()
+    if (trimmed.contains("@")) return trimmed
+    return "$trimmed@$SYNTHETIC_EMAIL_DOMAIN"
+}
+
+fun emailToFirestoreKey(email: String): String =
+    email.trim().lowercase().replace(Regex("[^a-z0-9._-]"), "_")
+
+data class FirestoreSubAdminPermissions(
+    val canManageStudents: Boolean = false,
+    val canManageFees: Boolean = false,
+    val canManageAttendance: Boolean = false,
+    val canManageCourses: Boolean = false,
+    val canManageBranches: Boolean = false,
+    val canSendNotifications: Boolean = false,
+    val canViewReports: Boolean = false
+)
+
+@IgnoreExtraProperties
+data class FirestoreAcademyMember(
+    @DocumentId val uid: String = "",
+    val role: String = "",
+    @get:PropertyName("isActive") @set:PropertyName("isActive") var isActive: Boolean = false,
+    val email: String = "",
+    val portalUserId: String = "",
+    val displayName: String = "",
+    val linkedEntityId: String = "",
+    val permissions: FirestoreSubAdminPermissions? = null,
+    val mustChangePassword: Boolean = false,
+    val updatedAtMillis: Long = 0L
+) {
+    companion object {
+        val VALID_ROLES = setOf("OWNER", "ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
+
+        fun fromSnapshot(snap: DocumentSnapshot): FirestoreAcademyMember? {
+            if (!snap.exists()) return null
+            val role = snap.getString("role")?.trim()?.uppercase().orEmpty()
+            val isActive = snap.getBoolean("isActive") == true
+            val email = snap.getString("email")?.trim().orEmpty()
+            val portalUserId = snap.getString("portalUserId")?.trim().orEmpty()
+            val displayName = snap.getString("displayName")?.trim().orEmpty()
+            val linkedEntityId = snap.getString("linkedEntityId")?.trim().orEmpty()
+            val mustChangePassword = snap.getBoolean("mustChangePassword") == true
+            val updatedAtMillis = snap.getTimestamp("updatedAt")?.toDate()?.time
+                ?: snap.getTimestamp("createdAt")?.toDate()?.time
+                ?: 0L
+            @Suppress("UNCHECKED_CAST")
+            val permMap = snap.get("permissions") as? Map<String, Any?>
+            val permissions = permMap?.let { map ->
+                FirestoreSubAdminPermissions(
+                    canManageStudents = map["canManageStudents"] == true,
+                    canManageFees = map["canManageFees"] == true,
+                    canManageAttendance = map["canManageAttendance"] == true,
+                    canManageCourses = map["canManageCourses"] == true,
+                    canManageBranches = map["canManageBranches"] == true,
+                    canSendNotifications = map["canSendNotifications"] == true,
+                    canViewReports = map["canViewReports"] == true
+                )
+            }
+            return FirestoreAcademyMember(
+                uid = snap.getString("uid")?.takeIf { it.isNotBlank() } ?: snap.id,
+                role = role,
+                isActive = isActive,
+                email = email,
+                portalUserId = portalUserId,
+                displayName = displayName,
+                linkedEntityId = linkedEntityId,
+                permissions = permissions,
+                mustChangePassword = mustChangePassword,
+                updatedAtMillis = updatedAtMillis
+            )
+        }
+    }
+}
 
 fun sanitizeFirestoreId(raw: String, fallbackPrefix: String = "doc"): String {
     val cleaned = raw.trim()

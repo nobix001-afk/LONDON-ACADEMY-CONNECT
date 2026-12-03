@@ -3,9 +3,12 @@ package com.example.data.firebase
 import android.content.Context
 import com.example.R
 import com.example.data.model.*
+import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.firestore.DocumentSnapshot
 import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
+import com.google.firebase.firestore.FirebaseFirestoreException
+import com.google.firebase.firestore.Source
 import com.google.firebase.firestore.snapshots
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.flow.Flow
@@ -22,6 +25,137 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
     )
 
     private fun userDoc(userId: String) = db.collection("users").document(userId)
+
+    private fun academyMainDoc() = db.collection("academy").document("main")
+
+    private fun memberDoc(uid: String) = academyMainDoc().collection("members").document(uid)
+
+    private fun adminInviteDoc(emailKey: String) = academyMainDoc().collection("admin_invites").document(emailKey)
+
+    private suspend fun getDocumentPreferServer(
+        docRef: com.google.firebase.firestore.DocumentReference
+    ): DocumentSnapshot {
+        return try {
+            docRef.get(Source.SERVER).await()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseFirestoreException) {
+            if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                docRef.get().await()
+            } else {
+                throw e
+            }
+        }
+    }
+
+    /**
+     * Reads `/academy/main/members/{uid}` after Firebase Authentication.
+     * If the member document is missing, only the permanent Owner (`nobix001@gmail.com` with verified email)
+     * or a verified Google Admin with an active `/academy/main/admin_invites/{emailKey}` document is bootstrapped.
+     * For all other users, returns null so the caller signs out and shows "Access denied".
+     */
+    suspend fun verifyOrBootstrapAcademyMember(user: FirebaseUser): Result<FirestoreAcademyMember?> {
+        val docRef = memberDoc(user.uid)
+        return try {
+            val snap = getDocumentPreferServer(docRef)
+            if (snap.exists()) {
+                return Result.success(FirestoreAcademyMember.fromSnapshot(snap))
+            }
+
+            val normalizedEmail = user.email?.trim()?.lowercase().orEmpty()
+            if (!user.isEmailVerified || normalizedEmail.isBlank()) {
+                return Result.success(null)
+            }
+
+            // Permanent Owner first-sign-in bootstrap (allowed by firestore.rules)
+            if (normalizedEmail == PERMANENT_OWNER_EMAIL) {
+                val displayName = user.displayName?.trim()?.takeIf { it.isNotBlank() } ?: "Academy Owner"
+                val ownerPayload = mapOf(
+                    "uid" to user.uid,
+                    "role" to "OWNER",
+                    "isActive" to true,
+                    "email" to PERMANENT_OWNER_EMAIL,
+                    "displayName" to displayName.take(100),
+                    "createdByUid" to user.uid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(ownerPayload).await()
+                val refreshed = getDocumentPreferServer(docRef)
+                return Result.success(
+                    FirestoreAcademyMember.fromSnapshot(refreshed) ?: FirestoreAcademyMember(
+                        uid = user.uid,
+                        role = "OWNER",
+                        isActive = true,
+                        email = PERMANENT_OWNER_EMAIL,
+                        displayName = displayName,
+                        mustChangePassword = false
+                    )
+                )
+            }
+
+            // Invited Google Admin first-sign-in bootstrap (allowed by firestore.rules when active invite exists)
+            val inviteKey = emailToFirestoreKey(normalizedEmail)
+            val inviteRef = adminInviteDoc(inviteKey)
+            val inviteSnap = runCatching { getDocumentPreferServer(inviteRef) }.getOrNull()
+            if (inviteSnap != null &&
+                inviteSnap.exists() &&
+                inviteSnap.getBoolean("isActive") == true &&
+                inviteSnap.getString("role")?.trim()?.uppercase() == "ADMIN"
+            ) {
+                val displayName = inviteSnap.getString("displayName")?.trim()?.takeIf { it.isNotBlank() }
+                    ?: user.displayName?.trim()?.takeIf { it.isNotBlank() }
+                    ?: "Academy Admin"
+                val invitedByUid = inviteSnap.getString("invitedByUid")?.trim()?.takeIf { it.isNotBlank() }
+                    ?: user.uid
+                val adminPayload = mapOf(
+                    "uid" to user.uid,
+                    "role" to "ADMIN",
+                    "isActive" to true,
+                    "email" to normalizedEmail,
+                    "displayName" to displayName.take(100),
+                    "createdByUid" to invitedByUid,
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+                docRef.set(adminPayload).await()
+                val refreshed = getDocumentPreferServer(docRef)
+                return Result.success(
+                    FirestoreAcademyMember.fromSnapshot(refreshed) ?: FirestoreAcademyMember(
+                        uid = user.uid,
+                        role = "ADMIN",
+                        isActive = true,
+                        email = normalizedEmail,
+                        displayName = displayName,
+                        mustChangePassword = false
+                    )
+                )
+            }
+
+            Result.success(null)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.GET, docRef.path)
+            Result.failure(e)
+        }
+    }
+
+    /**
+     * Best-effort update to clear `mustChangePassword` on the member document after the user
+     * updates their Firebase Auth password. Failures are non-fatal when security rules restrict
+     * member self-updates.
+     */
+    suspend fun clearMustChangePasswordBestEffort(uid: String) {
+        runCatching {
+            memberDoc(uid).update(
+                mapOf(
+                    "mustChangePassword" to false,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+        }
+    }
 
     suspend fun ensureUserProfile(
         userId: String,

@@ -21,7 +21,10 @@ import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.Firebase
+import com.google.firebase.auth.EmailAuthProvider
 import com.google.firebase.auth.FirebaseAuthException
+import com.google.firebase.auth.FirebaseAuthInvalidCredentialsException
+import com.google.firebase.auth.FirebaseAuthInvalidUserException
 import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.OAuthProvider
@@ -332,6 +335,104 @@ object GoogleAuthManager {
             }
         }
         return GoogleSignInResult.Error("Unsupported credential type returned.")
+    }
+
+    suspend fun signInWithPortalIdAndPassword(
+        portalUserId: String,
+        password: String
+    ): GoogleSignInResult {
+        val cleanId = portalUserId.trim()
+        if (cleanId.isEmpty() || password.isEmpty()) {
+            return GoogleSignInResult.Error("Please enter both User ID and Password.")
+        }
+        val syntheticEmail = portalIdToSyntheticEmail(cleanId)
+        return try {
+            val authResult = Firebase.auth.signInWithEmailAndPassword(syntheticEmail, password).await()
+            val user = authResult.user
+            if (user != null) {
+                GoogleSignInResult.Success(user)
+            } else {
+                GoogleSignInResult.Error("Sign-in returned no user.")
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthInvalidUserException) {
+            if (e.errorCode == "ERROR_USER_DISABLED") {
+                GoogleSignInResult.Error("Access denied")
+            } else {
+                GoogleSignInResult.Error("Invalid User ID or Password.")
+            }
+        } catch (_: FirebaseAuthInvalidCredentialsException) {
+            GoogleSignInResult.Error("Invalid User ID or Password.")
+        } catch (e: FirebaseAuthException) {
+            Log.w(TAG, "ID/Password sign-in failed (${e.errorCode})")
+            val msg = when (e.errorCode) {
+                "ERROR_USER_DISABLED" -> "Access denied"
+                "ERROR_TOO_MANY_REQUESTS" -> "Too many login attempts. Please wait and try again."
+                "ERROR_NETWORK_REQUEST_FAILED" -> "Network error. Please check your internet connection."
+                else -> "Invalid User ID or Password."
+            }
+            GoogleSignInResult.Error(msg)
+        } catch (e: Exception) {
+            Log.w(TAG, "ID/Password sign-in error: ${e.javaClass.simpleName}")
+            GoogleSignInResult.Error("Unable to sign in. Please check your internet connection and try again.")
+        }
+    }
+
+    suspend fun hasMustChangePasswordClaim(user: FirebaseUser): Boolean {
+        return try {
+            val tokenResult = user.getIdToken(true).await()
+            tokenResult.claims["mustChangePassword"] == true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    suspend fun updateCurrentUserPassword(
+        currentPassword: String,
+        newPassword: String
+    ): Result<Unit> {
+        val user = Firebase.auth.currentUser
+            ?: return Result.failure(IllegalStateException("No authenticated user found."))
+
+        if (newPassword.length < 8) {
+            return Result.failure(IllegalArgumentException("New password must be at least 8 characters long."))
+        }
+        if (!newPassword.any { it.isLetter() } || !newPassword.any { it.isDigit() }) {
+            return Result.failure(IllegalArgumentException("New password must include both letters and numbers."))
+        }
+        if (currentPassword.isNotEmpty() && newPassword == currentPassword) {
+            return Result.failure(IllegalArgumentException("New password must be different from your current password."))
+        }
+
+        return try {
+            val email = user.email?.trim().orEmpty()
+            if (currentPassword.isNotEmpty() && email.isNotEmpty()) {
+                val credential = EmailAuthProvider.getCredential(email, currentPassword)
+                user.reauthenticate(credential).await()
+            }
+            user.updatePassword(newPassword).await()
+            runCatching { user.getIdToken(true).await() }
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: FirebaseAuthInvalidCredentialsException) {
+            Result.failure(IllegalArgumentException("Current password is incorrect."))
+        } catch (e: FirebaseAuthException) {
+            Log.w(TAG, "Password update failed (${e.errorCode})")
+            val msg = when (e.errorCode) {
+                "ERROR_REQUIRES_RECENT_LOGIN" -> "Please enter your current password to verify your identity."
+                "ERROR_WEAK_PASSWORD" -> "Please choose a stronger password (at least 8 characters with letters and numbers)."
+                "ERROR_NETWORK_REQUEST_FAILED" -> "Network error. Please check your internet connection."
+                else -> "Could not update password. Please verify your current password and try again."
+            }
+            Result.failure(IllegalStateException(msg))
+        } catch (e: Exception) {
+            Log.w(TAG, "Password update error: ${e.javaClass.simpleName}")
+            Result.failure(IllegalStateException("Could not update password. Please try again."))
+        }
     }
 
     suspend fun signOut(context: Context) {

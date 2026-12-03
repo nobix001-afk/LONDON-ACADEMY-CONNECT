@@ -72,48 +72,6 @@ class EduRepository(
     suspend fun getUserById(userId: String): UserEntity? = dao.getUserById(userId)
 
     /**
-     * One-time first-run administrator bootstrap. Rejects creation once an active Admin exists
-     * so unauthenticated users can never overwrite or claim an existing workspace.
-     */
-    suspend fun setupInitialAdmin(
-        userId: String,
-        password: String,
-        name: String,
-        contactNo: String,
-        email: String
-    ): Result<UserEntity> {
-        if (dao.getAdminCount() > 0) {
-            return Result.failure(IllegalStateException("An administrator account already exists."))
-        }
-        val cleanId = userId.trim()
-        val cleanName = name.trim()
-        if (cleanId.length < 3 || cleanId.any { it.isWhitespace() }) {
-            return Result.failure(IllegalArgumentException("Admin User ID must be at least 3 characters without spaces."))
-        }
-        if (cleanName.isBlank()) {
-            return Result.failure(IllegalArgumentException("Administrator full name is required."))
-        }
-        PasswordHasher.validateStrength(password)?.let { strengthErr ->
-            return Result.failure(IllegalArgumentException(strengthErr))
-        }
-        if (dao.getUserById(cleanId) != null) {
-            return Result.failure(IllegalArgumentException("User ID '$cleanId' is already taken."))
-        }
-        val adminUser = UserEntity(
-            userId = cleanId,
-            password = PasswordHasher.hashAsync(password),
-            name = cleanName,
-            role = UserRole.ADMIN,
-            contactNo = contactNo.trim(),
-            email = email.trim(),
-            isActive = true
-        )
-        dao.insertUser(adminUser)
-        logAudit(adminUser.userId, UserRole.ADMIN.name, "ADMIN_INITIALIZED", "Primary administrator account created")
-        return Result.success(adminUser)
-    }
-
-    /**
      * Admin-authorized creation of additional Administrator accounts.
      * Enforces active Admin caller, unique User ID, strong PBKDF2-hashed password, and audit logging.
      */

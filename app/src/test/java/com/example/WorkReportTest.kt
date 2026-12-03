@@ -668,12 +668,16 @@ class WorkReportTest {
 
     @Test
     fun `deleteEmployee and deleteStudent remove active records, installments, and portal logins while preserving admin`() = runBlocking {
-        repository.setupInitialAdmin(
-            userId = "admin",
-            password = "AdminPassword123",
-            name = "Director Admin",
-            contactNo = "9999000001",
-            email = "director@example.edu"
+        db.appDao().insertUser(
+            UserEntity(
+                userId = "admin",
+                password = com.example.data.PasswordHasher.hashAsync("AdminPassword123"),
+                name = "Director Admin",
+                role = UserRole.ADMIN,
+                contactNo = "9999000001",
+                email = "director@example.edu",
+                isActive = true
+            )
         )
         repository.insertEmployee(
             EmployeeEntity(employeeId = "trainer1", name = "Rahul Sharma", contactNo = "9810112233", department = "Web Development Trainer", dateOfJoining = "2026-01-01"),
@@ -812,12 +816,16 @@ class WorkReportTest {
 
     @Test
     fun `cloud sync with pruneDeleted removes deleted employees and students while provisioning locked portal placeholders`() = runBlocking {
-        repository.setupInitialAdmin(
-            userId = "admin",
-            password = "AdminPassword123",
-            name = "Director Admin",
-            contactNo = "9999000001",
-            email = "director@example.edu"
+        db.appDao().insertUser(
+            UserEntity(
+                userId = "admin",
+                password = com.example.data.PasswordHasher.hashAsync("AdminPassword123"),
+                name = "Director Admin",
+                role = UserRole.ADMIN,
+                contactNo = "9999000001",
+                email = "director@example.edu",
+                isActive = true
+            )
         )
         repository.insertEmployee(
             EmployeeEntity(employeeId = "trainer2", name = "Removed Local Trainer", contactNo = "9810223344", department = "Teaching Staff", dateOfJoining = "2026-01-01"),
