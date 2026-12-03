@@ -199,6 +199,7 @@ class EduViewModel(
         .map<Boolean, Boolean?> { it }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
     val allUsers = repository.allUsers.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allAdmins = repository.allAdmins.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allEmployees = repository.allEmployees.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allStudents = repository.allStudents.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
     val allEmployeeAttendance = repository.allEmployeeAttendance.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -312,6 +313,70 @@ class EduViewModel(
                 onResult(true, "Administrator account created.")
             }.onFailure { err ->
                 val msg = err.message ?: "Unable to create administrator account."
+                showMessage(msg, isError = true)
+                onResult(false, msg)
+            }
+        }
+    }
+
+    fun createAdditionalAdmin(
+        userId: String,
+        password: String,
+        name: String,
+        contactNo: String,
+        email: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val actor = _currentUser.value
+        if (actor == null || actor.role != UserRole.ADMIN) {
+            val msg = "Only an active Administrator can create new Administrator accounts."
+            showMessage(msg, isError = true)
+            onResult(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.createAdditionalAdmin(
+                actorAdminId = actor.userId,
+                userId = userId,
+                password = password,
+                name = name,
+                contactNo = contactNo,
+                email = email
+            )
+            result.onSuccess { createdAdmin ->
+                val msg = "New Administrator '${createdAdmin.name}' (${createdAdmin.userId}) created securely."
+                showMessage(msg)
+                onResult(true, msg)
+            }.onFailure { err ->
+                val msg = err.message ?: "Unable to create administrator account."
+                showMessage(msg, isError = true)
+                onResult(false, msg)
+            }
+        }
+    }
+
+    fun removeSecondaryAdmin(
+        targetAdminId: String,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
+        val actor = _currentUser.value
+        if (actor == null || actor.role != UserRole.ADMIN) {
+            val msg = "Only an active Administrator can remove another Administrator."
+            showMessage(msg, isError = true)
+            onResult(false, msg)
+            return
+        }
+        viewModelScope.launch {
+            val result = repository.removeSecondaryAdmin(
+                targetAdminId = targetAdminId,
+                actorAdminId = actor.userId
+            )
+            result.onSuccess {
+                val msg = "Administrator '$targetAdminId' removed."
+                showMessage(msg)
+                onResult(true, msg)
+            }.onFailure { err ->
+                val msg = err.message ?: "Unable to remove administrator."
                 showMessage(msg, isError = true)
                 onResult(false, msg)
             }
@@ -598,7 +663,11 @@ class EduViewModel(
                 val emp = _currentEmployee.value ?: repository.getEmployeeById(user.userId)
                 val empId = emp?.employeeId ?: user.userId
                 val empName = emp?.name ?: user.name
-                val empDept = emp?.department ?: if (user.role == UserRole.SUB_ADMIN) "Sub-Admin" else "Staff"
+                val empDept = emp?.department ?: when (user.role) {
+                    UserRole.ADMIN -> "Administrator"
+                    UserRole.SUB_ADMIN -> "Sub-Admin"
+                    else -> "Staff"
+                }
                 val selfiePath = saveSelfieToInternalStorage(selfieBitmap, empId)
                 val reqMins = max(60, (office.standardDailyHours * 60).toInt())
                 val existing = repository.getTodayEmployeeAttendance(empId, todayStr)
@@ -648,14 +717,16 @@ class EduViewModel(
     }
 
     fun clockOutToday(onSuccess: () -> Unit = {}) {
-        val empId = _currentEmployee.value?.employeeId ?: _currentUser.value?.userId ?: return
+        val current = _currentUser.value
+        val empId = _currentEmployee.value?.employeeId ?: current?.userId ?: return
+        val actorRole = current?.role?.name ?: "EMPLOYEE"
         val sdfDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
         val sdfTime = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
         val now = Date()
         val today = sdfDate.format(now)
         val nowTime = sdfTime.format(now)
         viewModelScope.launch {
-            val updated = repository.clockOutEmployee(empId, today, nowTime)
+            val updated = repository.clockOutEmployee(empId, today, nowTime, actorRole = actorRole)
             if (updated != null) {
                 val workedText = formatMinutes(updated.workedMinutes)
                 showMessage("Attendance Logged Out at $nowTime • Worked $workedText")

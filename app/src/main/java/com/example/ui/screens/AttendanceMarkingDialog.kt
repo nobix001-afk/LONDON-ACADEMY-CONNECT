@@ -66,6 +66,7 @@ fun AttendanceMarkingDialog(
 
     val roleLabel = remember(currentUser, currentEmployee) {
         when (currentUser?.role) {
+            UserRole.ADMIN -> "Administrator"
             UserRole.SUB_ADMIN -> "Sub-Admin"
             UserRole.STUDENT -> "Student"
             UserRole.EMPLOYEE -> currentEmployee?.department ?: "Staff"

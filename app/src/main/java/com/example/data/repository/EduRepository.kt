@@ -26,6 +26,7 @@ class EduRepository(
     }
 
     val allUsers: Flow<List<UserEntity>> = dao.getAllUsersFlow()
+    val allAdmins: Flow<List<UserEntity>> = dao.getAllAdminsFlow()
     val hasAdminAccount: Flow<Boolean> = dao.getAdminCountFlow().map { it > 0 }
     val allEmployees: Flow<List<EmployeeEntity>> = dao.getAllEmployeesFlow()
     val allStudents: Flow<List<StudentEntity>> = dao.getAllStudentsFlow()
@@ -110,6 +111,94 @@ class EduRepository(
         dao.insertUser(adminUser)
         logAudit(adminUser.userId, UserRole.ADMIN.name, "ADMIN_INITIALIZED", "Primary administrator account created")
         return Result.success(adminUser)
+    }
+
+    /**
+     * Admin-authorized creation of additional Administrator accounts.
+     * Enforces active Admin caller, unique User ID, strong PBKDF2-hashed password, and audit logging.
+     */
+    suspend fun createAdditionalAdmin(
+        actorAdminId: String,
+        userId: String,
+        password: String,
+        name: String,
+        contactNo: String,
+        email: String
+    ): Result<UserEntity> {
+        val actor = dao.getActiveUserById(actorAdminId.trim())
+        if (actor == null || actor.role != UserRole.ADMIN) {
+            return Result.failure(SecurityException("Only an active Administrator can create new Administrator accounts."))
+        }
+        val cleanId = userId.trim()
+        val cleanName = name.trim()
+        val cleanContact = contactNo.trim()
+        val cleanEmail = email.trim()
+        if (cleanId.length < 3 || cleanId.length > 80 || cleanId.any { it.isWhitespace() }) {
+            return Result.failure(IllegalArgumentException("Admin User ID must be 3–80 characters without spaces."))
+        }
+        if (!cleanId.matches(Regex("^[a-zA-Z0-9_.-]+$"))) {
+            return Result.failure(IllegalArgumentException("Admin User ID may only contain letters, numbers, '.', '_' or '-'."))
+        }
+        if (cleanName.isBlank() || cleanName.length > 100) {
+            return Result.failure(IllegalArgumentException("Administrator full name is required (max 100 characters)."))
+        }
+        PasswordHasher.validateStrength(password)?.let { strengthErr ->
+            return Result.failure(IllegalArgumentException(strengthErr))
+        }
+        if (dao.getUserById(cleanId) != null) {
+            return Result.failure(IllegalArgumentException("User ID '$cleanId' is already in use."))
+        }
+        val newAdmin = UserEntity(
+            userId = cleanId,
+            password = PasswordHasher.hashAsync(password),
+            name = cleanName,
+            role = UserRole.ADMIN,
+            contactNo = cleanContact,
+            email = cleanEmail,
+            isActive = true
+        )
+        dao.insertUser(newAdmin)
+        logAudit(
+            actor.userId,
+            UserRole.ADMIN.name,
+            "ADMIN_CREATED",
+            "Administrator created additional admin account: ${newAdmin.name} (${newAdmin.userId})"
+        )
+        return Result.success(newAdmin)
+    }
+
+    /**
+     * Admin-authorized removal of another Administrator account.
+     * Prevents self-removal and guarantees at least one active Administrator always remains.
+     */
+    suspend fun removeSecondaryAdmin(
+        targetAdminId: String,
+        actorAdminId: String
+    ): Result<Unit> {
+        val actor = dao.getActiveUserById(actorAdminId.trim())
+        if (actor == null || actor.role != UserRole.ADMIN) {
+            return Result.failure(SecurityException("Only an active Administrator can remove another Administrator."))
+        }
+        val cleanTarget = targetAdminId.trim()
+        if (cleanTarget == actor.userId) {
+            return Result.failure(IllegalArgumentException("You cannot remove your own currently signed-in Administrator account."))
+        }
+        val target = dao.getUserById(cleanTarget)
+            ?: return Result.failure(IllegalArgumentException("Administrator account '$cleanTarget' not found."))
+        if (target.role != UserRole.ADMIN) {
+            return Result.failure(IllegalArgumentException("Account '$cleanTarget' is not an Administrator."))
+        }
+        if (dao.getAdminCount() <= 1) {
+            return Result.failure(IllegalStateException("At least one active Administrator account must remain."))
+        }
+        dao.deleteAdminUser(target.userId)
+        logAudit(
+            actor.userId,
+            UserRole.ADMIN.name,
+            "ADMIN_REMOVED",
+            "Administrator removed admin account: ${target.name} (${target.userId})"
+        )
+        return Result.success(Unit)
     }
 
     /**
@@ -898,7 +987,12 @@ class EduRepository(
         )
     }
 
-    suspend fun clockOutEmployee(employeeId: String, date: String, checkOutTimeStr: String): EmployeeAttendanceEntity? {
+    suspend fun clockOutEmployee(
+        employeeId: String,
+        date: String,
+        checkOutTimeStr: String,
+        actorRole: String = "EMPLOYEE"
+    ): EmployeeAttendanceEntity? {
         val record = dao.getTodayEmployeeAttendance(employeeId, date) ?: return null
         val settings = getOfficeSettings()
         val reqMins = max(60, (settings.standardDailyHours * 60).toInt())
@@ -911,7 +1005,7 @@ class EduRepository(
         )
         dao.updateEmployeeAttendance(updated)
         syncCloud { fs, uid -> fs.saveEmployeeAttendance(uid, updated) }
-        logAudit(employeeId, "EMPLOYEE", "ATTENDANCE_CLOCK_OUT", "Clocked out at $checkOutTimeStr (${workedMins}m worked)")
+        logAudit(employeeId, actorRole, "ATTENDANCE_CLOCK_OUT", "Clocked out at $checkOutTimeStr (${workedMins}m worked)")
         return updated
     }
 

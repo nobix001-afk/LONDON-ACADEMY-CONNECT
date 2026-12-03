@@ -22,6 +22,9 @@ interface AppDao {
     @Query("SELECT * FROM users WHERE role = 'ADMIN' AND isActive = 1")
     suspend fun getActiveAdmins(): List<UserEntity>
 
+    @Query("SELECT * FROM users WHERE role = 'ADMIN' ORDER BY name ASC")
+    fun getAllAdminsFlow(): Flow<List<UserEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertUser(user: UserEntity)
 
@@ -33,6 +36,9 @@ interface AppDao {
 
     @Query("DELETE FROM users WHERE userId = :userId AND role != 'ADMIN'")
     suspend fun deleteNonAdminUser(userId: String)
+
+    @Query("DELETE FROM users WHERE userId = :userId AND role = 'ADMIN'")
+    suspend fun deleteAdminUser(userId: String)
 
     // Employees
     @Query("SELECT * FROM employees ORDER BY name ASC")

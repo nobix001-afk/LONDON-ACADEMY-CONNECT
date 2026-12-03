@@ -67,6 +67,8 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     var showAddHolidayDialog by remember { mutableStateOf(false) }
     var showManageCoursesDialog by remember { mutableStateOf(false) }
     var showManageBranchesDialog by remember { mutableStateOf(false) }
+    var showManageAdminsDialog by remember { mutableStateOf(false) }
+    var showAttendanceDialog by remember { mutableStateOf(false) }
     var showBatchAttendanceDialog by remember { mutableStateOf(false) }
     var inspectingEmployee by remember { mutableStateOf<EmployeeEntity?>(null) }
     var inspectingStudent by remember { mutableStateOf<StudentEntity?>(null) }
@@ -78,6 +80,8 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     var selectedReportMonth by remember { mutableStateOf(viewModel.currentMonthKey()) }
 
     val context = LocalContext.current
+    val currentUser by viewModel.currentUser.collectAsState()
+    val allAdmins by viewModel.allAdmins.collectAsState()
     val employees by viewModel.allEmployees.collectAsState()
     val students by viewModel.allStudents.collectAsState()
     val allInterviews by viewModel.allStudentInterviews.collectAsState()
@@ -95,9 +99,17 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     val paidFees = students.sumOf { it.paidFees }
     val pendingFees = students.sumOf { it.pendingFees }
 
-    val sdfDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
+    val sdfDate = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()) }
     val today = sdfDate.format(Date())
     val todayPresent = employeeAttendance.count { it.date == today && it.status == "PRESENT" }
+    val currentAdminId = currentUser?.userId ?: ""
+    val myTodayAttendance = remember(employeeAttendance, currentAdminId, today) {
+        if (currentAdminId.isBlank()) null
+        else employeeAttendance.firstOrNull { it.employeeId == currentAdminId && it.date == today }
+    }
+    val holidayReason = remember(officeSettings, holidays) {
+        viewModel.getTodayHolidayReason()
+    }
 
     Scaffold(
         topBar = {
@@ -130,7 +142,11 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
                             Text("London Academy Connect", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
-                            Text("Super Administrator Console", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
+                            Text(
+                                text = currentUser?.let { "Admin • ${it.name} (${it.userId})" } ?: "Administrator Console",
+                                fontSize = 11.sp,
+                                color = Color.White.copy(alpha = 0.85f)
+                            )
                         }
                     }
                 },
@@ -243,6 +259,55 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
+                        item {
+                            if (myTodayAttendance == null) {
+                                Surface(
+                                    color = TertiaryAmber.copy(alpha = 0.15f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 8.dp)
+                                        .testTag("admin_attendance_required_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.NotificationImportant,
+                                            contentDescription = "Attendance Required",
+                                            tint = TertiaryAmber,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Admin Attendance Required: Please mark your daily GPS & Photo attendance below.",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
+                                }
+                            }
+                            DailyGpsPhotoAttendanceCard(
+                                roleLabel = "Administrator (${currentUser?.name ?: "Admin"})",
+                                todayStatus = myTodayAttendance?.status,
+                                checkInTime = myTodayAttendance?.time ?: "",
+                                checkOutTime = myTodayAttendance?.checkOutTime ?: "",
+                                distanceMeters = myTodayAttendance?.distanceMeters ?: 0.0,
+                                latitude = myTodayAttendance?.latitude ?: 0.0,
+                                longitude = myTodayAttendance?.longitude ?: 0.0,
+                                selfieUri = myTodayAttendance?.selfieUri ?: "",
+                                workedMinutes = myTodayAttendance?.workedMinutes ?: 0,
+                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
+                                holidayReason = holidayReason,
+                                markButtonTestTag = "button_mark_admin_attendance",
+                                clockOutButtonTestTag = "button_clock_out_admin",
+                                formatMinutes = { viewModel.formatMinutes(it) },
+                                onMarkAttendance = { showAttendanceDialog = true },
+                                onClockOut = { viewModel.clockOutToday() }
+                            )
+                        }
                         item {
                             SectionHeader(title = "Key Institutional Metrics")
                         }
@@ -359,6 +424,22 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                         Text("Branches (${dbBranches.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
                                     }
                                 }
+                                FilledTonalButton(
+                                    onClick = { showManageAdminsDialog = true },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(48.dp)
+                                        .testTag("admin_manage_admins_button"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Manage / Create Admins (${allAdmins.size})",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
                                 Button(
                                     onClick = { showBatchAttendanceDialog = true },
                                     modifier = Modifier
@@ -441,17 +522,34 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         item {
-                            FilledTonalButton(
-                                onClick = { showManageBranchesDialog = true },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(48.dp)
-                                    .testTag("admin_employees_add_branch_button"),
-                                shape = RoundedCornerShape(12.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Icon(Icons.Default.LocationCity, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("+ Add / Manage Branch Names", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                FilledTonalButton(
+                                    onClick = { showManageAdminsDialog = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("admin_employees_manage_admins_button"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Admins (${allAdmins.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                                FilledTonalButton(
+                                    onClick = { showManageBranchesDialog = true },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .testTag("admin_employees_add_branch_button"),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Icon(Icons.Default.LocationCity, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Branches (${dbBranches.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
                             }
                         }
                         item {
@@ -622,12 +720,46 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                 }
 
                 AdminTab.ATTENDANCE -> {
+                    var attendanceRoleFilter by remember { mutableStateOf("ALL") } // ALL, ADMIN, STAFF
+                    val adminIds = remember(allAdmins) { allAdmins.map { it.userId }.toSet() }
+                    val filteredAttendanceLogs = remember(employeeAttendance, attendanceRoleFilter, adminIds) {
+                        when (attendanceRoleFilter) {
+                            "ADMIN" -> employeeAttendance.filter {
+                                it.employeeId in adminIds || it.department.equals("Administrator", ignoreCase = true)
+                            }
+                            "STAFF" -> employeeAttendance.filter {
+                                it.employeeId !in adminIds && !it.department.equals("Administrator", ignoreCase = true)
+                            }
+                            else -> employeeAttendance
+                        }
+                    }
+
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        item {
+                            DailyGpsPhotoAttendanceCard(
+                                roleLabel = "Administrator (${currentUser?.name ?: "Admin"})",
+                                todayStatus = myTodayAttendance?.status,
+                                checkInTime = myTodayAttendance?.time ?: "",
+                                checkOutTime = myTodayAttendance?.checkOutTime ?: "",
+                                distanceMeters = myTodayAttendance?.distanceMeters ?: 0.0,
+                                latitude = myTodayAttendance?.latitude ?: 0.0,
+                                longitude = myTodayAttendance?.longitude ?: 0.0,
+                                selfieUri = myTodayAttendance?.selfieUri ?: "",
+                                workedMinutes = myTodayAttendance?.workedMinutes ?: 0,
+                                allowedRadiusMeters = officeSettings?.allowedRadiusMeters ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS,
+                                holidayReason = holidayReason,
+                                markButtonTestTag = "attendance_tab_mark_admin_attendance",
+                                clockOutButtonTestTag = "attendance_tab_clock_out_admin",
+                                formatMinutes = { viewModel.formatMinutes(it) },
+                                onMarkAttendance = { showAttendanceDialog = true },
+                                onClockOut = { viewModel.clockOutToday() }
+                            )
+                        }
                         item {
                             Button(
                                 onClick = { showBatchAttendanceDialog = true },
@@ -649,7 +781,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                         item {
                             SectionHeader(
                                 title = "GPS & Shift Attendance Logs",
-                                subtitle = "Coordinates verified within ${officeSettings?.allowedRadiusMeters?.toInt() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS.toInt()}m geofence • Tap for staff report",
+                                subtitle = "Admins & Staff verified within ${officeSettings?.allowedRadiusMeters?.toInt() ?: OfficeSettingsEntity.DEFAULT_GEOFENCE_RADIUS_METERS.toInt()}m geofence",
                                 actionText = "Staff Reports →",
                                 onAction = {
                                     reportSubTab = 0
@@ -657,13 +789,29 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                 }
                             )
                         }
-                        if (employeeAttendance.isEmpty()) {
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf("ALL" to "All (${employeeAttendance.size})", "ADMIN" to "Admins", "STAFF" to "Staff").forEach { (key, label) ->
+                                    FilterChip(
+                                        selected = attendanceRoleFilter == key,
+                                        onClick = { attendanceRoleFilter = key },
+                                        label = { Text(label, fontSize = 11.sp, fontWeight = FontWeight.SemiBold) },
+                                        modifier = Modifier.testTag("attendance_filter_$key")
+                                    )
+                                }
+                            }
+                        }
+                        if (filteredAttendanceLogs.isEmpty()) {
                             item {
-                                EmptyStateView(message = "No employee attendance records found")
+                                EmptyStateView(message = "No attendance records found for this filter")
                             }
                         } else {
-                            items(employeeAttendance) { att ->
+                            items(filteredAttendanceLogs) { att ->
                                 val matchedEmp = employees.firstOrNull { it.employeeId == att.employeeId }
+                                val isAdminRecord = att.employeeId in adminIds || att.department.equals("Administrator", ignoreCase = true)
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -679,8 +827,31 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        if (att.selfieUri.isNotBlank()) {
+                                            AttendancePhotoThumbnail(selfieUri = att.selfieUri)
+                                            Spacer(modifier = Modifier.width(10.dp))
+                                        }
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(att.employeeName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(att.employeeName, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                                if (isAdminRecord) {
+                                                    Surface(
+                                                        color = PrimaryBlue.copy(alpha = 0.14f),
+                                                        shape = RoundedCornerShape(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = "ADMIN",
+                                                            color = PrimaryBlue,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             Text(
                                                 text = "${att.department} | ${att.date} (${att.time.take(5)}${if (att.checkOutTime.isNotEmpty()) " - ${att.checkOutTime.take(5)}" else ""})",
                                                 fontSize = 11.sp,
@@ -888,7 +1059,8 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                 AdminTab.SETTINGS -> {
                     AdminSettingsTab(
                         viewModel = viewModel,
-                        onAddHoliday = { showAddHolidayDialog = true }
+                        onAddHoliday = { showAddHolidayDialog = true },
+                        onManageAdmins = { showManageAdminsDialog = true }
                     )
                 }
             }
@@ -921,6 +1093,23 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
 
     if (showManageBranchesDialog) {
         ManageBranchesDialog(viewModel = viewModel, onDismiss = { showManageBranchesDialog = false })
+    }
+
+    if (showManageAdminsDialog) {
+        ManageAdminsDialog(
+            viewModel = viewModel,
+            onResetPassword = { targetId, targetName ->
+                resetPasswordTarget = targetId to targetName
+            },
+            onDismiss = { showManageAdminsDialog = false }
+        )
+    }
+
+    if (showAttendanceDialog) {
+        AttendanceMarkingDialog(
+            viewModel = viewModel,
+            onDismiss = { showAttendanceDialog = false }
+        )
     }
 
     if (showBatchAttendanceDialog) {
@@ -1399,11 +1588,13 @@ fun FeeReceiptCard(payment: FeePaymentEntity) {
 @Composable
 fun AdminSettingsTab(
     viewModel: EduViewModel,
-    onAddHoliday: () -> Unit
+    onAddHoliday: () -> Unit,
+    onManageAdmins: () -> Unit
 ) {
     val context = LocalContext.current
     val officeSettings by viewModel.officeSettings.collectAsState()
     val holidays by viewModel.allHolidays.collectAsState()
+    val allAdmins by viewModel.allAdmins.collectAsState()
     val isCheckingLocation by viewModel.isCheckingLocation.collectAsState()
 
     var officeName by remember(officeSettings) { mutableStateOf(officeSettings?.officeName ?: "Main Campus") }
@@ -1454,6 +1645,39 @@ fun AdminSettingsTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        SectionHeader(
+            title = "Administrator Team (${allAdmins.size})",
+            subtitle = "Create additional Admins, reset passwords, and monitor Admin attendance"
+        )
+        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+            Column(
+                modifier = Modifier.padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "${allAdmins.size} active administrator account${if (allAdmins.size == 1) "" else "s"} configured.",
+                    fontSize = 12.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = onManageAdmins,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("settings_manage_admins_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = PrimaryBlue,
+                        contentColor = Color.White
+                    )
+                ) {
+                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Manage / Create Administrators", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
         SectionHeader(
             title = "Office GPS Location & Working Hours",
             subtitle = "Capture your live institute GPS & set geofence radius (30–50 m)"
