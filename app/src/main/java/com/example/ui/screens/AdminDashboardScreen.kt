@@ -46,6 +46,7 @@ import kotlin.math.max
 
 enum class AdminTab(val title: String) {
     OVERVIEW("Overview"),
+    MEMBERS("Members"),
     EMPLOYEES("Staff"),
     STUDENTS("Students"),
     ATTENDANCE("Attendance"),
@@ -94,6 +95,8 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     val officeSettings by viewModel.officeSettings.collectAsState()
     val auditLogs by viewModel.allAuditLogs.collectAsState()
     val categories by viewModel.allCategories.collectAsState()
+    val migrationState by viewModel.migrationState.collectAsState()
+    val cloudSyncError by viewModel.cloudSyncError.collectAsState()
 
     val totalFees = students.sumOf { it.totalFees }
     val paidFees = students.sumOf { it.paidFees }
@@ -250,8 +253,144 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                 }
             }
 
+            // One-time OWNER migration progress & completion banner
+            when (val mig = migrationState) {
+                com.example.ui.viewmodel.OwnerMigrationUiState.Idle -> Unit
+                is com.example.ui.viewmodel.OwnerMigrationUiState.Running -> {
+                    Surface(
+                        color = PrimaryBlue.copy(alpha = 0.12f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("owner_migration_progress_banner"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "Migrating data to academy/main (${mig.collectionIndex}/${mig.totalCollections}): ${mig.currentCollection}",
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = PrimaryBlue
+                            )
+                            LinearProgressIndicator(
+                                progress = {
+                                    if (mig.totalCollections > 0) {
+                                        mig.collectionIndex.toFloat() / mig.totalCollections.toFloat()
+                                    } else 0f
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Text(
+                                text = "Copied: ${mig.migratedCount} • Skipped existing: ${mig.skippedCount}",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+                is com.example.ui.viewmodel.OwnerMigrationUiState.Completed -> {
+                    Surface(
+                        color = SuccessGreen.copy(alpha = 0.14f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("owner_migration_complete_banner"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Migration complete",
+                                tint = SuccessGreen,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Migration complete",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = SuccessGreen
+                                )
+                                Text(
+                                    text = "Copied ${mig.migratedCount} records, skipped ${mig.skippedCount} existing.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = { viewModel.dismissMigrationBanner() }) {
+                                Text("Dismiss", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+                is com.example.ui.viewmodel.OwnerMigrationUiState.Error -> {
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("owner_migration_error_banner"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = mig.message,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onErrorContainer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(onClick = { viewModel.dismissMigrationBanner() }) {
+                                Text("Dismiss", fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (cloudSyncError != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .testTag("cloud_sync_error_banner"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = cloudSyncError.orEmpty(),
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.weight(1f)
+                        )
+                        TextButton(onClick = { viewModel.clearCloudSyncError() }) {
+                            Text("OK", fontSize = 12.sp)
+                        }
+                    }
+                }
+            }
+
             // Tab contents
             when (currentTab) {
+                AdminTab.MEMBERS -> {
+                    AdminMembersSection(
+                        currentUid = viewModel.firebaseUserId,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
                 AdminTab.OVERVIEW -> {
                     LazyColumn(
                         modifier = Modifier
@@ -2250,7 +2389,7 @@ fun AdminResetPasswordDialog(
                     }
                 }
                 Text(
-                    text = "Set a new password for $targetName (ID: $targetUserId). Passwords are stored using salted PBKDF2 hashing.",
+                    text = "Passwords for $targetName (ID: $targetUserId) are managed through Firebase Auth. Please use the Members tab to issue a temporary password reset.",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )

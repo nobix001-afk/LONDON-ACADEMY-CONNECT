@@ -28,9 +28,6 @@ interface AppDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertUser(user: UserEntity)
 
-    @Query("UPDATE users SET password = :newPasswordHash, isActive = 1 WHERE userId = :userId")
-    suspend fun updatePasswordHashAndActivate(userId: String, newPasswordHash: String)
-
     @Query("SELECT * FROM users")
     fun getAllUsersFlow(): Flow<List<UserEntity>>
 

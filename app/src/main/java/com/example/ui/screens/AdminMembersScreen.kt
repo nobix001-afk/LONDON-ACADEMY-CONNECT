@@ -1,0 +1,1097 @@
+package com.example.ui.screens
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.util.Log
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Block
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.LockReset
+import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.R
+import com.example.data.firebase.FirestoreAcademyMember
+import com.example.data.firebase.FirestoreAcademyRepository
+import com.example.data.firebase.FunctionsCallResult
+import com.example.data.firebase.FunctionsClient
+import com.example.data.firebase.PERMANENT_OWNER_EMAIL
+import com.example.ui.theme.ErrorRed
+import com.example.ui.theme.PrimaryBlue
+import com.example.ui.theme.RoyalDarkRed
+import com.example.ui.theme.SuccessGreen
+import com.google.firebase.firestore.FirebaseFirestore
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+import java.security.SecureRandom
+
+private const val TAG_ADMIN_MEMBERS = "AdminMembersScreen"
+private val CREATABLE_PORTAL_ROLES = listOf("SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
+private val PASSWORD_RESETTABLE_ROLES = setOf("SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
+
+internal data class OneTimeCredentialsPayload(
+    val title: String,
+    val displayName: String,
+    val role: String,
+    val loginId: String,
+    val temporaryPassword: String
+)
+
+internal fun generateTemporaryPassword(): String {
+    val letters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz"
+    val digits = "23456789"
+    val all = letters + digits
+    val random = SecureRandom()
+    val chars = mutableListOf<Char>()
+    chars.add(letters[random.nextInt(letters.length)])
+    chars.add(digits[random.nextInt(digits.length)])
+    repeat(8) {
+        chars.add(all[random.nextInt(all.length)])
+    }
+    for (i in chars.lastIndex downTo 1) {
+        val j = random.nextInt(i + 1)
+        val tmp = chars[i]
+        chars[i] = chars[j]
+        chars[j] = tmp
+    }
+    return chars.joinToString("")
+}
+
+internal fun copyTextToClipboard(context: Context, label: String, text: String): Boolean {
+    return runCatching {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        cm?.setPrimaryClip(ClipData.newPlainText(label, text))
+        cm != null
+    }.getOrDefault(false)
+}
+
+@Composable
+internal fun OneTimePasswordDialog(
+    payload: OneTimeCredentialsPayload,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var copied by remember(payload) { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.CheckCircle,
+                contentDescription = "Success",
+                tint = SuccessGreen,
+                modifier = Modifier.size(32.dp)
+            )
+        },
+        title = {
+            Text(
+                text = payload.title,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Copy and share this temporary password now. It is shown only once and will not be displayed again.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "${payload.displayName} (${payload.role})",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp
+                        )
+                        Text(
+                            text = "Login ID: ${payload.loginId}",
+                            fontSize = 13.sp,
+                            fontFamily = FontFamily.Monospace
+                        )
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                        Text(
+                            text = "Temporary Password:",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = payload.temporaryPassword,
+                            fontSize = 18.sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = FontFamily.Monospace,
+                            color = PrimaryBlue,
+                            modifier = Modifier.testTag("one_time_temp_password_text")
+                        )
+                    }
+                }
+
+                Text(
+                    text = "The member will be forced to set a new password on their next sign-in.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                OutlinedButton(
+                    onClick = {
+                        val copyBlock = "Login ID: ${payload.loginId}\nTemporary Password: ${payload.temporaryPassword}"
+                        copied = copyTextToClipboard(context, "Temporary Credentials", copyBlock)
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                        .testTag("copy_temp_password_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ContentCopy,
+                        contentDescription = "Copy temporary password",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (copied) "Copied Credentials" else "Copy ID & Password",
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("one_time_password_done_button")
+            ) {
+                Text("Done", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+fun AdminMembersSection(
+    currentUid: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
+    val coroutineScope = rememberCoroutineScope()
+
+    var members by remember { mutableStateOf<List<FirestoreAcademyMember>>(emptyList()) }
+    var isLoadingMembers by remember { mutableStateOf(true) }
+    var listError by remember { mutableStateOf<String?>(null) }
+    var actionError by remember { mutableStateOf<String?>(null) }
+    var actionStatus by remember { mutableStateOf<String?>(null) }
+    var busyMemberUid by remember { mutableStateOf<String?>(null) }
+
+    // Create Member form state
+    var selectedRole by remember { mutableStateOf("STUDENT") }
+    var loginId by remember { mutableStateOf("") }
+    var fullName by remember { mutableStateOf("") }
+    var tempPassword by remember { mutableStateOf("") }
+    var showTempPassword by remember { mutableStateOf(false) }
+    var isCreating by remember { mutableStateOf(false) }
+    var createError by remember { mutableStateOf<String?>(null) }
+
+    // Dialog states
+    var oneTimeCredentials by remember { mutableStateOf<OneTimeCredentialsPayload?>(null) }
+    var resetTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
+    var deleteTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
+
+    fun createRepo(): FirestoreAcademyRepository {
+        val dbId = runCatching { appContext.getString(R.string.firestore_database_id).trim() }.getOrDefault("")
+        val firestore = if (dbId.isNotEmpty()) FirebaseFirestore.getInstance(dbId) else FirebaseFirestore.getInstance()
+        return FirestoreAcademyRepository(firestore)
+    }
+
+    fun refreshMembersManually() {
+        coroutineScope.launch {
+            isLoadingMembers = true
+            listError = null
+            try {
+                val result = withTimeout(15_000L) {
+                    createRepo().fetchAcademyMembersOnce()
+                }
+                result.onSuccess { loaded ->
+                    members = loaded
+                }.onFailure { err ->
+                    listError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Unable to load members from academy/main/members."
+                }
+            } catch (e: TimeoutCancellationException) {
+                Log.e(TAG_ADMIN_MEMBERS, "Loading members timed out after 15s", e)
+                listError = "Loading members timed out after 15 seconds. Tap Refresh to try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG_ADMIN_MEMBERS, "Unexpected error loading members", t)
+                listError = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to load members."
+            }
+            isLoadingMembers = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        try {
+            val repo = createRepo()
+            repo.observeAcademyMembers()
+                .catch { t ->
+                    Log.e(TAG_ADMIN_MEMBERS, "Snapshot error observing academy/main/members", t)
+                    listError = t.localizedMessage?.takeIf { it.isNotBlank() }
+                        ?: "Permission denied or network error reading academy/main/members."
+                    isLoadingMembers = false
+                }
+                .collect { loaded ->
+                    members = loaded
+                    listError = null
+                    isLoadingMembers = false
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(TAG_ADMIN_MEMBERS, "Failed to start observing academy/main/members", t)
+            listError = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to load members."
+            isLoadingMembers = false
+        }
+    }
+
+    fun submitCreateMember() {
+        if (isCreating) return
+        val cleanId = loginId.trim()
+        val cleanName = fullName.trim()
+        val submittedPassword = tempPassword
+
+        if (cleanId.isBlank() || cleanName.isBlank() || submittedPassword.isBlank()) {
+            createError = "Please enter Login ID, Full Name, and Temporary Password."
+            return
+        }
+
+        createError = null
+        actionError = null
+        actionStatus = null
+        isCreating = true
+
+        coroutineScope.launch {
+            val permissions = if (selectedRole == "SUB_ADMIN") {
+                mapOf(
+                    "canCreateStudents" to true,
+                    "canEditStudents" to false,
+                    "canViewFees" to false,
+                    "canMarkAttendance" to false
+                )
+            } else {
+                null
+            }
+
+            when (
+                val result = FunctionsClient.createMember(
+                    role = selectedRole,
+                    portalUserId = cleanId,
+                    displayName = cleanName,
+                    password = submittedPassword,
+                    permissions = permissions
+                )
+            ) {
+                is FunctionsCallResult.Success -> {
+                    val created = result.data
+                    loginId = ""
+                    fullName = ""
+                    tempPassword = ""
+                    showTempPassword = false
+                    oneTimeCredentials = OneTimeCredentialsPayload(
+                        title = "Member Created",
+                        displayName = created.displayName,
+                        role = created.role,
+                        loginId = created.portalUserId,
+                        temporaryPassword = submittedPassword
+                    )
+                }
+                is FunctionsCallResult.Error -> {
+                    createError = result.message
+                }
+            }
+            isCreating = false
+        }
+    }
+
+    LazyColumn(
+        modifier = modifier
+            .fillMaxSize()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        // Create Member Form Card
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_create_member_card"),
+                shape = RoundedCornerShape(18.dp),
+                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.PersonAdd,
+                            contentDescription = null,
+                            tint = PrimaryBlue,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Column {
+                            Text(
+                                text = "Create Portal Member",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "Provision SUB_ADMIN, TEACHER, STAFF, or STUDENT login via Cloud Functions",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    // Role Selector Chips
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CREATABLE_PORTAL_ROLES.forEach { role ->
+                            FilterChip(
+                                selected = selectedRole == role,
+                                onClick = {
+                                    selectedRole = role
+                                    createError = null
+                                },
+                                label = {
+                                    Text(
+                                        text = role.replace("_", " "),
+                                        fontSize = 11.sp,
+                                        maxLines = 1
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("member_role_chip_${role.lowercase()}")
+                            )
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = loginId,
+                        onValueChange = {
+                            loginId = it
+                            createError = null
+                        },
+                        label = { Text("Login ID") },
+                        placeholder = { Text("e.g. student101 or teacher1") },
+                        singleLine = true,
+                        enabled = !isCreating,
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Ascii,
+                            imeAction = ImeAction.Next
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_member_login_id_input")
+                    )
+
+                    OutlinedTextField(
+                        value = fullName,
+                        onValueChange = {
+                            fullName = it
+                            createError = null
+                        },
+                        label = { Text("Full Name") },
+                        placeholder = { Text("Member display name") },
+                        singleLine = true,
+                        enabled = !isCreating,
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_member_name_input")
+                    )
+
+                    OutlinedTextField(
+                        value = tempPassword,
+                        onValueChange = {
+                            tempPassword = it
+                            createError = null
+                        },
+                        label = { Text("Temporary Password") },
+                        supportingText = { Text("Min 8 characters with letters and numbers") },
+                        singleLine = true,
+                        enabled = !isCreating,
+                        visualTransformation = if (showTempPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Password,
+                            imeAction = ImeAction.Done
+                        ),
+                        trailingIcon = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(
+                                    onClick = {
+                                        tempPassword = generateTemporaryPassword()
+                                        showTempPassword = true
+                                        createError = null
+                                    },
+                                    enabled = !isCreating,
+                                    modifier = Modifier.testTag("generate_temp_password_button")
+                                ) {
+                                    Text("Generate", fontSize = 12.sp)
+                                }
+                                IconButton(onClick = { showTempPassword = !showTempPassword }) {
+                                    Icon(
+                                        imageVector = if (showTempPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                        contentDescription = if (showTempPassword) "Hide password" else "Show password"
+                                    )
+                                }
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("create_member_password_input")
+                    )
+
+                    if (createError != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("create_member_error_banner")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = "Error",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = createError.orEmpty(),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    }
+
+                    Button(
+                        onClick = { submitCreateMember() },
+                        enabled = !isCreating,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(50.dp)
+                            .testTag("admin_create_member_submit_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                    ) {
+                        if (isCreating) {
+                            CircularProgressIndicator(
+                                color = Color.White,
+                                modifier = Modifier.size(20.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Text("Creating Member...", fontWeight = FontWeight.Bold)
+                        } else {
+                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Create ${selectedRole.replace("_", " ")}", fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // Members Header + Refresh
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Academy Members (${members.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Live from academy/main/members",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = { refreshMembersManually() },
+                    modifier = Modifier.testTag("refresh_members_button")
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh members")
+                }
+            }
+        }
+
+        if (actionError != null) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("members_action_error_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.ErrorOutline,
+                            contentDescription = "Error",
+                            tint = MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = actionError.orEmpty(),
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
+        }
+
+        if (actionStatus != null) {
+            item {
+                Surface(
+                    color = SuccessGreen.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("members_action_status_banner")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = "Success",
+                            tint = SuccessGreen,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = actionStatus.orEmpty(),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+        }
+
+        if (listError != null) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("members_list_error_banner")
+                ) {
+                    Text(
+                        text = listError.orEmpty(),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        }
+
+        if (isLoadingMembers && members.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 28.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(modifier = Modifier.size(32.dp))
+                }
+            }
+        } else if (members.isEmpty()) {
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Text(
+                        text = "No member accounts found in academy/main/members yet.",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(18.dp)
+                    )
+                }
+            }
+        } else {
+            items(members, key = { it.uid }) { member ->
+                val isProtectedOwner = member.role.equals("OWNER", ignoreCase = true) ||
+                    member.email.equals(PERMANENT_OWNER_EMAIL, ignoreCase = true)
+                val isSelf = member.uid == currentUid
+                val isRowBusy = busyMemberUid == member.uid
+                val canResetPassword = !isProtectedOwner && member.role.uppercase() in PASSWORD_RESETTABLE_ROLES
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("member_card_${member.uid}"),
+                    shape = RoundedCornerShape(16.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = member.displayName.ifBlank { member.portalUserId.ifBlank { member.email } },
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                val subtitle = buildString {
+                                    if (member.portalUserId.isNotBlank()) {
+                                        append("ID: ${member.portalUserId}")
+                                    } else if (member.email.isNotBlank()) {
+                                        append(member.email)
+                                    }
+                                    if (isSelf) {
+                                        if (isNotEmpty()) append(" • ")
+                                        append("You")
+                                    }
+                                }
+                                if (subtitle.isNotBlank()) {
+                                    Text(
+                                        text = subtitle,
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Surface(
+                                    color = PrimaryBlue.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = member.role,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = PrimaryBlue,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                                Surface(
+                                    color = if (member.isActive) SuccessGreen.copy(alpha = 0.14f) else ErrorRed.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp)
+                                ) {
+                                    Text(
+                                        text = if (member.isActive) "Active" else "Inactive",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (member.isActive) SuccessGreen else ErrorRed,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (isProtectedOwner) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.padding(top = 2.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = "Protected Owner",
+                                    tint = PrimaryBlue,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "Protected Owner account — actions disabled",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        } else {
+                            HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (canResetPassword) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            actionError = null
+                                            actionStatus = null
+                                            resetTarget = member
+                                        },
+                                        enabled = !isRowBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("member_reset_pw_${member.uid}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.LockReset,
+                                            contentDescription = "Reset Password",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Reset PW", fontSize = 12.sp)
+                                    }
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        if (isRowBusy) return@OutlinedButton
+                                        actionError = null
+                                        actionStatus = null
+                                        busyMemberUid = member.uid
+                                        val targetActive = !member.isActive
+                                        coroutineScope.launch {
+                                            when (val res = FunctionsClient.setMemberActive(member.uid, targetActive)) {
+                                                is FunctionsCallResult.Success -> {
+                                                    actionStatus = if (res.data.isActive) {
+                                                        "Activated ${member.displayName.ifBlank { member.portalUserId }}."
+                                                    } else {
+                                                        "Deactivated ${member.displayName.ifBlank { member.portalUserId }}."
+                                                    }
+                                                }
+                                                is FunctionsCallResult.Error -> {
+                                                    actionError = res.message
+                                                }
+                                            }
+                                            busyMemberUid = null
+                                        }
+                                    },
+                                    enabled = !isRowBusy,
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("member_toggle_active_${member.uid}")
+                                ) {
+                                    Icon(
+                                        imageVector = if (member.isActive) Icons.Default.Block else Icons.Default.CheckCircle,
+                                        contentDescription = if (member.isActive) "Deactivate" else "Activate",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text(
+                                        text = if (member.isActive) "Deactivate" else "Activate",
+                                        fontSize = 12.sp
+                                    )
+                                }
+
+                                OutlinedButton(
+                                    onClick = {
+                                        actionError = null
+                                        actionStatus = null
+                                        deleteTarget = member
+                                    },
+                                    enabled = !isRowBusy,
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalDarkRed),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("member_delete_${member.uid}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Delete,
+                                        contentDescription = "Delete",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Delete", fontSize = 12.sp)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        item { Spacer(modifier = Modifier.height(72.dp)) }
+    }
+
+    // One-time temporary password success dialog
+    oneTimeCredentials?.let { payload ->
+        OneTimePasswordDialog(
+            payload = payload,
+            onDismiss = { oneTimeCredentials = null }
+        )
+    }
+
+    // Reset password dialog
+    resetTarget?.let { member ->
+        ResetMemberPasswordDialog(
+            member = member,
+            onDismiss = { resetTarget = null },
+            onPasswordResetSuccess = { newTempPassword ->
+                resetTarget = null
+                oneTimeCredentials = OneTimeCredentialsPayload(
+                    title = "Password Reset",
+                    displayName = member.displayName.ifBlank { member.portalUserId },
+                    role = member.role,
+                    loginId = member.portalUserId.ifBlank { member.email },
+                    temporaryPassword = newTempPassword
+                )
+            }
+        )
+    }
+
+    // Delete member confirmation dialog
+    deleteTarget?.let { member ->
+        var isDeleting by remember(member.uid) { mutableStateOf(false) }
+        var deleteDialogError by remember(member.uid) { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isDeleting) deleteTarget = null },
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.Delete,
+                    contentDescription = "Delete member",
+                    tint = RoyalDarkRed
+                )
+            },
+            title = { Text("Delete Member?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Permanently remove ${member.displayName.ifBlank { member.portalUserId }} (${member.role})? They will immediately lose login access."
+                    )
+                    if (deleteDialogError != null) {
+                        Text(
+                            text = deleteDialogError.orEmpty(),
+                            color = MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isDeleting) return@Button
+                        isDeleting = true
+                        deleteDialogError = null
+                        coroutineScope.launch {
+                            when (val res = FunctionsClient.deleteMember(member.uid)) {
+                                is FunctionsCallResult.Success -> {
+                                    actionStatus = "Deleted ${member.displayName.ifBlank { member.portalUserId }}."
+                                    deleteTarget = null
+                                }
+                                is FunctionsCallResult.Error -> {
+                                    deleteDialogError = res.message
+                                }
+                            }
+                            isDeleting = false
+                        }
+                    },
+                    enabled = !isDeleting,
+                    colors = ButtonDefaults.buttonColors(containerColor = RoyalDarkRed),
+                    modifier = Modifier.testTag("confirm_delete_member_button")
+                ) {
+                    Text(if (isDeleting) "Deleting..." else "Delete", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { deleteTarget = null },
+                    enabled = !isDeleting
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun ResetMemberPasswordDialog(
+    member: FirestoreAcademyMember,
+    onDismiss: () -> Unit,
+    onPasswordResetSuccess: (String) -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var newTempPassword by remember(member.uid) { mutableStateOf("") }
+    var showPassword by remember(member.uid) { mutableStateOf(false) }
+    var isResetting by remember(member.uid) { mutableStateOf(false) }
+    var dialogError by remember(member.uid) { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isResetting) onDismiss() },
+        icon = {
+            Icon(
+                imageVector = Icons.Default.Key,
+                contentDescription = "Reset password",
+                tint = PrimaryBlue
+            )
+        },
+        title = { Text("Reset Password", fontWeight = FontWeight.Bold) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Set a new temporary password for ${member.displayName.ifBlank { member.portalUserId }} (${member.role}). They will be forced to change it on next login.",
+                    style = MaterialTheme.typography.bodySmall
+                )
+                OutlinedTextField(
+                    value = newTempPassword,
+                    onValueChange = {
+                        newTempPassword = it
+                        dialogError = null
+                    },
+                    label = { Text("New Temporary Password") },
+                    supportingText = { Text("Min 8 characters with letters and numbers") },
+                    singleLine = true,
+                    enabled = !isResetting,
+                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                    trailingIcon = {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            TextButton(
+                                onClick = {
+                                    newTempPassword = generateTemporaryPassword()
+                                    showPassword = true
+                                    dialogError = null
+                                },
+                                enabled = !isResetting
+                            ) {
+                                Text("Generate", fontSize = 11.sp)
+                            }
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPassword) "Hide password" else "Show password"
+                                )
+                            }
+                        }
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("reset_member_password_input")
+                )
+
+                if (dialogError != null) {
+                    Text(
+                        text = dialogError.orEmpty(),
+                        color = MaterialTheme.colorScheme.error,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (isResetting) return@Button
+                    val submitted = newTempPassword
+                    if (submitted.isBlank()) {
+                        dialogError = "Please enter a temporary password."
+                        return@Button
+                    }
+                    isResetting = true
+                    dialogError = null
+                    coroutineScope.launch {
+                        when (val res = FunctionsClient.resetMemberPassword(member.uid, submitted)) {
+                            is FunctionsCallResult.Success -> {
+                                newTempPassword = ""
+                                onPasswordResetSuccess(submitted)
+                            }
+                            is FunctionsCallResult.Error -> {
+                                dialogError = res.message
+                            }
+                        }
+                        isResetting = false
+                    }
+                },
+                enabled = !isResetting,
+                modifier = Modifier.testTag("confirm_reset_member_password_button")
+            ) {
+                Text(if (isResetting) "Resetting..." else "Reset Password", fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isResetting
+            ) {
+                Text("Cancel")
+            }
+        }
+    )
+}

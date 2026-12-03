@@ -39,6 +39,24 @@ enum class AppDestination {
 
 data class UiMessage(val message: String, val isError: Boolean = false)
 
+sealed interface OwnerMigrationUiState {
+    data object Idle : OwnerMigrationUiState
+    data class Running(
+        val currentCollection: String,
+        val collectionIndex: Int,
+        val totalCollections: Int,
+        val migratedCount: Int,
+        val skippedCount: Int
+    ) : OwnerMigrationUiState
+    data class Completed(
+        val migratedCount: Int,
+        val skippedCount: Int,
+        val failedCount: Int,
+        val flagSavedToFirestore: Boolean
+    ) : OwnerMigrationUiState
+    data class Error(val message: String) : OwnerMigrationUiState
+}
+
 class EduViewModel(
     private val repository: EduRepository,
     private val firestoreRepo: FirestoreAcademyRepository,
@@ -52,141 +70,236 @@ class EduViewModel(
     private val onSignOutRequested: () -> Unit = {}
 ) : ViewModel() {
 
-    private val _cloudSyncStatus = MutableStateFlow("Connecting to Cloud Firestore...")
+    private val _cloudSyncStatus = MutableStateFlow("Connecting to academy/main...")
     val cloudSyncStatus: StateFlow<String> = _cloudSyncStatus.asStateFlow()
+
+    private val _cloudSyncError = MutableStateFlow<String?>(null)
+    val cloudSyncError: StateFlow<String?> = _cloudSyncError.asStateFlow()
+
+    private val _migrationState = MutableStateFlow<OwnerMigrationUiState>(OwnerMigrationUiState.Idle)
+    val migrationState: StateFlow<OwnerMigrationUiState> = _migrationState.asStateFlow()
 
     @Volatile
     private var initialCloudSyncDone = false
+
+    fun clearCloudSyncError() {
+        _cloudSyncError.value = null
+    }
+
+    fun dismissMigrationBanner() {
+        _migrationState.value = OwnerMigrationUiState.Idle
+    }
 
     init {
         authenticatedMember?.let { member ->
             bindAuthenticatedMemberImmediate(member)
         }
         viewModelScope.launch {
-            repository.prepopulateIfNeeded()
-            authenticatedMember?.let { member ->
-                bindAuthenticatedMemberEntities(member)
-            }
-            val profileResult = firestoreRepo.ensureUserProfile(
-                userId = firebaseUserId,
-                displayName = firebaseDisplayName,
-                email = firebaseEmail,
-                photoUrl = firebasePhotoUrl
-            )
-            if (profileResult.isSuccess) {
-                repository.syncInitialWorkspaceToCloud()
-                initialCloudSyncDone = true
+            try {
+                repository.prepopulateIfNeeded()
+                authenticatedMember?.let { member ->
+                    bindAuthenticatedMemberEntities(member)
+                }
+
+                // One-time migration for signed-in OWNER (nobix001@gmail.com) only; never runs for other roles
+                val member = authenticatedMember
+                if (member != null &&
+                    member.role.equals("OWNER", ignoreCase = true) &&
+                    member.email.trim().equals(com.example.data.firebase.PERMANENT_OWNER_EMAIL, ignoreCase = true)
+                ) {
+                    val migrationResult = firestoreRepo.migrateLegacyOwnerDataToAcademy(
+                        ownerUid = firebaseUserId,
+                        ownerEmail = member.email,
+                        memberRole = member.role,
+                        onProgress = { progress ->
+                            _migrationState.value = OwnerMigrationUiState.Running(
+                                currentCollection = progress.currentCollection,
+                                collectionIndex = progress.collectionIndex,
+                                totalCollections = progress.totalCollections,
+                                migratedCount = progress.migratedCount,
+                                skippedCount = progress.skippedCount
+                            )
+                        }
+                    )
+                    when (migrationResult) {
+                        is FirestoreAcademyRepository.OwnerMigrationResult.Completed -> {
+                            _migrationState.value = OwnerMigrationUiState.Completed(
+                                migratedCount = migrationResult.migratedCount,
+                                skippedCount = migrationResult.skippedCount,
+                                failedCount = migrationResult.failedCount,
+                                flagSavedToFirestore = migrationResult.flagSavedToFirestore
+                            )
+                            showMessage(
+                                "Migration complete (${migrationResult.migratedCount} copied, ${migrationResult.skippedCount} skipped)."
+                            )
+                        }
+                        is FirestoreAcademyRepository.OwnerMigrationResult.Error -> {
+                            _migrationState.value = OwnerMigrationUiState.Error(migrationResult.message)
+                            _cloudSyncError.value = migrationResult.message
+                        }
+                        FirestoreAcademyRepository.OwnerMigrationResult.AlreadyCompleted,
+                        FirestoreAcademyRepository.OwnerMigrationResult.NotEligible -> Unit
+                    }
+                }
+
+                val isAdminOrOwner = member == null ||
+                    member.role.equals("OWNER", ignoreCase = true) ||
+                    member.role.equals("ADMIN", ignoreCase = true)
+
+                if (isAdminOrOwner) {
+                    runCatching { repository.syncInitialWorkspaceToCloud() }
+                    initialCloudSyncDone = true
+                }
                 _cloudSyncStatus.value = "Cloud Synced"
-            } else {
-                _cloudSyncStatus.value = "Cloud Verified"
+                observeCloudWorkspace()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val msg = firestoreRepo.formatSyncError("initializing cloud sync", "academy/main", t)
+                _cloudSyncStatus.value = "Offline Mode"
+                _cloudSyncError.value = msg
             }
-            observeCloudWorkspace()
         }
     }
 
     private fun observeCloudWorkspace() {
+        val role = authenticatedMember?.role?.trim()?.uppercase() ?: "ADMIN"
+        val isAdminOrOwner = role == "OWNER" || role == "ADMIN"
+        val isSubAdmin = role == "SUB_ADMIN"
+        val isTeacher = role == "TEACHER"
+        val isStaff = role == "STAFF"
+        val isStudent = role == "STUDENT"
+
         firestoreRepo.observeBranches(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/branches") }
+            .catch { error -> handleCloudFlowError(error, "academy/main/branches") }
             .onEach { docs ->
-                repository.syncBranchesFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone)
+                runCatching {
+                    repository.syncBranchesFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone && isAdminOrOwner)
+                }
                 if (docs.isNotEmpty()) _cloudSyncStatus.value = "Cloud Synced"
             }
             .launchIn(viewModelScope)
 
         firestoreRepo.observeCourses(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/courses") }
+            .catch { error -> handleCloudFlowError(error, "academy/main/courses") }
             .onEach { docs ->
-                repository.syncCoursesFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone)
-            }
-            .launchIn(viewModelScope)
-
-        firestoreRepo.observeEmployees(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/employees") }
-            .onEach { docs ->
-                repository.syncEmployeesFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone)
-            }
-            .launchIn(viewModelScope)
-
-        firestoreRepo.observeStudents(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/students") }
-            .onEach { docs ->
-                repository.syncStudentsFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone)
+                runCatching {
+                    repository.syncCoursesFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone && isAdminOrOwner)
+                }
             }
             .launchIn(viewModelScope)
 
         firestoreRepo.observeOfficeSettings(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/office_settings/default") }
+            .catch { error -> handleCloudFlowError(error, "academy/main/office_settings/default") }
             .onEach { doc ->
-                doc?.let { repository.upsertOfficeSettingsFromCloud(it.toEntity()) }
-            }
-            .launchIn(viewModelScope)
-
-        firestoreRepo.observeEmployeeAttendance(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/employee_attendance") }
-            .onEach { docs ->
-                docs.forEach { repository.upsertEmployeeAttendanceFromCloud(it.toEntity()) }
-            }
-            .launchIn(viewModelScope)
-
-        firestoreRepo.observeStudentAttendance(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/student_attendance") }
-            .onEach { docs ->
-                docs.forEach { repository.upsertStudentAttendanceFromCloud(it.toEntity()) }
-            }
-            .launchIn(viewModelScope)
-
-        firestoreRepo.observeFeePayments(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/fee_payments") }
-            .onEach { docs ->
-                docs.forEach { repository.upsertFeePaymentFromCloud(it.toEntity()) }
-            }
-            .launchIn(viewModelScope)
-
-        firestoreRepo.observeFeeInstallments(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/fee_installments") }
-            .onEach { docs ->
-                docs.forEach { repository.upsertFeeInstallmentFromCloud(it.toEntity()) }
+                doc?.let { runCatching { repository.upsertOfficeSettingsFromCloud(it.toEntity()) } }
             }
             .launchIn(viewModelScope)
 
         firestoreRepo.observeHolidays(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/holidays") }
+            .catch { error -> handleCloudFlowError(error, "academy/main/holidays") }
             .onEach { docs ->
-                repository.syncHolidaysFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone)
+                runCatching {
+                    repository.syncHolidaysFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone && isAdminOrOwner)
+                }
             }
             .launchIn(viewModelScope)
 
         firestoreRepo.observeNotifications(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/notifications") }
+            .catch { error -> handleCloudFlowError(error, "academy/main/notifications") }
             .onEach { docs ->
-                docs.forEach { repository.upsertNotificationFromCloud(it.toEntity()) }
+                docs.forEach { runCatching { repository.upsertNotificationFromCloud(it.toEntity()) } }
             }
             .launchIn(viewModelScope)
 
-        firestoreRepo.observeStudentInterviews(firebaseUserId)
-            .catch { error -> handleCloudFlowError(error, "users/$firebaseUserId/student_interviews") }
-            .onEach { docs ->
-                repository.syncStudentInterviewsFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone)
-            }
-            .launchIn(viewModelScope)
+        if (isAdminOrOwner || isSubAdmin || isTeacher || isStaff) {
+            firestoreRepo.observeEmployees(firebaseUserId, role)
+                .catch { error -> handleCloudFlowError(error, "academy/main/employees") }
+                .onEach { docs ->
+                    runCatching {
+                        repository.syncEmployeesFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone && isAdminOrOwner)
+                    }
+                }
+                .launchIn(viewModelScope)
+
+            firestoreRepo.observeEmployeeAttendance(firebaseUserId, role)
+                .catch { error -> handleCloudFlowError(error, "academy/main/employee_attendance") }
+                .onEach { docs ->
+                    docs.forEach { runCatching { repository.upsertEmployeeAttendanceFromCloud(it.toEntity()) } }
+                }
+                .launchIn(viewModelScope)
+        }
+
+        if (isAdminOrOwner || isSubAdmin || isTeacher || isStudent) {
+            firestoreRepo.observeStudents(firebaseUserId, role)
+                .catch { error -> handleCloudFlowError(error, "academy/main/students") }
+                .onEach { docs ->
+                    runCatching {
+                        repository.syncStudentsFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone && isAdminOrOwner)
+                    }
+                }
+                .launchIn(viewModelScope)
+        }
+
+        if (isAdminOrOwner || isTeacher || isStudent) {
+            firestoreRepo.observeStudentAttendance(firebaseUserId, role)
+                .catch { error -> handleCloudFlowError(error, "academy/main/student_attendance") }
+                .onEach { docs ->
+                    docs.forEach { runCatching { repository.upsertStudentAttendanceFromCloud(it.toEntity()) } }
+                }
+                .launchIn(viewModelScope)
+        }
+
+        if (isAdminOrOwner || isStudent) {
+            firestoreRepo.observeFeePayments(firebaseUserId, role)
+                .catch { error -> handleCloudFlowError(error, "academy/main/fee_payments") }
+                .onEach { docs ->
+                    docs.forEach { runCatching { repository.upsertFeePaymentFromCloud(it.toEntity()) } }
+                }
+                .launchIn(viewModelScope)
+
+            firestoreRepo.observeFeeInstallments(firebaseUserId, role)
+                .catch { error -> handleCloudFlowError(error, "academy/main/fee_installments") }
+                .onEach { docs ->
+                    docs.forEach { runCatching { repository.upsertFeeInstallmentFromCloud(it.toEntity()) } }
+                }
+                .launchIn(viewModelScope)
+        }
+
+        if (isAdminOrOwner || isSubAdmin || isStudent) {
+            firestoreRepo.observeStudentInterviews(firebaseUserId, role)
+                .catch { error -> handleCloudFlowError(error, "academy/main/student_interviews") }
+                .onEach { docs ->
+                    runCatching {
+                        repository.syncStudentInterviewsFromCloud(docs.map { it.toEntity() }, pruneDeleted = initialCloudSyncDone && isAdminOrOwner)
+                    }
+                }
+                .launchIn(viewModelScope)
+        }
     }
 
     fun forceSyncToFirebase() {
         viewModelScope.launch {
-            _cloudSyncStatus.value = "Syncing with Firebase..."
-            val profileOk = firestoreRepo.ensureUserProfile(
-                userId = firebaseUserId,
-                displayName = firebaseDisplayName,
-                email = firebaseEmail,
-                photoUrl = firebasePhotoUrl
-            ).isSuccess
-            val syncOk = repository.forceSyncAllToCloud()
-            if (profileOk && syncOk) {
-                _cloudSyncStatus.value = "Cloud Synced"
-                showMessage("All London Academy records synced to Firebase Cloud Firestore!")
-            } else {
+            _cloudSyncStatus.value = "Syncing with academy/main..."
+            _cloudSyncError.value = null
+            try {
+                val syncResult = repository.forceSyncAllToCloud()
+                syncResult.onSuccess {
+                    _cloudSyncStatus.value = "Cloud Synced"
+                    showMessage("All London Academy records synced to Firebase Cloud Firestore!")
+                }.onFailure { err ->
+                    val reason = firestoreRepo.formatSyncError("syncing records", "academy/main", err)
+                    _cloudSyncStatus.value = "Offline / Sync Pending"
+                    _cloudSyncError.value = reason
+                    showMessage(reason, isError = true)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                val reason = firestoreRepo.formatSyncError("syncing records", "academy/main", t)
                 _cloudSyncStatus.value = "Offline / Sync Pending"
-                showMessage("Could not complete Firebase sync. Check network connection.", isError = true)
+                _cloudSyncError.value = reason
+                showMessage(reason, isError = true)
             }
         }
     }
@@ -196,10 +309,10 @@ class EduViewModel(
         val fsEx = generateSequence(error) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
-        handleFirestoreError(fsEx ?: error, OperationType.LIST, path)
-        if (fsEx?.code != FirebaseFirestoreException.Code.PERMISSION_DENIED) {
-            _cloudSyncStatus.value = "Cloud Sync Warning"
-        }
+        runCatching { handleFirestoreError(fsEx ?: error, OperationType.LIST, path) }
+        val plainReason = firestoreRepo.formatSyncError("syncing", path, fsEx ?: error)
+        _cloudSyncStatus.value = "Offline / Sync Warning"
+        _cloudSyncError.value = plainReason
     }
 
     // Live Database Flows
@@ -264,36 +377,6 @@ class EduViewModel(
         _uiMessage.value = UiMessage(msg, isError)
     }
 
-    fun login(userId: String, pass: String) {
-        viewModelScope.launch {
-            val user = repository.login(userId, pass)
-            if (user == null) {
-                showMessage("Invalid User ID or Password", isError = true)
-                return@launch
-            }
-            _currentUser.value = user
-            firestoreRepo.updateActivePortalRole(firebaseUserId, user.role.name)
-            when (user.role) {
-                UserRole.ADMIN -> {
-                    _currentDestination.value = AppDestination.ADMIN_DASHBOARD
-                }
-                UserRole.SUB_ADMIN -> {
-                    _currentDestination.value = AppDestination.SUB_ADMIN_DASHBOARD
-                }
-                UserRole.EMPLOYEE -> {
-                    val emp = repository.allEmployees.first().firstOrNull { it.employeeId == user.userId }
-                    _currentEmployee.value = emp
-                    _currentDestination.value = AppDestination.EMPLOYEE_DASHBOARD
-                }
-                UserRole.STUDENT -> {
-                    val stu = repository.allStudents.first().firstOrNull { it.userId == user.userId }
-                    _currentStudent.value = stu
-                    _currentDestination.value = AppDestination.STUDENT_DASHBOARD
-                }
-            }
-        }
-    }
-
     private fun resolveUserRole(memberRole: String): UserRole = when (memberRole.trim().uppercase()) {
         "OWNER", "ADMIN" -> UserRole.ADMIN
         "SUB_ADMIN" -> UserRole.SUB_ADMIN
@@ -312,7 +395,6 @@ class EduViewModel(
         val displayName = member.displayName.ifBlank { firebaseDisplayName.ifBlank { "Academy Member" } }
         _currentUser.value = UserEntity(
             userId = portalId,
-            password = "",
             name = displayName,
             role = mappedRole,
             contactNo = "",
@@ -370,7 +452,7 @@ class EduViewModel(
 
     fun createAdditionalAdmin(
         userId: String,
-        password: String,
+        password: String = "",
         name: String,
         contactNo: String,
         email: String,
@@ -387,17 +469,16 @@ class EduViewModel(
             val result = repository.createAdditionalAdmin(
                 actorAdminId = actor.userId,
                 userId = userId,
-                password = password,
                 name = name,
                 contactNo = contactNo,
                 email = email
             )
             result.onSuccess { createdAdmin ->
-                val msg = "New Administrator '${createdAdmin.name}' (${createdAdmin.userId}) created securely."
+                val msg = "Administrator profile '${createdAdmin.name}' (${createdAdmin.userId}) saved. Manage Firebase Auth access in the Members tab."
                 showMessage(msg)
                 onResult(true, msg)
             }.onFailure { err ->
-                val msg = err.message ?: "Unable to create administrator account."
+                val msg = err.message ?: "Unable to create administrator profile."
                 showMessage(msg, isError = true)
                 onResult(false, msg)
             }
@@ -448,58 +529,14 @@ class EduViewModel(
         onSignOutRequested()
     }
 
-    fun resetAdminPasswordWithGoogleVerification(
-        adminUserId: String,
-        newPassword: String,
-        verifiedFirebaseUid: String,
-        onResult: (Boolean, String) -> Unit
-    ) {
-        viewModelScope.launch {
-            val result = repository.resetAdminPasswordAfterGoogleReauth(
-                adminUserId = adminUserId,
-                newPassword = newPassword,
-                verifiedFirebaseUid = verifiedFirebaseUid
-            )
-            result.onSuccess {
-                val msg = "Administrator password updated securely. Please sign in with your new password."
-                showMessage(msg)
-                onResult(true, msg)
-            }.onFailure { err ->
-                val msg = err.message ?: "Could not reset administrator password."
-                showMessage(msg, isError = true)
-                onResult(false, msg)
-            }
-        }
-    }
-
     fun resetPortalPasswordAsAdmin(
         targetUserId: String,
         newPassword: String,
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        val actor = _currentUser.value
-        if (actor == null || actor.role != UserRole.ADMIN) {
-            val msg = "Only an active Administrator can reset portal passwords."
-            showMessage(msg, isError = true)
-            onResult(false, msg)
-            return
-        }
-        viewModelScope.launch {
-            val result = repository.resetPasswordByAdmin(
-                targetUserId = targetUserId,
-                newPassword = newPassword,
-                actorAdminId = actor.userId
-            )
-            result.onSuccess {
-                val msg = "Portal password updated securely for $targetUserId."
-                showMessage(msg)
-                onResult(true, msg)
-            }.onFailure { err ->
-                val msg = err.message ?: "Failed to update password."
-                showMessage(msg, isError = true)
-                onResult(false, msg)
-            }
-        }
+        val msg = "Passwords are managed by Firebase Auth. Open the Members tab to reset '$targetUserId's password."
+        showMessage(msg, isError = true)
+        onResult(false, msg)
     }
 
     fun getTodayHolidayReason(date: Date = Date()): String? {

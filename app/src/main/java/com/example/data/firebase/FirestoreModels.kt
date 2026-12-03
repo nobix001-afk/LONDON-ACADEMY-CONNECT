@@ -14,8 +14,8 @@ const val PERMANENT_OWNER_EMAIL = "nobix001@gmail.com"
 
 fun portalIdToSyntheticEmail(portalUserId: String): String {
     val trimmed = portalUserId.trim().lowercase()
-    if (trimmed.contains("@")) return trimmed
-    return "$trimmed@$SYNTHETIC_EMAIL_DOMAIN"
+    val suffix = "@$SYNTHETIC_EMAIL_DOMAIN"
+    return if (trimmed.endsWith(suffix)) trimmed else "$trimmed$suffix"
 }
 
 fun emailToFirestoreKey(email: String): String =

@@ -31,15 +31,20 @@ import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.security.MessageDigest
 
 sealed interface GoogleSignInResult {
     data class Success(val user: FirebaseUser) : GoogleSignInResult
     data class Cancelled(val detail: String? = null) : GoogleSignInResult
     data object NoSavedCredential : GoogleSignInResult
-    data class Error(val message: String) : GoogleSignInResult
+    data class Error(
+        val message: String,
+        val isCredentialFailure: Boolean = false
+    ) : GoogleSignInResult
 }
 
 object GoogleAuthManager {
@@ -337,6 +342,8 @@ object GoogleAuthManager {
         return GoogleSignInResult.Error("Unsupported credential type returned.")
     }
 
+    private const val AUTH_NETWORK_TIMEOUT_MS = 15_000L
+
     suspend fun signInWithPortalIdAndPassword(
         portalUserId: String,
         password: String
@@ -347,45 +354,57 @@ object GoogleAuthManager {
         }
         val syntheticEmail = portalIdToSyntheticEmail(cleanId)
         return try {
-            val authResult = Firebase.auth.signInWithEmailAndPassword(syntheticEmail, password).await()
+            val authResult = withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
+                Firebase.auth.signInWithEmailAndPassword(syntheticEmail, password).await()
+            }
             val user = authResult.user
             if (user != null) {
                 GoogleSignInResult.Success(user)
             } else {
-                GoogleSignInResult.Error("Sign-in returned no user.")
+                GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
             }
+        } catch (_: TimeoutCancellationException) {
+            Log.w(TAG, "ID/Password sign-in timed out after 15s")
+            GoogleSignInResult.Error("Sign-in timed out after 15 seconds. Please check your internet connection and try again.")
         } catch (e: CancellationException) {
             throw e
         } catch (e: FirebaseAuthInvalidUserException) {
             if (e.errorCode == "ERROR_USER_DISABLED") {
-                GoogleSignInResult.Error("Access denied")
+                GoogleSignInResult.Error("Access denied. Contact your Admin.")
             } else {
-                GoogleSignInResult.Error("Invalid User ID or Password.")
+                GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
             }
         } catch (_: FirebaseAuthInvalidCredentialsException) {
-            GoogleSignInResult.Error("Invalid User ID or Password.")
+            GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
         } catch (e: FirebaseAuthException) {
             Log.w(TAG, "ID/Password sign-in failed (${e.errorCode})")
-            val msg = when (e.errorCode) {
-                "ERROR_USER_DISABLED" -> "Access denied"
-                "ERROR_TOO_MANY_REQUESTS" -> "Too many login attempts. Please wait and try again."
-                "ERROR_NETWORK_REQUEST_FAILED" -> "Network error. Please check your internet connection."
-                else -> "Invalid User ID or Password."
+            when (e.errorCode) {
+                "ERROR_USER_DISABLED" ->
+                    GoogleSignInResult.Error("Access denied. Contact your Admin.")
+                "ERROR_TOO_MANY_REQUESTS" ->
+                    GoogleSignInResult.Error("Too many failed attempts. Please wait 60 seconds and try again.")
+                "ERROR_NETWORK_REQUEST_FAILED" ->
+                    GoogleSignInResult.Error("Network error. Please check your internet connection and try again.")
+                else ->
+                    GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
             }
-            GoogleSignInResult.Error(msg)
-        } catch (e: Exception) {
-            Log.w(TAG, "ID/Password sign-in error: ${e.javaClass.simpleName}")
+        } catch (t: Throwable) {
+            Log.e(TAG, "ID/Password sign-in error: ${t.javaClass.simpleName}", t)
             GoogleSignInResult.Error("Unable to sign in. Please check your internet connection and try again.")
         }
     }
 
     suspend fun hasMustChangePasswordClaim(user: FirebaseUser): Boolean {
         return try {
-            val tokenResult = user.getIdToken(true).await()
+            val tokenResult = withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
+                user.getIdToken(true).await()
+            }
             tokenResult.claims["mustChangePassword"] == true
+        } catch (_: TimeoutCancellationException) {
+            false
         } catch (e: CancellationException) {
             throw e
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -397,25 +416,36 @@ object GoogleAuthManager {
         val user = Firebase.auth.currentUser
             ?: return Result.failure(IllegalStateException("No authenticated user found."))
 
+        if (currentPassword.isEmpty()) {
+            return Result.failure(IllegalArgumentException("Please enter your current password."))
+        }
         if (newPassword.length < 8) {
             return Result.failure(IllegalArgumentException("New password must be at least 8 characters long."))
         }
         if (!newPassword.any { it.isLetter() } || !newPassword.any { it.isDigit() }) {
             return Result.failure(IllegalArgumentException("New password must include both letters and numbers."))
         }
-        if (currentPassword.isNotEmpty() && newPassword == currentPassword) {
+        if (newPassword == currentPassword) {
             return Result.failure(IllegalArgumentException("New password must be different from your current password."))
         }
 
+        val email = user.email?.trim().orEmpty()
+        if (email.isEmpty()) {
+            return Result.failure(IllegalStateException("Account email is missing. Please sign out and sign in again."))
+        }
+
         return try {
-            val email = user.email?.trim().orEmpty()
-            if (currentPassword.isNotEmpty() && email.isNotEmpty()) {
+            withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
+                // Re-authenticate first before updating the Firebase Auth password
                 val credential = EmailAuthProvider.getCredential(email, currentPassword)
                 user.reauthenticate(credential).await()
+                user.updatePassword(newPassword).await()
+                runCatching { user.getIdToken(true).await() }
             }
-            user.updatePassword(newPassword).await()
-            runCatching { user.getIdToken(true).await() }
             Result.success(Unit)
+        } catch (_: TimeoutCancellationException) {
+            Log.w(TAG, "Password update timed out after 15s")
+            Result.failure(IllegalStateException("Password update timed out after 15 seconds. Please check your internet connection and try again."))
         } catch (e: CancellationException) {
             throw e
         } catch (_: FirebaseAuthInvalidCredentialsException) {
@@ -423,14 +453,14 @@ object GoogleAuthManager {
         } catch (e: FirebaseAuthException) {
             Log.w(TAG, "Password update failed (${e.errorCode})")
             val msg = when (e.errorCode) {
-                "ERROR_REQUIRES_RECENT_LOGIN" -> "Please enter your current password to verify your identity."
+                "ERROR_REQUIRES_RECENT_LOGIN" -> "Please verify your current password and try again."
                 "ERROR_WEAK_PASSWORD" -> "Please choose a stronger password (at least 8 characters with letters and numbers)."
                 "ERROR_NETWORK_REQUEST_FAILED" -> "Network error. Please check your internet connection."
                 else -> "Could not update password. Please verify your current password and try again."
             }
             Result.failure(IllegalStateException(msg))
-        } catch (e: Exception) {
-            Log.w(TAG, "Password update error: ${e.javaClass.simpleName}")
+        } catch (t: Throwable) {
+            Log.e(TAG, "Password update error: ${t.javaClass.simpleName}", t)
             Result.failure(IllegalStateException("Could not update password. Please try again."))
         }
     }

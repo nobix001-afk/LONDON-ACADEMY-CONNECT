@@ -1,0 +1,203 @@
+package com.example.data.firebase
+
+import android.util.Log
+import com.google.firebase.functions.FirebaseFunctions
+import com.google.firebase.functions.FirebaseFunctionsException
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.withTimeout
+import java.util.concurrent.TimeUnit
+
+sealed interface FunctionsCallResult<out T> {
+    data class Success<T>(val data: T) : FunctionsCallResult<T>
+    data class Error(val message: String) : FunctionsCallResult<Nothing>
+}
+
+data class CreatedMemberResponse(
+    val uid: String,
+    val role: String,
+    val portalUserId: String,
+    val email: String,
+    val displayName: String,
+    val isActive: Boolean,
+    val mustChangePassword: Boolean
+)
+
+data class ResetPasswordResponse(
+    val uid: String,
+    val mustChangePassword: Boolean
+)
+
+data class SetMemberActiveResponse(
+    val uid: String,
+    val isActive: Boolean
+)
+
+data class DeleteMemberResponse(
+    val uid: String,
+    val deleted: Boolean
+)
+
+/**
+ * Thin wrapper around Cloud Functions v2 callables in asia-southeast1.
+ * Every call is wrapped in try/catch with a 15-second timeout and never logs or persists passwords.
+ */
+object FunctionsClient {
+
+    private const val TAG = "FunctionsClient"
+    private const val REGION = "asia-southeast1"
+    private const val CALL_TIMEOUT_MS = 15_000L
+
+    private fun functions(): FirebaseFunctions =
+        FirebaseFunctions.getInstance(REGION)
+
+    suspend fun createMember(
+        role: String,
+        portalUserId: String,
+        displayName: String,
+        password: String,
+        linkedEntityId: String? = null,
+        permissions: Map<String, Boolean>? = null
+    ): FunctionsCallResult<CreatedMemberResponse> {
+        val cleanRole = role.trim().uppercase()
+        val cleanId = portalUserId.trim()
+        val cleanName = displayName.trim()
+
+        val payload = buildMap<String, Any> {
+            put("role", cleanRole)
+            put("portalUserId", cleanId)
+            put("displayName", cleanName)
+            put("password", password)
+            if (!linkedEntityId.isNullOrBlank()) {
+                put("linkedEntityId", linkedEntityId.trim())
+            }
+            if (permissions != null) {
+                put("permissions", permissions)
+            }
+        }
+
+        return callFunction("createMember", payload) { data ->
+            CreatedMemberResponse(
+                uid = (data["uid"] as? String).orEmpty(),
+                role = (data["role"] as? String) ?: cleanRole,
+                portalUserId = (data["portalUserId"] as? String) ?: cleanId,
+                email = (data["email"] as? String).orEmpty(),
+                displayName = (data["displayName"] as? String) ?: cleanName,
+                isActive = (data["isActive"] as? Boolean) ?: true,
+                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: true
+            )
+        }
+    }
+
+    suspend fun resetMemberPassword(
+        targetUid: String,
+        newPassword: String
+    ): FunctionsCallResult<ResetPasswordResponse> {
+        val cleanUid = targetUid.trim()
+        val payload = mapOf<String, Any>(
+            "targetUid" to cleanUid,
+            "newPassword" to newPassword
+        )
+        return callFunction("resetMemberPassword", payload) { data ->
+            ResetPasswordResponse(
+                uid = (data["uid"] as? String) ?: cleanUid,
+                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: true
+            )
+        }
+    }
+
+    suspend fun setMemberActive(
+        targetUid: String,
+        isActive: Boolean
+    ): FunctionsCallResult<SetMemberActiveResponse> {
+        val cleanUid = targetUid.trim()
+        val payload = mapOf<String, Any>(
+            "targetUid" to cleanUid,
+            "isActive" to isActive
+        )
+        return callFunction("setMemberActive", payload) { data ->
+            SetMemberActiveResponse(
+                uid = (data["uid"] as? String) ?: cleanUid,
+                isActive = (data["isActive"] as? Boolean) ?: isActive
+            )
+        }
+    }
+
+    suspend fun deleteMember(
+        targetUid: String
+    ): FunctionsCallResult<DeleteMemberResponse> {
+        val cleanUid = targetUid.trim()
+        val payload = mapOf<String, Any>(
+            "targetUid" to cleanUid
+        )
+        return callFunction("deleteMember", payload) { data ->
+            DeleteMemberResponse(
+                uid = (data["uid"] as? String) ?: cleanUid,
+                deleted = (data["deleted"] as? Boolean) ?: true
+            )
+        }
+    }
+
+    private suspend fun <T> callFunction(
+        functionName: String,
+        payload: Map<String, Any>,
+        parser: (Map<String, Any?>) -> T
+    ): FunctionsCallResult<T> {
+        return try {
+            val rawResult = withTimeout(CALL_TIMEOUT_MS) {
+                val callable = functions()
+                    .getHttpsCallable(functionName)
+                    .apply { setTimeout(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+                callable.call(payload).await().getData()
+            }
+            @Suppress("UNCHECKED_CAST")
+            val map = (rawResult as? Map<String, Any?>) ?: emptyMap()
+            FunctionsCallResult.Success(parser(map))
+        } catch (e: TimeoutCancellationException) {
+            Log.e(TAG, "Callable '$functionName' timed out after 15 seconds", e)
+            FunctionsCallResult.Error("Request timed out after 15 seconds. Please check your internet connection and try again.")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            val formatted = formatFunctionsError(functionName, t)
+            Log.e(TAG, "Callable '$functionName' failed: $formatted", t)
+            FunctionsCallResult.Error(formatted)
+        }
+    }
+
+    private fun formatFunctionsError(functionName: String, t: Throwable): String {
+        val fnEx = generateSequence(t) { it.cause }
+            .filterIsInstance<FirebaseFunctionsException>()
+            .firstOrNull()
+
+        if (fnEx != null) {
+            val serverMessage = fnEx.message
+                ?.trim()
+                ?.takeIf { it.isNotBlank() && !it.equals(fnEx.code.name, ignoreCase = true) }
+            return when (fnEx.code) {
+                FirebaseFunctionsException.Code.PERMISSION_DENIED ->
+                    serverMessage ?: "Permission denied. You are not authorized to perform this action."
+                FirebaseFunctionsException.Code.ALREADY_EXISTS ->
+                    serverMessage ?: "That Login ID already exists."
+                FirebaseFunctionsException.Code.INVALID_ARGUMENT ->
+                    serverMessage ?: "Invalid input. Please check the Login ID, name, and password."
+                FirebaseFunctionsException.Code.FAILED_PRECONDITION ->
+                    serverMessage ?: "Action could not be completed for this account."
+                FirebaseFunctionsException.Code.UNAUTHENTICATED ->
+                    serverMessage ?: "Authentication required. Please sign out and sign in again."
+                FirebaseFunctionsException.Code.NOT_FOUND ->
+                    serverMessage ?: "Member account or server function '$functionName' was not found."
+                FirebaseFunctionsException.Code.DEADLINE_EXCEEDED ->
+                    "Server request timed out. Please try again."
+                FirebaseFunctionsException.Code.UNAVAILABLE ->
+                    "Service unavailable. Please check your internet connection and try again."
+                else ->
+                    serverMessage ?: "Server error (${fnEx.code.name}). Please try again."
+            }
+        }
+
+        val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        return "Unable to reach server ($detail). Please check your internet connection and try again."
+    }
+}

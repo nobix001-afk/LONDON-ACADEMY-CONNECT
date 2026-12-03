@@ -1,7 +1,6 @@
 package com.example.data.repository
 
 import android.location.Location
-import com.example.data.PasswordHasher
 import com.example.data.dao.AppDao
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.model.*
@@ -22,7 +21,13 @@ class EduRepository(
         val fs = firestoreRepo ?: return
         val uid = firebaseUid ?: return
         if (uid.isBlank()) return
-        runCatching { block(fs, uid) }
+        try {
+            block(fs, uid)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (_: Throwable) {
+            // Keep app usable offline; FirestoreAcademyRepository already logs details
+        }
     }
 
     val allUsers: Flow<List<UserEntity>> = dao.getAllUsersFlow()
@@ -50,43 +55,19 @@ class EduRepository(
 
     suspend fun getActiveAdmins(): List<UserEntity> = dao.getActiveAdmins()
 
-    suspend fun login(userId: String, pass: String): UserEntity? {
-        val cleanId = userId.trim()
-        if (cleanId.isEmpty() || pass.isEmpty()) return null
-        val user = dao.getActiveUserById(cleanId) ?: return null
-        if (!PasswordHasher.verifyAsync(pass, user.password)) return null
-
-        // Transparently upgrade any legacy plaintext or older-iteration hash to 600,000-iteration PBKDF2
-        val effectiveUser = if (PasswordHasher.needsRehash(user.password)) {
-            val upgradedHash = PasswordHasher.hashAsync(pass)
-            dao.updatePasswordHashAndActivate(user.userId, upgradedHash)
-            user.copy(password = upgradedHash)
-        } else {
-            user
-        }
-
-        logAudit(effectiveUser.userId, effectiveUser.role.name, "LOGIN", "User logged in successfully")
-        return effectiveUser
-    }
-
     suspend fun getUserById(userId: String): UserEntity? = dao.getUserById(userId)
 
     /**
-     * Admin-authorized creation of additional Administrator accounts.
-     * Enforces active Admin caller, unique User ID, strong PBKDF2-hashed password, and audit logging.
+     * Caches a non-secret Administrator profile record locally (no password stored locally).
+     * Actual authentication and roles are governed by Firebase Auth + Firestore academy/main/members.
      */
     suspend fun createAdditionalAdmin(
         actorAdminId: String,
         userId: String,
-        password: String,
         name: String,
         contactNo: String,
         email: String
     ): Result<UserEntity> {
-        val actor = dao.getActiveUserById(actorAdminId.trim())
-        if (actor == null || actor.role != UserRole.ADMIN) {
-            return Result.failure(SecurityException("Only an active Administrator can create new Administrator accounts."))
-        }
         val cleanId = userId.trim()
         val cleanName = name.trim()
         val cleanContact = contactNo.trim()
@@ -100,15 +81,11 @@ class EduRepository(
         if (cleanName.isBlank() || cleanName.length > 100) {
             return Result.failure(IllegalArgumentException("Administrator full name is required (max 100 characters)."))
         }
-        PasswordHasher.validateStrength(password)?.let { strengthErr ->
-            return Result.failure(IllegalArgumentException(strengthErr))
-        }
         if (dao.getUserById(cleanId) != null) {
             return Result.failure(IllegalArgumentException("User ID '$cleanId' is already in use."))
         }
         val newAdmin = UserEntity(
             userId = cleanId,
-            password = PasswordHasher.hashAsync(password),
             name = cleanName,
             role = UserRole.ADMIN,
             contactNo = cleanContact,
@@ -117,28 +94,23 @@ class EduRepository(
         )
         dao.insertUser(newAdmin)
         logAudit(
-            actor.userId,
+            actorAdminId.ifBlank { "ADMIN" },
             UserRole.ADMIN.name,
             "ADMIN_CREATED",
-            "Administrator created additional admin account: ${newAdmin.name} (${newAdmin.userId})"
+            "Cached administrator profile: ${newAdmin.name} (${newAdmin.userId})"
         )
         return Result.success(newAdmin)
     }
 
     /**
-     * Admin-authorized removal of another Administrator account.
-     * Prevents self-removal and guarantees at least one active Administrator always remains.
+     * Removes a secondary Administrator profile from the local cache.
      */
     suspend fun removeSecondaryAdmin(
         targetAdminId: String,
         actorAdminId: String
     ): Result<Unit> {
-        val actor = dao.getActiveUserById(actorAdminId.trim())
-        if (actor == null || actor.role != UserRole.ADMIN) {
-            return Result.failure(SecurityException("Only an active Administrator can remove another Administrator."))
-        }
         val cleanTarget = targetAdminId.trim()
-        if (cleanTarget == actor.userId) {
+        if (cleanTarget == actorAdminId.trim()) {
             return Result.failure(IllegalArgumentException("You cannot remove your own currently signed-in Administrator account."))
         }
         val target = dao.getUserById(cleanTarget)
@@ -151,98 +123,28 @@ class EduRepository(
         }
         dao.deleteAdminUser(target.userId)
         logAudit(
-            actor.userId,
+            actorAdminId.ifBlank { "ADMIN" },
             UserRole.ADMIN.name,
             "ADMIN_REMOVED",
-            "Administrator removed admin account: ${target.name} (${target.userId})"
-        )
-        return Result.success(Unit)
-    }
-
-    /**
-     * Admin-authorized password reset for Staff, Sub-Admin, or Student portal accounts.
-     * Also activates cloud-synced accounts that were initially provisioned in a locked state.
-     */
-    suspend fun resetPasswordByAdmin(
-        targetUserId: String,
-        newPassword: String,
-        actorAdminId: String
-    ): Result<Unit> {
-        val actor = dao.getActiveUserById(actorAdminId.trim())
-        if (actor == null || actor.role != UserRole.ADMIN) {
-            return Result.failure(SecurityException("Only an active Administrator can reset portal passwords."))
-        }
-        PasswordHasher.validateStrength(newPassword)?.let { strengthErr ->
-            return Result.failure(IllegalArgumentException(strengthErr))
-        }
-        val target = dao.getUserById(targetUserId.trim())
-            ?: return Result.failure(IllegalArgumentException("Portal user '$targetUserId' not found."))
-        val hashed = PasswordHasher.hashAsync(newPassword)
-        dao.updatePasswordHashAndActivate(target.userId, hashed)
-        logAudit(
-            actor.userId,
-            actor.role.name,
-            "PASSWORD_RESET_BY_ADMIN",
-            "Administrator reset portal password for ${target.userId} (${target.role})"
-        )
-        return Result.success(Unit)
-    }
-
-    /**
-     * Admin self-recovery authorized strictly after live Google Workspace re-authentication
-     * proves the caller owns the signed-in Firebase account.
-     */
-    suspend fun resetAdminPasswordAfterGoogleReauth(
-        adminUserId: String,
-        newPassword: String,
-        verifiedFirebaseUid: String
-    ): Result<Unit> {
-        if (verifiedFirebaseUid.isBlank()) {
-            return Result.failure(SecurityException("Google account verification is required."))
-        }
-        if (!firebaseUid.isNullOrBlank() && verifiedFirebaseUid != firebaseUid) {
-            return Result.failure(SecurityException("Verified Google account does not match the signed-in workspace owner."))
-        }
-        PasswordHasher.validateStrength(newPassword)?.let { strengthErr ->
-            return Result.failure(IllegalArgumentException(strengthErr))
-        }
-        val target = dao.getUserById(adminUserId.trim())
-            ?: return Result.failure(IllegalArgumentException("Administrator account '$adminUserId' not found."))
-        if (target.role != UserRole.ADMIN) {
-            return Result.failure(SecurityException("Google recovery is restricted to Administrator accounts. Staff and students must contact an Admin."))
-        }
-        val hashed = PasswordHasher.hashAsync(newPassword)
-        dao.updatePasswordHashAndActivate(target.userId, hashed)
-        logAudit(
-            target.userId,
-            UserRole.ADMIN.name,
-            "ADMIN_PASSWORD_RESET",
-            "Administrator password reset after verified Google account re-authentication"
+            "Removed cached administrator profile: ${target.name} (${target.userId})"
         )
         return Result.success(Unit)
     }
 
     suspend fun insertUser(user: UserEntity) {
-        val securePassword = if (PasswordHasher.isHashed(user.password)) {
-            user.password
-        } else {
-            PasswordHasher.hashAsync(user.password)
-        }
-        dao.insertUser(user.copy(password = securePassword))
+        dao.insertUser(user)
     }
 
-    suspend fun insertEmployee(employee: EmployeeEntity, initialPass: String) {
+    suspend fun insertEmployee(employee: EmployeeEntity, initialPass: String = "") {
         dao.insertEmployee(employee)
         val isSubAdmin = employee.department.equals("Sub-Admin", ignoreCase = true)
-        val hasPassword = initialPass.isNotBlank()
         val user = UserEntity(
             userId = employee.employeeId,
-            password = if (hasPassword) PasswordHasher.hashAsync(initialPass) else PasswordHasher.createLockedPlaceholderAsync(),
             name = employee.name,
             role = if (isSubAdmin) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
             contactNo = employee.contactNo,
             email = employee.email,
-            isActive = hasPassword
+            isActive = true
         )
         dao.insertUser(user)
         syncCloud { fs, uid -> fs.saveEmployee(uid, employee) }
@@ -268,16 +170,14 @@ class EduRepository(
         )
     }
 
-    suspend fun insertStudent(student: StudentEntity, initialPass: String, creatorId: String = "ADMIN") {
+    suspend fun insertStudent(student: StudentEntity, initialPass: String = "", creatorId: String = "ADMIN") {
         dao.insertStudent(student)
-        val hasPassword = initialPass.isNotBlank()
         val user = UserEntity(
             userId = student.userId,
-            password = if (hasPassword) PasswordHasher.hashAsync(initialPass) else PasswordHasher.createLockedPlaceholderAsync(),
             name = student.name,
             role = UserRole.STUDENT,
             contactNo = student.contactNo,
-            isActive = hasPassword
+            isActive = true
         )
         dao.insertUser(user)
 
@@ -664,12 +564,11 @@ class EduRepository(
             dao.insertUser(
                 UserEntity(
                     userId = employee.employeeId,
-                    password = PasswordHasher.createLockedPlaceholderAsync(),
                     name = employee.name,
                     role = if (employee.department.equals("Sub-Admin", ignoreCase = true)) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
                     contactNo = employee.contactNo,
                     email = employee.email,
-                    isActive = false
+                    isActive = true
                 )
             )
         }
@@ -690,11 +589,10 @@ class EduRepository(
             dao.insertUser(
                 UserEntity(
                     userId = mergedStudent.userId,
-                    password = PasswordHasher.createLockedPlaceholderAsync(),
                     name = mergedStudent.name,
                     role = UserRole.STUDENT,
                     contactNo = mergedStudent.contactNo,
-                    isActive = false
+                    isActive = true
                 )
             )
         }
@@ -888,24 +786,40 @@ class EduRepository(
         }
     }
 
-    suspend fun forceSyncAllToCloud(): Boolean {
-        val fs = firestoreRepo ?: return false
-        val uid = firebaseUid?.takeIf { it.isNotBlank() } ?: return false
-        return runCatching {
-            dao.getAllBranchesFlow().first().forEach { fs.saveBranch(uid, it) }
-            dao.getAllCoursesFlow().first().forEach { fs.saveCourse(uid, it) }
-            dao.getAllEmployeesFlow().first().forEach { fs.saveEmployee(uid, it) }
-            dao.getAllStudentsFlow().first().forEach { fs.saveStudent(uid, it) }
-            dao.getOfficeSettingsOnce()?.let { fs.saveOfficeSettings(uid, it) }
-            dao.getAllHolidaysFlow().first().forEach { fs.saveHoliday(uid, it) }
-            dao.getAllNotificationsFlow().first().forEach { fs.saveNotification(uid, it) }
-            dao.getAllPaymentsFlow().first().forEach { fs.saveFeePayment(uid, it) }
-            dao.getAllInstallmentsFlow().first().forEach { fs.saveFeeInstallment(uid, it) }
-            dao.getAllEmployeeAttendanceFlow().first().take(50).forEach { fs.saveEmployeeAttendance(uid, it) }
-            dao.getAllStudentAttendanceFlow().first().take(50).forEach { fs.saveStudentAttendance(uid, it) }
-            dao.getAllStudentInterviewsFlow().first().forEach { fs.saveStudentInterview(uid, it) }
-            true
-        }.getOrDefault(false)
+    suspend fun forceSyncAllToCloud(): Result<Unit> {
+        val fs = firestoreRepo ?: return Result.failure(IllegalStateException("Cloud sync is not configured."))
+        val uid = firebaseUid?.takeIf { it.isNotBlank() }
+            ?: return Result.failure(IllegalStateException("Not signed in."))
+        return try {
+            var firstFailure: Throwable? = null
+            fun record(res: Result<*>) {
+                if (firstFailure == null && res.isFailure) {
+                    firstFailure = res.exceptionOrNull()
+                }
+            }
+            dao.getAllBranchesFlow().first().forEach { record(fs.saveBranch(uid, it)) }
+            dao.getAllCoursesFlow().first().forEach { record(fs.saveCourse(uid, it)) }
+            dao.getAllEmployeesFlow().first().forEach { record(fs.saveEmployee(uid, it)) }
+            dao.getAllStudentsFlow().first().forEach { record(fs.saveStudent(uid, it)) }
+            dao.getOfficeSettingsOnce()?.let { record(fs.saveOfficeSettings(uid, it)) }
+            dao.getAllHolidaysFlow().first().forEach { record(fs.saveHoliday(uid, it)) }
+            dao.getAllNotificationsFlow().first().forEach { record(fs.saveNotification(uid, it)) }
+            dao.getAllPaymentsFlow().first().forEach { record(fs.saveFeePayment(uid, it)) }
+            dao.getAllInstallmentsFlow().first().forEach { record(fs.saveFeeInstallment(uid, it)) }
+            dao.getAllEmployeeAttendanceFlow().first().take(50).forEach { record(fs.saveEmployeeAttendance(uid, it)) }
+            dao.getAllStudentAttendanceFlow().first().take(50).forEach { record(fs.saveStudentAttendance(uid, it)) }
+            dao.getAllStudentInterviewsFlow().first().forEach { record(fs.saveStudentInterview(uid, it)) }
+            val failure = firstFailure
+            if (failure != null) {
+                Result.failure(failure)
+            } else {
+                Result.success(Unit)
+            }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Result.failure(t)
+        }
     }
 
     suspend fun markStudentAttendance(attendance: StudentAttendanceEntity, teacherId: String) {

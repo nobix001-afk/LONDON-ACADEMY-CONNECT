@@ -53,7 +53,56 @@ import com.example.ui.theme.Navy900
 import com.example.ui.theme.PrimaryBlue
 import com.example.ui.theme.RoyalDarkRed
 import com.example.ui.theme.RoyalDarkRedDeep
+import android.util.Log
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+private const val TAG_LOGIN = "LoginScreen"
+private const val MAX_FAILED_LOGIN_ATTEMPTS = 5
+private const val LOGIN_LOCKOUT_DURATION_MS = 60_000L
+private const val LOGIN_CALL_TIMEOUT_MS = 15_000L
+
+private object LoginLockoutTracker {
+    private const val PREFS_NAME = "la_portal_login_lockout"
+    private const val KEY_FAILED_ATTEMPTS = "failed_attempts"
+    private const val KEY_LOCKOUT_UNTIL_MS = "lockout_until_ms"
+
+    private fun prefs(context: Context) = runCatching {
+        context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }.getOrNull()
+
+    fun remainingLockoutSeconds(context: Context): Int {
+        val untilMs = prefs(context)?.getLong(KEY_LOCKOUT_UNTIL_MS, 0L) ?: 0L
+        val remainingMs = untilMs - System.currentTimeMillis()
+        if (remainingMs <= 0L) {
+            if (untilMs > 0L) {
+                prefs(context)?.edit()?.putLong(KEY_LOCKOUT_UNTIL_MS, 0L)?.putInt(KEY_FAILED_ATTEMPTS, 0)?.apply()
+            }
+            return 0
+        }
+        return ((remainingMs + 999L) / 1000L).toInt().coerceAtLeast(1)
+    }
+
+    fun recordFailedAttempt(context: Context): Pair<Int, Int> {
+        val p = prefs(context) ?: return 1 to 0
+        val current = p.getInt(KEY_FAILED_ATTEMPTS, 0) + 1
+        return if (current >= MAX_FAILED_LOGIN_ATTEMPTS) {
+            val untilMs = System.currentTimeMillis() + LOGIN_LOCKOUT_DURATION_MS
+            p.edit().putInt(KEY_FAILED_ATTEMPTS, 0).putLong(KEY_LOCKOUT_UNTIL_MS, untilMs).apply()
+            MAX_FAILED_LOGIN_ATTEMPTS to (LOGIN_LOCKOUT_DURATION_MS / 1000L).toInt()
+        } else {
+            p.edit().putInt(KEY_FAILED_ATTEMPTS, current).apply()
+            current to 0
+        }
+    }
+
+    fun reset(context: Context) {
+        prefs(context)?.edit()?.putInt(KEY_FAILED_ATTEMPTS, 0)?.putLong(KEY_LOCKOUT_UNTIL_MS, 0L)?.apply()
+    }
+}
 
 private tailrec fun Context.findHostActivity(): Activity? = when (this) {
     is Activity -> this
@@ -83,6 +132,9 @@ fun LoginScreen(
     var isBrowserSigningIn by remember { mutableStateOf(false) }
     var isPasswordSigningIn by remember { mutableStateOf(false) }
     var localErrorMessage by remember { mutableStateOf<String?>(null) }
+    var lockoutRemainingSeconds by remember {
+        mutableIntStateOf(LoginLockoutTracker.remainingLockoutSeconds(context))
+    }
 
     var showPrivacyPolicy by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
@@ -90,19 +142,43 @@ fun LoginScreen(
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
     val isBusy = isGoogleSigningIn || isBrowserSigningIn || isPasswordSigningIn
+    val isLockedOut = lockoutRemainingSeconds > 0
+
+    LaunchedEffect(lockoutRemainingSeconds) {
+        if (lockoutRemainingSeconds > 0) {
+            delay(1_000L)
+            lockoutRemainingSeconds = LoginLockoutTracker.remainingLockoutSeconds(context)
+        }
+    }
 
     LaunchedEffect(Unit) {
-        val pendingResult = GoogleAuthManager.checkPendingBrowserSignIn()
-        when (pendingResult) {
-            is GoogleSignInResult.Success -> onSignedIn()
-            is GoogleSignInResult.Error -> localErrorMessage = pendingResult.message
-            is GoogleSignInResult.Cancelled,
-            GoogleSignInResult.NoSavedCredential -> Unit
+        try {
+            val pendingResult = withTimeout(LOGIN_CALL_TIMEOUT_MS) {
+                GoogleAuthManager.checkPendingBrowserSignIn()
+            }
+            when (pendingResult) {
+                is GoogleSignInResult.Success -> onSignedIn()
+                is GoogleSignInResult.Error -> localErrorMessage = pendingResult.message
+                is GoogleSignInResult.Cancelled,
+                GoogleSignInResult.NoSavedCredential -> Unit
+            }
+        } catch (_: TimeoutCancellationException) {
+            Log.w(TAG_LOGIN, "Checking pending browser sign-in timed out")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(TAG_LOGIN, "Unexpected error checking pending browser sign-in", t)
         }
     }
 
     fun submitIdPasswordLogin() {
         if (isBusy) return
+        val remaining = LoginLockoutTracker.remainingLockoutSeconds(context)
+        if (remaining > 0) {
+            lockoutRemainingSeconds = remaining
+            localErrorMessage = "Too many failed attempts. Try again in ${remaining}s."
+            return
+        }
         val cleanId = portalUserId.trim()
         if (cleanId.isEmpty() || portalPassword.isEmpty()) {
             localErrorMessage = "Please enter your User ID and Password."
@@ -112,16 +188,43 @@ fun LoginScreen(
         localErrorMessage = null
         isPasswordSigningIn = true
         coroutineScope.launch {
-            when (val result = GoogleAuthManager.signInWithPortalIdAndPassword(cleanId, portalPassword)) {
-                is GoogleSignInResult.Success -> {
-                    portalPassword = ""
-                    onSignedIn()
+            try {
+                val result = withTimeout(LOGIN_CALL_TIMEOUT_MS) {
+                    GoogleAuthManager.signInWithPortalIdAndPassword(cleanId, portalPassword)
                 }
-                is GoogleSignInResult.Error -> localErrorMessage = result.message
-                is GoogleSignInResult.Cancelled -> localErrorMessage = result.detail ?: "Sign-in cancelled."
-                GoogleSignInResult.NoSavedCredential -> Unit
+                when (result) {
+                    is GoogleSignInResult.Success -> {
+                        LoginLockoutTracker.reset(context)
+                        lockoutRemainingSeconds = 0
+                        portalPassword = ""
+                        onSignedIn()
+                    }
+                    is GoogleSignInResult.Error -> {
+                        if (result.isCredentialFailure) {
+                            val (_, lockedSec) = LoginLockoutTracker.recordFailedAttempt(context)
+                            if (lockedSec > 0) {
+                                lockoutRemainingSeconds = lockedSec
+                                localErrorMessage = "Wrong ID or password. Login disabled for ${lockedSec}s."
+                            } else {
+                                localErrorMessage = result.message
+                            }
+                        } else {
+                            localErrorMessage = result.message
+                        }
+                    }
+                    is GoogleSignInResult.Cancelled -> localErrorMessage = result.detail ?: "Sign-in cancelled."
+                    GoogleSignInResult.NoSavedCredential -> Unit
+                }
+            } catch (_: TimeoutCancellationException) {
+                localErrorMessage = "Sign-in timed out after 15 seconds. Please check your internet connection and try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG_LOGIN, "Unexpected error during ID/Password login", t)
+                localErrorMessage = "Unable to sign in. Please try again."
+            } finally {
+                isPasswordSigningIn = false
             }
-            isPasswordSigningIn = false
         }
     }
 
@@ -275,16 +378,24 @@ fun LoginScreen(
                             localErrorMessage = null
                             isGoogleSigningIn = true
                             coroutineScope.launch {
-                                when (val result = GoogleAuthManager.signInInteractive(activityContext)) {
-                                    is GoogleSignInResult.Success -> onSignedIn()
-                                    is GoogleSignInResult.Error -> localErrorMessage = result.message
-                                    is GoogleSignInResult.Cancelled -> {
-                                        val suffix = result.detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
-                                        localErrorMessage = "Google Sign-In did not complete$suffix. Try 'Sign in with Google (Browser)' below."
+                                try {
+                                    when (val result = GoogleAuthManager.signInInteractive(activityContext)) {
+                                        is GoogleSignInResult.Success -> onSignedIn()
+                                        is GoogleSignInResult.Error -> localErrorMessage = result.message
+                                        is GoogleSignInResult.Cancelled -> {
+                                            val suffix = result.detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                                            localErrorMessage = "Google Sign-In did not complete$suffix. Try 'Sign in with Google (Browser)' below."
+                                        }
+                                        GoogleSignInResult.NoSavedCredential -> Unit
                                     }
-                                    GoogleSignInResult.NoSavedCredential -> Unit
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    Log.e(TAG_LOGIN, "Unexpected error during Google Sign-In", t)
+                                    localErrorMessage = "Google Sign-In failed: ${t.localizedMessage ?: "Please try again."}"
+                                } finally {
+                                    isGoogleSigningIn = false
                                 }
-                                isGoogleSigningIn = false
                             }
                         },
                         enabled = !isBusy,
@@ -331,15 +442,23 @@ fun LoginScreen(
                             localErrorMessage = null
                             isBrowserSigningIn = true
                             coroutineScope.launch {
-                                when (val result = GoogleAuthManager.signInWithGoogleBrowser(activityContext)) {
-                                    is GoogleSignInResult.Success -> onSignedIn()
-                                    is GoogleSignInResult.Error -> localErrorMessage = result.message
-                                    is GoogleSignInResult.Cancelled -> {
-                                        localErrorMessage = result.detail ?: "Browser Google Sign-In was closed."
+                                try {
+                                    when (val result = GoogleAuthManager.signInWithGoogleBrowser(activityContext)) {
+                                        is GoogleSignInResult.Success -> onSignedIn()
+                                        is GoogleSignInResult.Error -> localErrorMessage = result.message
+                                        is GoogleSignInResult.Cancelled -> {
+                                            localErrorMessage = result.detail ?: "Browser Google Sign-In was closed."
+                                        }
+                                        GoogleSignInResult.NoSavedCredential -> Unit
                                     }
-                                    GoogleSignInResult.NoSavedCredential -> Unit
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (t: Throwable) {
+                                    Log.e(TAG_LOGIN, "Unexpected error during Browser Google Sign-In", t)
+                                    localErrorMessage = "Google Browser Sign-In failed: ${t.localizedMessage ?: "Please try again."}"
+                                } finally {
+                                    isBrowserSigningIn = false
                                 }
-                                isBrowserSigningIn = false
                             }
                         },
                         enabled = !isBusy,
@@ -486,7 +605,7 @@ fun LoginScreen(
 
                     Button(
                         onClick = { submitIdPasswordLogin() },
-                        enabled = !isBusy,
+                        enabled = !isBusy && !isLockedOut,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
@@ -506,6 +625,12 @@ fun LoginScreen(
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.Bold
                             )
+                        } else if (isLockedOut) {
+                            Text(
+                                text = "Try again in ${lockoutRemainingSeconds}s",
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold
+                            )
                         } else {
                             Text(
                                 text = "Login with ID and Password",
@@ -514,6 +639,18 @@ fun LoginScreen(
                             )
                         }
                     }
+
+                    Spacer(modifier = Modifier.height(12.dp))
+
+                    Text(
+                        text = "Ask your Admin or Sub-Admin to reset your password.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("forgot_password_admin_notice")
+                    )
                 }
             }
 

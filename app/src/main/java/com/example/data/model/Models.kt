@@ -13,7 +13,6 @@ enum class UserRole {
 @Entity(tableName = "users")
 data class UserEntity(
     @PrimaryKey val userId: String,
-    val password: String,
     val name: String,
     val role: UserRole,
     val contactNo: String,

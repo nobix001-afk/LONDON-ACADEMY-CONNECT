@@ -247,78 +247,331 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    suspend fun ensureUserProfile(
-        userId: String,
-        displayName: String,
-        email: String,
-        photoUrl: String? = null,
-        activePortalRole: String? = null
-    ): Result<Unit> {
-        val docRef = userDoc(userId)
-        return try {
-            val snap = docRef.get().await()
-            if (!snap.exists()) {
-                val payload = buildMap<String, Any?> {
-                    put("userId", userId)
-                    put("displayName", displayName.ifBlank { "Academy User" }.take(100))
-                    put("email", email.take(120))
-                    if (!photoUrl.isNullOrBlank()) put("photoUrl", photoUrl.take(500))
-                    if (!activePortalRole.isNullOrBlank()) put("activePortalRole", activePortalRole)
-                    put("createdAt", FieldValue.serverTimestamp())
-                    put("updatedAt", FieldValue.serverTimestamp())
-                }.filterValues { it != null } as Map<String, Any>
-                docRef.set(payload).await()
-            } else {
-                val updatePayload = buildMap<String, Any?> {
-                    put("displayName", displayName.ifBlank { "Academy User" }.take(100))
-                    put("email", email.take(120))
-                    if (!photoUrl.isNullOrBlank()) put("photoUrl", photoUrl.take(500))
-                    if (!activePortalRole.isNullOrBlank()) put("activePortalRole", activePortalRole)
-                    put("updatedAt", FieldValue.serverTimestamp())
-                }.filterValues { it != null } as Map<String, Any>
-                docRef.update(updatePayload).await()
-            }
-            Result.success(Unit)
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
-        }
-    }
-
-    suspend fun updateActivePortalRole(userId: String, role: String): Result<Unit> {
-        val docRef = userDoc(userId)
-        return try {
-            docRef.update(
-                mapOf(
-                    "activePortalRole" to role,
-                    "updatedAt" to FieldValue.serverTimestamp()
+    fun observeAcademyMembers(): Flow<List<FirestoreAcademyMember>> =
+        academyMainDoc().collection("members").snapshots().map { snapshot ->
+            snapshot.documents
+                .mapNotNull { doc -> runCatching { FirestoreAcademyMember.fromSnapshot(doc) }.getOrNull() }
+                .sortedWith(
+                    compareBy<FirestoreAcademyMember>(
+                        { memberRoleSortOrder(it.role) },
+                        { !it.isActive },
+                        { it.displayName.lowercase() }
+                    )
                 )
-            ).await()
-            Result.success(Unit)
+        }
+
+    suspend fun fetchAcademyMembersOnce(): Result<List<FirestoreAcademyMember>> {
+        val colRef = academyMainDoc().collection("members")
+        return try {
+            val snap = try {
+                colRef.get(Source.SERVER).await()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: FirebaseFirestoreException) {
+                if (e.code == FirebaseFirestoreException.Code.UNAVAILABLE) {
+                    colRef.get().await()
+                } else {
+                    throw e
+                }
+            }
+            val list = snap.documents
+                .mapNotNull { doc -> runCatching { FirestoreAcademyMember.fromSnapshot(doc) }.getOrNull() }
+                .sortedWith(
+                    compareBy<FirestoreAcademyMember>(
+                        { memberRoleSortOrder(it.role) },
+                        { !it.isActive },
+                        { it.displayName.lowercase() }
+                    )
+                )
+            Result.success(list)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.UPDATE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to load members list from ${colRef.path}", t)
+            Result.failure(t)
         }
     }
 
-    fun observeUserProfile(userId: String): Flow<FirestoreUserProfile?> =
-        userDoc(userId).snapshots().map { snapshot ->
-            snapshot.toObject(FirestoreUserProfile::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
+    private fun memberRoleSortOrder(role: String): Int = when (role.uppercase()) {
+        "OWNER" -> 0
+        "ADMIN" -> 1
+        "SUB_ADMIN" -> 2
+        "TEACHER" -> 3
+        "STAFF" -> 4
+        "STUDENT" -> 5
+        else -> 6
+    }
+
+    // -------------------------------------------------------------------------
+    // One-time OWNER-only non-destructive migration: /users/{ownerUid}/... -> /academy/main/...
+    // Never modifies or deletes anything under /users. Never uploads Aadhaar or selfies.
+    // -------------------------------------------------------------------------
+
+    data class OwnerMigrationProgress(
+        val currentCollection: String,
+        val collectionIndex: Int,
+        val totalCollections: Int,
+        val migratedCount: Int,
+        val skippedCount: Int
+    )
+
+    sealed interface OwnerMigrationResult {
+        data object NotEligible : OwnerMigrationResult
+        data object AlreadyCompleted : OwnerMigrationResult
+        data class Completed(
+            val migratedCount: Int,
+            val skippedCount: Int,
+            val failedCount: Int = 0,
+            val flagSavedToFirestore: Boolean = true
+        ) : OwnerMigrationResult
+        data class Error(val message: String) : OwnerMigrationResult
+    }
+
+    private fun migrationPrefs() = runCatching {
+        db.app.applicationContext.getSharedPreferences("la_owner_migration_meta", Context.MODE_PRIVATE)
+    }.getOrNull()
+
+    private fun isMigrationMarkedLocally(ownerUid: String): Boolean =
+        migrationPrefs()?.getBoolean("migrated_$ownerUid", false) == true
+
+    private fun markMigrationDoneLocally(ownerUid: String) {
+        runCatching {
+            migrationPrefs()?.edit()?.putBoolean("migrated_$ownerUid", true)?.apply()
         }
+    }
+
+    suspend fun migrateLegacyOwnerDataToAcademy(
+        ownerUid: String,
+        ownerEmail: String,
+        memberRole: String,
+        onProgress: (OwnerMigrationProgress) -> Unit = {}
+    ): OwnerMigrationResult {
+        // Strict OWNER-only gate: never run for ADMIN, SUB_ADMIN, TEACHER, STAFF, or STUDENT
+        if (!memberRole.equals("OWNER", ignoreCase = true) ||
+            !ownerEmail.trim().equals(PERMANENT_OWNER_EMAIL, ignoreCase = true) ||
+            ownerUid.isBlank()
+        ) {
+            return OwnerMigrationResult.NotEligible
+        }
+
+        if (isMigrationMarkedLocally(ownerUid)) {
+            return OwnerMigrationResult.AlreadyCompleted
+        }
+
+        val metaDocRef = academyMainDoc().collection("meta").document("migration")
+        val alreadyFlaggedInCloud = runCatching {
+            val snap = getDocumentPreferServer(metaDocRef)
+            snap.exists() && (snap.get("completed") as? Boolean) == true
+        }.getOrDefault(false)
+
+        if (alreadyFlaggedInCloud) {
+            markMigrationDoneLocally(ownerUid)
+            return OwnerMigrationResult.AlreadyCompleted
+        }
+
+        val collections = listOf(
+            "branches",
+            "courses",
+            "employees",
+            "students",
+            "employee_attendance",
+            "student_attendance",
+            "fee_payments",
+            "fee_installments",
+            "notifications",
+            "holidays",
+            "office_settings",
+            "audit_logs",
+            "student_interviews"
+        )
+
+        var migratedCount = 0
+        var skippedCount = 0
+        var failedCount = 0
+
+        return try {
+            collections.forEachIndexed { index, collectionName ->
+                onProgress(
+                    OwnerMigrationProgress(
+                        currentCollection = collectionName,
+                        collectionIndex = index + 1,
+                        totalCollections = collections.size,
+                        migratedCount = migratedCount,
+                        skippedCount = skippedCount
+                    )
+                )
+
+                // Read-only access to legacy /users/{ownerUid}/{collectionName} (never modify or delete /users)
+                val legacySnap = try {
+                    userDoc(ownerUid).collection(collectionName).get().await()
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (t: Throwable) {
+                    Log.e(TAG, "Migration read failed for users/$ownerUid/$collectionName", t)
+                    null
+                } ?: return@forEachIndexed
+
+                if (legacySnap.isEmpty) return@forEachIndexed
+
+                val targetCol = academyMainDoc().collection(collectionName)
+                val existingIds = runCatching {
+                    targetCol.get().await().documents.map { it.id }.toHashSet()
+                }.getOrDefault(hashSetOf())
+
+                val toCopy = mutableListOf<Pair<String, Map<String, Any>>>()
+                for (doc in legacySnap.documents) {
+                    if (doc.id in existingIds) {
+                        skippedCount += 1
+                        continue
+                    }
+                    val rawData = doc.data ?: continue
+                    val sanitized = sanitizeLegacyDocForAcademy(
+                        collectionName = collectionName,
+                        rawData = rawData,
+                        ownerUid = ownerUid
+                    )
+                    toCopy.add(doc.id to sanitized)
+                }
+
+                // Commit in batches of at most 400 documents
+                for (chunk in toCopy.chunked(400)) {
+                    val batchSucceeded = try {
+                        val batch = db.batch()
+                        for ((docId, payload) in chunk) {
+                            batch.set(targetCol.document(docId), payload)
+                        }
+                        batch.commit().await()
+                        migratedCount += chunk.size
+                        true
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
+                        Log.e(TAG, "Batch migration failed for $collectionName (${chunk.size} docs); retrying per doc", t)
+                        false
+                    }
+
+                    if (!batchSucceeded) {
+                        for ((docId, payload) in chunk) {
+                            try {
+                                targetCol.document(docId).set(payload).await()
+                                migratedCount += 1
+                            } catch (e: CancellationException) {
+                                throw e
+                            } catch (docErr: Throwable) {
+                                failedCount += 1
+                                Log.e(TAG, "Skipped legacy doc $collectionName/$docId during migration", docErr)
+                            }
+                        }
+                    }
+
+                    onProgress(
+                        OwnerMigrationProgress(
+                            currentCollection = collectionName,
+                            collectionIndex = index + 1,
+                            totalCollections = collections.size,
+                            migratedCount = migratedCount,
+                            skippedCount = skippedCount
+                        )
+                    )
+                }
+            }
+
+            // Save completion flag in /academy/main/meta/migration (and local backup so it never runs twice)
+            val flagSaved = try {
+                metaDocRef.set(
+                    mapOf(
+                        "completed" to true,
+                        "ownerUid" to ownerUid,
+                        "migratedCount" to migratedCount,
+                        "skippedCount" to skippedCount,
+                        "failedCount" to failedCount,
+                        "completedAt" to FieldValue.serverTimestamp()
+                    )
+                ).await()
+                true
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(TAG, "Could not save /academy/main/meta/migration flag (check firestore.rules)", t)
+                false
+            }
+
+            markMigrationDoneLocally(ownerUid)
+
+            OwnerMigrationResult.Completed(
+                migratedCount = migratedCount,
+                skippedCount = skippedCount,
+                failedCount = failedCount,
+                flagSavedToFirestore = flagSaved
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(TAG, "Owner legacy data migration failed", t)
+            OwnerMigrationResult.Error(formatSyncError("migrating legacy data", "academy/main", t))
+        }
+    }
+
+    private fun sanitizeLegacyDocForAcademy(
+        collectionName: String,
+        rawData: Map<String, Any>,
+        ownerUid: String
+    ): Map<String, Any> {
+        // Never upload Aadhaar images or selfies/local photos
+        val sensitiveKeys = setOf("aadhaarCardUri", "selfieUri", "studentPhotoUri")
+        val cleaned = LinkedHashMap<String, Any>()
+        for ((key, value) in rawData) {
+            if (key in sensitiveKeys) continue
+            cleaned[key] = value
+        }
+
+        if (!cleaned.containsKey("createdAt")) {
+            cleaned["createdAt"] = FieldValue.serverTimestamp()
+        }
+
+        if (collectionName == "audit_logs") {
+            cleaned["actorUid"] = ownerUid
+            val allowedAuditKeys = setOf(
+                "actorId", "actorUid", "role", "action", "details", "date", "time", "deviceInfo", "createdAt"
+            )
+            cleaned.keys.retainAll(allowedAuditKeys)
+        }
+
+        return cleaned
+    }
+
+    fun formatSyncError(operation: String, path: String, t: Throwable): String {
+        val fsEx = generateSequence(t) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        if (fsEx != null) {
+            return when (fsEx.code) {
+                FirebaseFirestoreException.Code.PERMISSION_DENIED ->
+                    "Cloud sync permission denied for $path. Changes remain saved offline on this device."
+                FirebaseFirestoreException.Code.UNAVAILABLE ->
+                    "Network unavailable while $operation. The app remains usable offline."
+                FirebaseFirestoreException.Code.UNAUTHENTICATED ->
+                    "Cloud session expired while $operation. Please sign in again to sync."
+                else ->
+                    "Cloud sync warning (${fsEx.code.name}) for $path. The app remains usable offline."
+            }
+        }
+        return "Cloud sync unavailable while $operation. The app remains usable offline."
+    }
+
+    // -------------------------------------------------------------------------
+    // Canonical /academy/main/... Sync Methods (read & write; never touches /users)
+    // -------------------------------------------------------------------------
 
     // Branches
-    fun observeBranches(userId: String): Flow<List<FirestoreBranch>> =
-        userDoc(userId).collection("branches").snapshots().map { snapshot ->
+    fun observeBranches(userId: String = ""): Flow<List<FirestoreBranch>> =
+        academyMainDoc().collection("branches").snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreBranch::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
 
     suspend fun saveBranch(userId: String, branch: BranchEntity): Result<String> {
         val docModel = branch.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("branches").document(docModel.id)
+        val docRef = academyMainDoc().collection("branches").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -329,35 +582,35 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     suspend fun deleteBranch(userId: String, branchName: String): Result<Unit> {
         val docId = sanitizeFirestoreId(branchName, "branch")
-        val docRef = userDoc(userId).collection("branches").document(docId)
+        val docRef = academyMainDoc().collection("branches").document(docId)
         return try {
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.DELETE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Courses
-    fun observeCourses(userId: String): Flow<List<FirestoreCourse>> =
-        userDoc(userId).collection("courses").snapshots().map { snapshot ->
+    fun observeCourses(userId: String = ""): Flow<List<FirestoreCourse>> =
+        academyMainDoc().collection("courses").snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreCourse::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
 
     suspend fun saveCourse(userId: String, course: CourseEntity): Result<String> {
         val docModel = course.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("courses").document(docModel.id)
+        val docRef = academyMainDoc().collection("courses").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -368,35 +621,41 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     suspend fun deleteCourse(userId: String, courseName: String): Result<Unit> {
         val docId = sanitizeFirestoreId(courseName, "course")
-        val docRef = userDoc(userId).collection("courses").document(docId)
+        val docRef = academyMainDoc().collection("courses").document(docId)
         return try {
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.DELETE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Employees
-    fun observeEmployees(userId: String): Flow<List<FirestoreEmployee>> =
-        userDoc(userId).collection("employees").snapshots().map { snapshot ->
+    fun observeEmployees(userId: String = "", role: String = "ADMIN"): Flow<List<FirestoreEmployee>> {
+        val col = academyMainDoc().collection("employees")
+        val query = when (role.uppercase()) {
+            "OWNER", "ADMIN" -> col
+            else -> col.whereEqualTo("authUid", userId)
+        }
+        return query.snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreEmployee::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
+    }
 
     suspend fun saveEmployee(userId: String, employee: EmployeeEntity): Result<String> {
         val docModel = employee.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("employees").document(docModel.id)
+        val docRef = academyMainDoc().collection("employees").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -407,35 +666,43 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     suspend fun deleteEmployee(userId: String, employeeId: String): Result<Unit> {
         val docId = sanitizeFirestoreId(employeeId, "emp")
-        val docRef = userDoc(userId).collection("employees").document(docId)
+        val docRef = academyMainDoc().collection("employees").document(docId)
         return try {
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.DELETE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Students
-    fun observeStudents(userId: String): Flow<List<FirestoreStudent>> =
-        userDoc(userId).collection("students").snapshots().map { snapshot ->
+    fun observeStudents(userId: String = "", role: String = "ADMIN"): Flow<List<FirestoreStudent>> {
+        val col = academyMainDoc().collection("students")
+        val query = when (role.uppercase()) {
+            "OWNER", "ADMIN", "SUB_ADMIN" -> col
+            "TEACHER" -> col.whereEqualTo("assignedTeacherUid", userId)
+            "STUDENT" -> col.whereEqualTo("portalAuthUid", userId)
+            else -> col.whereEqualTo("portalAuthUid", userId)
+        }
+        return query.snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreStudent::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
+    }
 
     suspend fun getStudentByAdmissionNo(userId: String, admissionNo: String): Result<FirestoreStudent?> {
         val docId = sanitizeFirestoreId(admissionNo, "stu")
-        val docRef = userDoc(userId).collection("students").document(docId)
+        val docRef = academyMainDoc().collection("students").document(docId)
         return try {
             val snap = docRef.get().await()
             Result.success(
@@ -443,15 +710,15 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.GET, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.GET, docRef.path) }
+            Result.failure(t)
         }
     }
 
     suspend fun saveStudent(userId: String, student: StudentEntity): Result<String> {
         val docModel = student.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("students").document(docModel.id)
+        val docRef = academyMainDoc().collection("students").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -462,23 +729,23 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     suspend fun deleteStudent(userId: String, admissionNo: String): Result<Unit> {
         val docId = sanitizeFirestoreId(admissionNo, "stu")
-        val docRef = userDoc(userId).collection("students").document(docId)
+        val docRef = academyMainDoc().collection("students").document(docId)
         return try {
             docRef.delete().await()
-            val instSnap = userDoc(userId).collection("fee_installments")
+            val instSnap = academyMainDoc().collection("fee_installments")
                 .whereEqualTo("admissionNo", admissionNo)
                 .get()
                 .await()
             instSnap.documents.forEach { it.reference.delete().await() }
-            val interviewSnap = userDoc(userId).collection("student_interviews")
+            val interviewSnap = academyMainDoc().collection("student_interviews")
                 .whereEqualTo("admissionNo", admissionNo)
                 .get()
                 .await()
@@ -486,21 +753,27 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.DELETE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Student Interviews / Placements
-    fun observeStudentInterviews(userId: String): Flow<List<FirestoreStudentInterview>> =
-        userDoc(userId).collection("student_interviews").snapshots().map { snapshot ->
+    fun observeStudentInterviews(userId: String = "", role: String = "ADMIN"): Flow<List<FirestoreStudentInterview>> {
+        val col = academyMainDoc().collection("student_interviews")
+        val query = when (role.uppercase()) {
+            "OWNER", "ADMIN", "SUB_ADMIN" -> col
+            else -> col.whereEqualTo("studentAuthUid", userId)
+        }
+        return query.snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreStudentInterview::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
+    }
 
     suspend fun saveStudentInterview(userId: String, interview: StudentInterviewEntity): Result<String> {
         val docModel = interview.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("student_interviews").document(docModel.id)
+        val docRef = academyMainDoc().collection("student_interviews").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -511,85 +784,112 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     suspend fun deleteStudentInterview(userId: String, interviewId: String): Result<Unit> {
         val docId = sanitizeFirestoreId(interviewId, "int")
-        val docRef = userDoc(userId).collection("student_interviews").document(docId)
+        val docRef = academyMainDoc().collection("student_interviews").document(docId)
         return try {
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.DELETE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Employee Attendance
-    fun observeEmployeeAttendance(userId: String): Flow<List<FirestoreEmployeeAttendance>> =
-        userDoc(userId).collection("employee_attendance").snapshots().map { snapshot ->
+    fun observeEmployeeAttendance(userId: String = "", role: String = "ADMIN"): Flow<List<FirestoreEmployeeAttendance>> {
+        val col = academyMainDoc().collection("employee_attendance")
+        val query = when (role.uppercase()) {
+            "OWNER", "ADMIN" -> col
+            else -> col.whereEqualTo("authUid", userId)
+        }
+        return query.snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreEmployeeAttendance::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
+    }
 
     suspend fun saveEmployeeAttendance(userId: String, record: EmployeeAttendanceEntity): Result<String> {
         val docModel = record.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("employee_attendance").document(docModel.id)
+        val docRef = academyMainDoc().collection("employee_attendance").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
                 docRef.update(docModel.toUpdateMap()).await()
             } else {
-                docRef.set(docModel.toCreateMap()).await()
+                val createMap = docModel.toCreateMap().toMutableMap()
+                if (userId.isNotBlank()) {
+                    createMap["authUid"] = userId
+                }
+                docRef.set(createMap).await()
             }
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Student Attendance
-    fun observeStudentAttendance(userId: String): Flow<List<FirestoreStudentAttendance>> =
-        userDoc(userId).collection("student_attendance").snapshots().map { snapshot ->
+    fun observeStudentAttendance(userId: String = "", role: String = "ADMIN"): Flow<List<FirestoreStudentAttendance>> {
+        val col = academyMainDoc().collection("student_attendance")
+        val query = when (role.uppercase()) {
+            "OWNER", "ADMIN" -> col
+            "TEACHER" -> col.whereEqualTo("markedByUid", userId)
+            else -> col.whereEqualTo("studentAuthUid", userId)
+        }
+        return query.snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreStudentAttendance::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
+    }
 
     suspend fun saveStudentAttendance(userId: String, record: StudentAttendanceEntity): Result<String> {
         val docModel = record.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("student_attendance").document(docModel.id)
+        val docRef = academyMainDoc().collection("student_attendance").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
                 docRef.update(docModel.toUpdateMap()).await()
             } else {
-                docRef.set(docModel.toCreateMap()).await()
+                val createMap = docModel.toCreateMap().toMutableMap()
+                if (userId.isNotBlank()) {
+                    createMap["markedByUid"] = userId
+                }
+                docRef.set(createMap).await()
             }
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Fee Payments
-    fun observeFeePayments(userId: String): Flow<List<FirestoreFeePayment>> =
-        userDoc(userId).collection("fee_payments").snapshots().map { snapshot ->
+    fun observeFeePayments(userId: String = "", role: String = "ADMIN"): Flow<List<FirestoreFeePayment>> {
+        val col = academyMainDoc().collection("fee_payments")
+        val query = when (role.uppercase()) {
+            "OWNER", "ADMIN" -> col
+            else -> col.whereEqualTo("studentAuthUid", userId)
+        }
+        return query.snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreFeePayment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
+    }
 
     suspend fun saveFeePayment(userId: String, payment: FeePaymentEntity): Result<String> {
         val docModel = payment.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("fee_payments").document(docModel.id)
+        val docRef = academyMainDoc().collection("fee_payments").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -600,35 +900,41 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     suspend fun deleteFeePayment(userId: String, receiptNo: String): Result<Unit> {
         val docId = sanitizeFirestoreId(receiptNo, "rec")
-        val docRef = userDoc(userId).collection("fee_payments").document(docId)
+        val docRef = academyMainDoc().collection("fee_payments").document(docId)
         return try {
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.DELETE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Fee Installments
-    fun observeFeeInstallments(userId: String): Flow<List<FirestoreFeeInstallment>> =
-        userDoc(userId).collection("fee_installments").snapshots().map { snapshot ->
+    fun observeFeeInstallments(userId: String = "", role: String = "ADMIN"): Flow<List<FirestoreFeeInstallment>> {
+        val col = academyMainDoc().collection("fee_installments")
+        val query = when (role.uppercase()) {
+            "OWNER", "ADMIN" -> col
+            else -> col.whereEqualTo("studentAuthUid", userId)
+        }
+        return query.snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreFeeInstallment::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
+    }
 
     suspend fun saveFeeInstallment(userId: String, installment: FeeInstallmentEntity): Result<String> {
         val docModel = installment.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("fee_installments").document(docModel.id)
+        val docRef = academyMainDoc().collection("fee_installments").document(docModel.id)
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -639,21 +945,21 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docModel.id)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Notifications
-    fun observeNotifications(userId: String): Flow<List<FirestoreAppNotification>> =
-        userDoc(userId).collection("notifications").snapshots().map { snapshot ->
+    fun observeNotifications(userId: String = ""): Flow<List<FirestoreAppNotification>> =
+        academyMainDoc().collection("notifications").snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreAppNotification::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
 
     suspend fun saveNotification(userId: String, notification: AppNotificationEntity): Result<String> {
         val docId = sanitizeFirestoreId("${notification.date}_${notification.time}_${notification.title.take(24)}", "notif")
-        val docRef = userDoc(userId).collection("notifications").document(docId)
+        val docRef = academyMainDoc().collection("notifications").document(docId)
         val docModel = FirestoreAppNotification(
             id = docId,
             title = notification.title,
@@ -670,21 +976,21 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docId)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.CREATE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Holidays
-    fun observeHolidays(userId: String): Flow<List<FirestoreHoliday>> =
-        userDoc(userId).collection("holidays").snapshots().map { snapshot ->
+    fun observeHolidays(userId: String = ""): Flow<List<FirestoreHoliday>> =
+        academyMainDoc().collection("holidays").snapshots().map { snapshot ->
             snapshot.toObjects(FirestoreHoliday::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
 
     suspend fun saveHoliday(userId: String, holiday: HolidayEntity): Result<String> {
         val docId = sanitizeFirestoreId("${holiday.date}_${holiday.holidayName}", "hol")
-        val docRef = userDoc(userId).collection("holidays").document(docId)
+        val docRef = academyMainDoc().collection("holidays").document(docId)
         val docModel = FirestoreHoliday(
             id = docId,
             holidayName = holiday.holidayName,
@@ -696,35 +1002,35 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docId)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.CREATE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     suspend fun deleteHoliday(userId: String, holiday: HolidayEntity): Result<Unit> {
         val docId = sanitizeFirestoreId("${holiday.date}_${holiday.holidayName}", "hol")
-        val docRef = userDoc(userId).collection("holidays").document(docId)
+        val docRef = academyMainDoc().collection("holidays").document(docId)
         return try {
             docRef.delete().await()
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.DELETE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.DELETE, docRef.path) }
+            Result.failure(t)
         }
     }
 
     // Office Settings
-    fun observeOfficeSettings(userId: String): Flow<FirestoreOfficeSettings?> =
-        userDoc(userId).collection("office_settings").document("default").snapshots().map { snapshot ->
+    fun observeOfficeSettings(userId: String = ""): Flow<FirestoreOfficeSettings?> =
+        academyMainDoc().collection("office_settings").document("default").snapshots().map { snapshot ->
             snapshot.toObject(FirestoreOfficeSettings::class.java, DocumentSnapshot.ServerTimestampBehavior.ESTIMATE)
         }
 
     suspend fun saveOfficeSettings(userId: String, settings: OfficeSettingsEntity): Result<Unit> {
         val docModel = settings.toFirestoreDoc()
-        val docRef = userDoc(userId).collection("office_settings").document("default")
+        val docRef = academyMainDoc().collection("office_settings").document("default")
         return try {
             val snap = docRef.get().await()
             if (snap.exists()) {
@@ -735,13 +1041,13 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.WRITE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.WRITE, docRef.path) }
+            Result.failure(t)
         }
     }
 
-    // Append-only Audit Logs
+    // Append-only Audit Logs (includes required actorUid matching firestore.rules)
     suspend fun logAudit(
         userId: String,
         actorId: String,
@@ -753,9 +1059,10 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
         deviceInfo: String = "Android Device"
     ): Result<String> {
         val docId = sanitizeFirestoreId("log_${UUID.randomUUID().toString().replace("-", "").take(16)}", "log")
-        val docRef = userDoc(userId).collection("audit_logs").document(docId)
+        val docRef = academyMainDoc().collection("audit_logs").document(docId)
         val payload = buildMap<String, Any?> {
             put("actorId", actorId.ifBlank { "SYSTEM" }.take(80))
+            put("actorUid", userId.ifBlank { actorId }.take(128))
             put("role", role.ifBlank { "STAFF" }.take(40))
             put("action", action.ifBlank { "EVENT" }.take(80))
             put("details", details.ifBlank { "Action recorded" }.take(500))
@@ -769,9 +1076,9 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             Result.success(docId)
         } catch (e: CancellationException) {
             throw e
-        } catch (e: Exception) {
-            handleFirestoreError(e, OperationType.CREATE, docRef.path)
-            Result.failure(e)
+        } catch (t: Throwable) {
+            runCatching { handleFirestoreError(t, OperationType.CREATE, docRef.path) }
+            Result.failure(t)
         }
     }
 }

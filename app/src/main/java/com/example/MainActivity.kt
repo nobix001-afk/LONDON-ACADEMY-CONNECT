@@ -193,6 +193,17 @@ class MainActivity : ComponentActivity() {
                     } else {
                         MemberVerifiedHost(
                             firebaseUser = activeUser,
+                            onAccessDenied = { message ->
+                                accessDeniedMessage = message
+                                coroutineScope.launch {
+                                    try {
+                                        GoogleAuthManager.signOut(context)
+                                    } catch (t: Throwable) {
+                                        Log.e(TAG_ACCESS_VERIFY, "Error during access-denied sign out", t)
+                                        runCatching { Firebase.auth.signOut() }
+                                    }
+                                }
+                            },
                             onSignOut = {
                                 accessDeniedMessage = null
                                 coroutineScope.launch {
@@ -226,6 +237,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MemberVerifiedHost(
     firebaseUser: FirebaseUser,
+    onAccessDenied: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -273,24 +285,15 @@ private fun MemberVerifiedHost(
                 }
                 is MemberVerificationOutcome.Missing -> {
                     Log.e(TAG_ACCESS_VERIFY, "Missing member document: ${outcome.message}")
-                    gateState = MemberGateState.Error(
-                        title = "Access Denied",
-                        reason = outcome.message
-                    )
+                    onAccessDenied("Access denied. Contact your Admin.")
                 }
                 is MemberVerificationOutcome.Inactive -> {
                     Log.e(TAG_ACCESS_VERIFY, "Inactive member account at ${outcome.path} (role=${outcome.role})")
-                    gateState = MemberGateState.Error(
-                        title = "Access Denied",
-                        reason = outcome.message
-                    )
+                    onAccessDenied("Access denied. Contact your Admin.")
                 }
                 is MemberVerificationOutcome.InvalidRole -> {
                     Log.e(TAG_ACCESS_VERIFY, "Invalid member role '${outcome.role}' at ${outcome.path}")
-                    gateState = MemberGateState.Error(
-                        title = "Access Denied",
-                        reason = outcome.message
-                    )
+                    onAccessDenied("Access denied. Contact your Admin.")
                 }
                 is MemberVerificationOutcome.Failure -> {
                     if (outcome.throwable != null) {
@@ -361,10 +364,16 @@ private fun MemberVerifiedHost(
             ForceChangePasswordScreen(
                 member = state.member,
                 onPasswordUpdated = {
-                    runCatching {
-                        val firestoreRepo = FirestoreAcademyRepository(createAcademyFirestore(appContext))
-                        firestoreRepo.clearMustChangePasswordBestEffort(firebaseUser.uid)
-                    }.onFailure { t ->
+                    try {
+                        withTimeout(ACCESS_VERIFICATION_TIMEOUT_MS) {
+                            val firestoreRepo = FirestoreAcademyRepository(createAcademyFirestore(appContext))
+                            firestoreRepo.clearMustChangePasswordBestEffort(firebaseUser.uid)
+                        }
+                    } catch (e: TimeoutCancellationException) {
+                        Log.e(TAG_ACCESS_VERIFY, "Clearing mustChangePassword flag timed out after 15s", e)
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (t: Throwable) {
                         Log.e(TAG_ACCESS_VERIFY, "Best-effort clearMustChangePassword failed", t)
                     }
                     runCatching {

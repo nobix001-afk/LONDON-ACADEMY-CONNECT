@@ -28,7 +28,7 @@ import com.example.data.model.*
         BranchEntity::class,
         StudentInterviewEntity::class
     ],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -79,9 +79,43 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration from v10 to v11: removes the legacy `password` column from the
+         * local `users` cache table so no passwords or password hashes are ever stored locally,
+         * while preserving all non-secret profile rows and all other local tables intact.
+         */
+        val MIGRATION_10_11 = object : Migration(10, 11) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `users_new` (
+                        `userId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `contactNo` TEXT NOT NULL,
+                        `email` TEXT NOT NULL,
+                        `isActive` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`userId`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `users_new` (`userId`, `name`, `role`, `contactNo`, `email`, `isActive`, `createdAt`)
+                    SELECT `userId`, `name`, `role`, `contactNo`, `email`, `isActive`, `createdAt`
+                    FROM `users`
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `users`")
+                db.execSQL("ALTER TABLE `users_new` RENAME TO `users`")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_8_9,
-            MIGRATION_9_10
+            MIGRATION_9_10,
+            MIGRATION_10_11
         )
 
         fun getDatabase(context: Context): AppDatabase {

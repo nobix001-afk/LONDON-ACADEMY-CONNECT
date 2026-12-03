@@ -32,11 +32,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.GoogleAuthManager
+import android.util.Log
 import com.example.ui.theme.Navy900
 import com.example.ui.theme.PrimaryBlue
 import com.example.ui.theme.RoyalDarkRed
 import com.example.ui.theme.RoyalDarkRedDeep
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
+
+private const val FORCE_PW_TIMEOUT_MS = 15_000L
 
 @Composable
 fun ForceChangePasswordScreen(
@@ -82,19 +88,31 @@ fun ForceChangePasswordScreen(
 
         isUpdating = true
         coroutineScope.launch {
-            val result = GoogleAuthManager.updateCurrentUserPassword(
-                currentPassword = currentPassword,
-                newPassword = newPassword
-            )
-            result.onSuccess {
-                currentPassword = ""
-                newPassword = ""
-                confirmPassword = ""
-                onPasswordUpdated()
-            }.onFailure { err ->
-                errorMessage = err.message ?: "Unable to update password. Please try again."
+            try {
+                val result = withTimeout(FORCE_PW_TIMEOUT_MS) {
+                    GoogleAuthManager.updateCurrentUserPassword(
+                        currentPassword = currentPassword,
+                        newPassword = newPassword
+                    )
+                }
+                result.onSuccess {
+                    currentPassword = ""
+                    newPassword = ""
+                    confirmPassword = ""
+                    onPasswordUpdated()
+                }.onFailure { err ->
+                    errorMessage = err.message ?: "Unable to update password. Please try again."
+                }
+            } catch (_: TimeoutCancellationException) {
+                errorMessage = "Password update timed out after 15 seconds. Please check your internet connection and try again."
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e("ForceChangePassword", "Unexpected error updating password", t)
+                errorMessage = "Unable to update password. Please try again."
+            } finally {
+                isUpdating = false
             }
-            isUpdating = false
         }
     }
 
