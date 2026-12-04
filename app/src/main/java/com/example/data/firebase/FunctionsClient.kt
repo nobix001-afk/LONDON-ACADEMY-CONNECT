@@ -39,6 +39,11 @@ data class DeleteMemberResponse(
     val deleted: Boolean
 )
 
+data class UpdatePermissionsResponse(
+    val uid: String,
+    val role: String
+)
+
 /**
  * Thin wrapper around Cloud Functions v2 callables in asia-southeast1.
  * Every call is wrapped in try/catch with a 15-second timeout and never logs or persists passwords.
@@ -54,17 +59,22 @@ object FunctionsClient {
 
     suspend fun createMember(
         role: String,
-        portalUserId: String,
+        portalUserId: String = "",
         displayName: String,
-        password: String,
+        password: String = "",
+        email: String? = null,
         linkedEntityId: String? = null,
         permissions: Map<String, Boolean>? = null
     ): FunctionsCallResult<CreatedMemberResponse> {
         val cleanRole = role.trim().uppercase()
         val cleanId = normalizeUsername(portalUserId)
+        val cleanEmail = email?.let { normalizeUsername(it) }.orEmpty()
         val cleanName = displayName.trim()
 
-        if (cleanRole == "OWNER" || isPermanentOwnerIdentifier(cleanId)) {
+        if (cleanRole == "OWNER" ||
+            (cleanId.isNotBlank() && isPermanentOwnerIdentifier(cleanId)) ||
+            (cleanEmail.isNotBlank() && isPermanentOwnerIdentifier(cleanEmail))
+        ) {
             return FunctionsCallResult.Error(
                 "The permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL) is reserved and cannot be created or modified."
             )
@@ -72,9 +82,13 @@ object FunctionsClient {
 
         val payload = buildMap<String, Any> {
             put("role", cleanRole)
-            put("portalUserId", cleanId)
             put("displayName", cleanName)
-            put("password", password)
+            if (cleanRole == "ADMIN") {
+                put("email", cleanEmail)
+            } else {
+                put("portalUserId", cleanId)
+                put("password", password)
+            }
             if (!linkedEntityId.isNullOrBlank()) {
                 put("linkedEntityId", linkedEntityId.trim())
             }
@@ -88,10 +102,27 @@ object FunctionsClient {
                 uid = (data["uid"] as? String).orEmpty(),
                 role = (data["role"] as? String) ?: cleanRole,
                 portalUserId = (data["portalUserId"] as? String) ?: cleanId,
-                email = (data["email"] as? String).orEmpty(),
+                email = (data["email"] as? String) ?: cleanEmail,
                 displayName = (data["displayName"] as? String) ?: cleanName,
                 isActive = (data["isActive"] as? Boolean) ?: true,
-                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: true
+                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: (cleanRole != "ADMIN")
+            )
+        }
+    }
+
+    suspend fun updateMemberPermissions(
+        targetUid: String,
+        permissions: Map<String, Boolean>
+    ): FunctionsCallResult<UpdatePermissionsResponse> {
+        val cleanUid = targetUid.trim()
+        val payload = mapOf<String, Any>(
+            "targetUid" to cleanUid,
+            "permissions" to permissions
+        )
+        return callFunction("updateMemberPermissions", payload) { data ->
+            UpdatePermissionsResponse(
+                uid = (data["uid"] as? String) ?: cleanUid,
+                role = (data["role"] as? String).orEmpty()
             )
         }
     }

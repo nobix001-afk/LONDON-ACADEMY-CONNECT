@@ -12,6 +12,7 @@ import {
 } from "./constants";
 import { adminInvitesCol, auth, membersCol } from "./firebase";
 import {
+  assertCallerCanCreateRole,
   assertNotPermanentOwnerTarget,
   buildSyntheticEmail,
   emailToKey,
@@ -21,7 +22,7 @@ import {
   normalizeAndValidateEmail,
   normalizeAndValidatePortalUserId,
   resolveCallerContext,
-  sanitizeSubAdminPermissions,
+  sanitizeMemberPermissions,
   validateCreatableRole,
   validateDisplayName,
   validateOptionalLinkedEntityId,
@@ -73,9 +74,11 @@ async function getAuthUserByEmailOrNull(
 
 /**
  * Creates a new academy member account on the server.
- * - OWNER / ADMIN: can create ADMIN (Google invite), SUB_ADMIN, TEACHER, STAFF, or STUDENT.
- * - SUB_ADMIN: can create STUDENT ONLY (and only when permissions.canCreateStudents === true).
- * - Never allows creating OWNER or targeting nobix001@gmail.com.
+ * - OWNER: can create every non-Owner role (ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT).
+ * - ADMIN: can create accounts strictly according to their assigned permissions.
+ * - SUB_ADMIN: can create TEACHER, STAFF, or STUDENT strictly according to their assigned permissions (never ADMIN/SUB_ADMIN).
+ * - TEACHER, STAFF, STUDENT: strictly denied.
+ * - Never allows creating another OWNER or targeting ownerla000 / nobix001@gmail.com.
  * - Never stores or logs passwords; forces mustChangePassword = true for all portal accounts.
  */
 export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
@@ -91,30 +94,10 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
     request.data.linkedEntityId
   );
 
-  // Enforce server-side role creation matrix
-  if (isAdminOrOwnerCaller(caller)) {
-    // OWNER and ADMIN can create any non-Owner role
-  } else if (caller.role === "SUB_ADMIN") {
-    if (role !== "STUDENT") {
-      throw new HttpsError(
-        "permission-denied",
-        "Sub-Admins can only create STUDENT accounts."
-      );
-    }
-    if (caller.permissions?.canCreateStudents !== true) {
-      throw new HttpsError(
-        "permission-denied",
-        "You do not have permission to create student accounts."
-      );
-    }
-  } else {
-    throw new HttpsError(
-      "permission-denied",
-      "You are not authorized to create member accounts."
-    );
-  }
+  // Enforce server-side account creation permission matrix
+  assertCallerCanCreateRole(caller, role);
 
-  // Branch A: Google-authenticated ADMIN appointment (equal power among Admins; Owner protected)
+  // Branch A: Google-authenticated ADMIN appointment (permissions persisted on invite + member doc)
   if (role === "ADMIN") {
     const email = normalizeAndValidateEmail(request.data.email);
     if (isPermanentOwnerEmail(email)) {
@@ -124,6 +107,11 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
       );
     }
 
+    const adminPermissions = sanitizeMemberPermissions(
+      "ADMIN",
+      request.data.permissions,
+      caller
+    );
     const inviteId = emailToKey(email);
     const now = FieldValue.serverTimestamp();
 
@@ -133,6 +121,7 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
         displayName,
         role: "ADMIN",
         isActive: true,
+        permissions: adminPermissions,
         createdByUid: caller.uid,
         createdAt: now,
         updatedAt: now,
@@ -166,7 +155,7 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
         email,
         displayName,
         linkedEntityId,
-        permissions: null,
+        permissions: adminPermissions,
         mustChangePassword: false,
         createdByUid: caller.uid,
         createdAt: now,
@@ -195,6 +184,7 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
       displayName,
       isActive: true,
       mustChangePassword: false,
+      permissions: adminPermissions,
     };
   }
 
@@ -204,7 +194,11 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
   );
   // Validate password in memory only; never log or persist it
   const password = validatePasswordOrThrow(request.data.password);
-  const permissions = sanitizeSubAdminPermissions(role, request.data.permissions);
+  const permissions = sanitizeMemberPermissions(
+    role,
+    request.data.permissions,
+    caller
+  );
   const syntheticEmail = buildSyntheticEmail(portalUserId);
 
   if (isPermanentOwnerUsername(portalUserId) || isPermanentOwnerEmail(syntheticEmail)) {
@@ -460,6 +454,17 @@ export const setMemberActive = onCall(CALLABLE_OPTIONS, async (request) => {
 
   assertNotPermanentOwnerTarget(memberData, authUser);
 
+  if (
+    memberData?.role === "ADMIN" &&
+    caller.role !== "OWNER" &&
+    caller.permissions?.canCreateAdmins !== true
+  ) {
+    throw new HttpsError(
+      "permission-denied",
+      "Only OWNER or an ADMIN with canCreateAdmins permission can activate or deactivate ADMIN accounts."
+    );
+  }
+
   if (authUser) {
     await auth.updateUser(targetUid, { disabled: !isActive });
     if (!isActive) {
@@ -550,6 +555,17 @@ export const deleteMember = onCall(CALLABLE_OPTIONS, async (request) => {
     : undefined;
 
   assertNotPermanentOwnerTarget(memberData, authUser);
+
+  if (
+    memberData?.role === "ADMIN" &&
+    caller.role !== "OWNER" &&
+    caller.permissions?.canCreateAdmins !== true
+  ) {
+    throw new HttpsError(
+      "permission-denied",
+      "Only OWNER or an ADMIN with canCreateAdmins permission can delete ADMIN accounts."
+    );
+  }
 
   if (authUser) {
     await auth.revokeRefreshTokens(targetUid).catch(() => undefined);
@@ -688,3 +704,125 @@ export const ensureOwnerAccount = onCall(CALLABLE_OPTIONS, async () => {
     role: "OWNER",
   };
 });
+
+/**
+ * Updates assigned account-creation & operational permissions for an ADMIN or SUB_ADMIN.
+ * - OWNER: can update permissions for any ADMIN or SUB_ADMIN.
+ * - ADMIN (with canCreateSubAdmins === true): can update permissions for SUB_ADMIN accounts
+ *   within the Admin's own permission ceiling (never canCreateAdmins or canCreateSubAdmins).
+ * - SUB_ADMIN, TEACHER, STAFF, STUDENT: strictly denied.
+ * - Cannot modify OWNER, self, TEACHER, STAFF, or STUDENT records.
+ */
+export const updateMemberPermissions = onCall(
+  CALLABLE_OPTIONS,
+  async (request) => {
+    const caller = await resolveCallerContext(request);
+    if (!isAdminOrOwnerCaller(caller)) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only OWNER or authorized ADMIN accounts can update member permissions."
+      );
+    }
+
+    if (!isRecord(request.data)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Request payload must be an object."
+      );
+    }
+
+    const targetUid = validateTargetUid(request.data.targetUid);
+    if (targetUid === caller.uid) {
+      throw new HttpsError(
+        "permission-denied",
+        "You cannot modify your own permissions."
+      );
+    }
+
+    const [memberSnap, authUser] = await Promise.all([
+      membersCol().doc(targetUid).get(),
+      getAuthUserOrNull(targetUid),
+    ]);
+
+    if (!memberSnap.exists) {
+      throw new HttpsError("not-found", "Target member account does not exist.");
+    }
+
+    const memberData = memberSnap.data() as Partial<MemberDocument>;
+    assertNotPermanentOwnerTarget(memberData, authUser);
+
+    const targetRole = memberData.role;
+    if (targetRole !== "ADMIN" && targetRole !== "SUB_ADMIN") {
+      throw new HttpsError(
+        "failed-precondition",
+        "Account-creation permissions can only be assigned to ADMIN or SUB_ADMIN accounts."
+      );
+    }
+
+    if (targetRole === "ADMIN" && caller.role !== "OWNER") {
+      throw new HttpsError(
+        "permission-denied",
+        "Only the permanent OWNER can update ADMIN permissions."
+      );
+    }
+
+    if (
+      targetRole === "SUB_ADMIN" &&
+      caller.role !== "OWNER" &&
+      caller.permissions?.canCreateSubAdmins !== true
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        "Your ADMIN account does not have permission to manage SUB_ADMIN permissions."
+      );
+    }
+
+    const sanitizedPermissions = sanitizeMemberPermissions(
+      targetRole,
+      request.data.permissions,
+      caller
+    );
+
+    const now = FieldValue.serverTimestamp();
+    await membersCol().doc(targetUid).update({
+      permissions: sanitizedPermissions,
+      updatedAt: now,
+    });
+
+    // Keep admin_invites permissions in sync for Google-authenticated ADMINs
+    const targetEmail = memberData.email || authUser?.email;
+    if (
+      targetRole === "ADMIN" &&
+      typeof targetEmail === "string" &&
+      targetEmail.length >= 5 &&
+      !isPermanentOwnerEmail(targetEmail)
+    ) {
+      const inviteRef = adminInvitesCol().doc(emailToKey(targetEmail));
+      const inviteSnap = await inviteRef.get();
+      if (inviteSnap.exists) {
+        await inviteRef.update({
+          permissions: sanitizedPermissions,
+          updatedAt: now,
+        });
+      }
+    }
+
+    await writeAuditLog({
+      caller,
+      action: "MEMBER_PERMISSIONS_UPDATED",
+      details: `Updated permissions for ${targetRole} (uid=${targetUid})`,
+    });
+
+    logger.info("Member permissions updated", {
+      callerUid: caller.uid,
+      targetUid,
+      targetRole,
+    });
+
+    return {
+      uid: targetUid,
+      role: targetRole,
+      permissions: sanitizedPermissions,
+    };
+  }
+);

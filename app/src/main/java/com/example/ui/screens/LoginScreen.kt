@@ -145,6 +145,7 @@ fun LoginScreen(
     var showPrivacyPolicy by remember { mutableStateOf(false) }
     var showOwnerRecoveryDialog by remember { mutableStateOf(false) }
     var ownerRecoveryCooldownSeconds by remember { mutableIntStateOf(0) }
+    var ownerResetSentOnce by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
@@ -946,7 +947,11 @@ fun LoginScreen(
                 ""
             },
             cooldownSeconds = ownerRecoveryCooldownSeconds,
-            onResetSent = { ownerRecoveryCooldownSeconds = 60 },
+            hasSentResetBefore = ownerResetSentOnce,
+            onResetSent = {
+                ownerResetSentOnce = true
+                ownerRecoveryCooldownSeconds = 30
+            },
             onDismiss = { showOwnerRecoveryDialog = false }
         )
     }
@@ -971,6 +976,7 @@ fun LoginScreen(
 private fun OwnerPasswordRecoveryDialog(
     initialIdentifier: String,
     cooldownSeconds: Int,
+    hasSentResetBefore: Boolean,
     onResetSent: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1003,11 +1009,29 @@ private fun OwnerPasswordRecoveryDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Text(
-                    text = "Enter the permanent Owner username ($PERMANENT_OWNER_USERNAME, case-insensitive) or registered email to receive a secure Firebase Authentication password link at $PERMANENT_OWNER_EMAIL.",
+                    text = "Enter the permanent Owner username ($PERMANENT_OWNER_USERNAME, case-insensitive) or registered email to send a fresh Firebase Authentication reset link to $PERMANENT_OWNER_EMAIL.",
                     fontFamily = InterFontFamily,
                     fontSize = 13.sp,
                     color = DarkText
                 )
+
+                Surface(
+                    color = LightGreyBg,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "• Reset links are single-use and expire after about 1 hour.\n" +
+                            "• Requesting a new link immediately invalidates earlier reset emails—always open only the newest email in $PERMANENT_OWNER_EMAIL directly in your browser.\n" +
+                            "• If a link says expired or already used, request a fresh link below (never reuse an old link).",
+                        fontFamily = InterFontFamily,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                        color = DarkText,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
 
                 OutlinedTextField(
                     value = identifierInput,
@@ -1142,7 +1166,7 @@ private fun OwnerPasswordRecoveryDialog(
                     )
                 } else {
                     Text(
-                        text = "Send Reset Email",
+                        text = if (hasSentResetBefore) "Request New Reset Link" else "Send Reset Link",
                         fontFamily = PoppinsFontFamily,
                         fontWeight = FontWeight.Medium
                     )

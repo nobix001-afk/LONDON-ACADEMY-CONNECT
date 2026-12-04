@@ -396,6 +396,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                 AdminTab.MEMBERS -> {
                     AdminMembersSection(
                         currentUid = viewModel.firebaseUserId,
+                        currentMember = viewModel.authenticatedMember,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -557,27 +558,29 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                         testTag = "admin_add_branch_button"
                                     )
                                 }
-                                OutlinedButton(
-                                    onClick = { showManageAdminsDialog = true },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(48.dp)
-                                        .testTag("admin_manage_admins_button"),
-                                    shape = RoundedCornerShape(14.dp),
-                                    border = BorderStroke(1.dp, RoyalNavy),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = PureWhite,
-                                        contentColor = RoyalNavy
-                                    )
-                                ) {
-                                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "Manage / Create Admins (${allAdmins.size})",
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 13.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
+                                if (viewModel.authenticatedMember?.canCreateRole("ADMIN") == true) {
+                                    OutlinedButton(
+                                        onClick = { showManageAdminsDialog = true },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(48.dp)
+                                            .testTag("admin_manage_admins_button"),
+                                        shape = RoundedCornerShape(14.dp),
+                                        border = BorderStroke(1.dp, RoyalNavy),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = PureWhite,
+                                            contentColor = RoyalNavy
+                                        )
+                                    ) {
+                                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Manage / Create Admins (${allAdmins.size})",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 13.sp,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
                                 }
                                 Button(
                                     onClick = { showBatchAttendanceDialog = true },
@@ -664,17 +667,19 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                FilledTonalButton(
-                                    onClick = { showManageAdminsDialog = true },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .testTag("admin_employees_manage_admins_button"),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Admins (${allAdmins.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                if (viewModel.authenticatedMember?.canCreateRole("ADMIN") == true) {
+                                    FilledTonalButton(
+                                        onClick = { showManageAdminsDialog = true },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .testTag("admin_employees_manage_admins_button"),
+                                        shape = RoundedCornerShape(12.dp)
+                                    ) {
+                                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Admins (${allAdmins.size})", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    }
                                 }
                                 FilledTonalButton(
                                     onClick = { showManageBranchesDialog = true },
@@ -1233,7 +1238,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
         ManageBranchesDialog(viewModel = viewModel, onDismiss = { showManageBranchesDialog = false })
     }
 
-    if (showManageAdminsDialog) {
+    if (showManageAdminsDialog && viewModel.authenticatedMember?.canCreateRole("ADMIN") == true) {
         ManageAdminsDialog(
             viewModel = viewModel,
             onResetPassword = { targetId, targetName ->
@@ -1783,35 +1788,37 @@ fun AdminSettingsTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        SectionHeader(
-            title = "Administrator Team (${allAdmins.size})",
-            subtitle = "Create additional Admins, reset passwords, and monitor Admin attendance"
-        )
-        Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-            Column(
-                modifier = Modifier.padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text(
-                    text = "${allAdmins.size} active administrator account${if (allAdmins.size == 1) "" else "s"} configured.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Button(
-                    onClick = onManageAdmins,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("settings_manage_admins_button"),
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryBlue,
-                        contentColor = Color.White
-                    )
+        if (viewModel.authenticatedMember?.canCreateRole("ADMIN") == true) {
+            SectionHeader(
+                title = "Administrator Team (${allAdmins.size})",
+                subtitle = "Create additional Admins, reset passwords, and monitor Admin attendance"
+            )
+            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Manage / Create Administrators", fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "${allAdmins.size} active administrator account${if (allAdmins.size == 1) "" else "s"} configured.",
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = onManageAdmins,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_manage_admins_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = PrimaryBlue,
+                            contentColor = Color.White
+                        )
+                    ) {
+                        Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Manage / Create Administrators", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }

@@ -217,7 +217,9 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                 val displayName = (inviteSnap.get("displayName") as? String)?.trim()?.takeIf { it.isNotBlank() }
                     ?: user.displayName?.trim()?.takeIf { it.isNotBlank() }
                     ?: "Academy Admin"
-                val adminPayload = mapOf(
+                @Suppress("UNCHECKED_CAST")
+                val invitePermissions = inviteSnap.get("permissions") as? Map<String, Any?>
+                val adminPayload = mutableMapOf<String, Any>(
                     "uid" to user.uid,
                     "role" to "ADMIN",
                     "isActive" to true,
@@ -227,6 +229,9 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
+                if (invitePermissions != null) {
+                    adminPayload["permissions"] = invitePermissions
+                }
                 docRef.set(adminPayload).await()
                 val refreshed = runCatching { getDocumentPreferServer(docRef) }.getOrNull()
                 val member = refreshed?.let { FirestoreAcademyMember.fromSnapshot(it) }
@@ -236,6 +241,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                         isActive = true,
                         email = normalizedEmail,
                         displayName = displayName,
+                        permissions = invitePermissions?.let { FirestoreSubAdminPermissions.fromMap(it) },
                         mustChangePassword = false
                     )
                 return MemberVerificationOutcome.Active(member)
@@ -273,6 +279,15 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             ).await()
         }
     }
+
+    fun observeAcademyMember(uid: String): Flow<FirestoreAcademyMember?> =
+        memberDoc(uid).snapshots().map { snapshot ->
+            if (!snapshot.exists()) {
+                null
+            } else {
+                runCatching { FirestoreAcademyMember.fromSnapshot(snapshot) }.getOrNull()
+            }
+        }
 
     fun observeAcademyMembers(): Flow<List<FirestoreAcademyMember>> =
         academyMainDoc().collection("members").snapshots().map { snapshot ->

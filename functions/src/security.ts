@@ -6,11 +6,12 @@ import {
   CreatableRole,
   MAX_PASSWORD_LENGTH,
   MemberDocument,
+  MemberPermissions,
   MemberRole,
   MIN_PASSWORD_LENGTH,
   PERMANENT_OWNER_EMAIL,
   PERMANENT_OWNER_USERNAME,
-  SubAdminPermissions,
+  ROLE_CREATION_PERMISSION_MAP,
   SYNTHETIC_EMAIL_DOMAIN,
 } from "./constants";
 import { adminInvitesCol, auditLogsCol, membersCol } from "./firebase";
@@ -24,7 +25,7 @@ export interface CallerContext {
   email: string;
   role: MemberRole;
   isPermanentOwner: boolean;
-  permissions: SubAdminPermissions | null;
+  permissions: MemberPermissions | null;
 }
 
 export function isPermanentOwnerEmail(email: unknown): boolean {
@@ -181,67 +182,217 @@ export function validatePasswordOrThrow(raw: unknown): string {
   return raw;
 }
 
-export function sanitizeSubAdminPermissions(
-  role: CreatableRole,
-  raw: unknown
-): SubAdminPermissions | null {
-  if (role !== "SUB_ADMIN") {
+const ALLOWED_PERMISSION_KEYS = new Set<keyof MemberPermissions>([
+  "canCreateAdmins",
+  "canCreateSubAdmins",
+  "canCreateTeachers",
+  "canCreateStaff",
+  "canCreateStudents",
+  "canEditStudents",
+  "canViewFees",
+  "canMarkAttendance",
+]);
+
+function extractStoredPermissions(raw: unknown): MemberPermissions | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return null;
   }
-  const defaults: SubAdminPermissions = {
-    canCreateStudents: true,
-    canEditStudents: true,
-    canViewFees: false,
-    canMarkAttendance: false,
-  };
-  if (raw === undefined || raw === null) {
-    return defaults;
-  }
-  if (typeof raw !== "object" || Array.isArray(raw)) {
-    throw new HttpsError(
-      "invalid-argument",
-      "permissions must be an object for SUB_ADMIN."
-    );
-  }
   const obj = raw as Record<string, unknown>;
-  const allowedKeys = new Set([
-    "canCreateStudents",
-    "canEditStudents",
-    "canViewFees",
-    "canMarkAttendance",
-  ]);
-  for (const key of Object.keys(obj)) {
-    if (!allowedKeys.has(key)) {
+  return {
+    canCreateAdmins: obj.canCreateAdmins === true,
+    canCreateSubAdmins: obj.canCreateSubAdmins === true,
+    canCreateTeachers: obj.canCreateTeachers === true,
+    canCreateStaff: obj.canCreateStaff === true,
+    canCreateStudents: obj.canCreateStudents === true,
+    canEditStudents: obj.canEditStudents === true,
+    canViewFees: obj.canViewFees === true,
+    canMarkAttendance: obj.canMarkAttendance === true,
+  };
+}
+
+export function sanitizeMemberPermissions(
+  role: CreatableRole,
+  raw: unknown,
+  caller: CallerContext
+): MemberPermissions | null {
+  // TEACHER, STAFF, and STUDENT must never hold account-creation permissions
+  if (role !== "ADMIN" && role !== "SUB_ADMIN") {
+    return null;
+  }
+
+  const defaults: MemberPermissions =
+    role === "ADMIN"
+      ? {
+          canCreateAdmins: false,
+          canCreateSubAdmins: true,
+          canCreateTeachers: true,
+          canCreateStaff: true,
+          canCreateStudents: true,
+          canEditStudents: true,
+          canViewFees: true,
+          canMarkAttendance: true,
+        }
+      : {
+          canCreateAdmins: false,
+          canCreateSubAdmins: false,
+          canCreateTeachers: false,
+          canCreateStaff: false,
+          canCreateStudents: true,
+          canEditStudents: false,
+          canViewFees: false,
+          canMarkAttendance: false,
+        };
+
+  let sanitized: MemberPermissions;
+  if (raw === undefined || raw === null) {
+    sanitized = { ...defaults };
+  } else {
+    if (typeof raw !== "object" || Array.isArray(raw)) {
       throw new HttpsError(
         "invalid-argument",
-        `Unknown permission key: ${key}.`
+        `permissions must be an object for ${role}.`
       );
     }
-    if (typeof obj[key] !== "boolean") {
+    const obj = raw as Record<string, unknown>;
+    for (const key of Object.keys(obj)) {
+      if (!ALLOWED_PERMISSION_KEYS.has(key as keyof MemberPermissions)) {
+        throw new HttpsError(
+          "invalid-argument",
+          `Unknown permission key: ${key}.`
+        );
+      }
+      if (typeof obj[key] !== "boolean") {
+        throw new HttpsError(
+          "invalid-argument",
+          `Permission '${key}' must be a boolean.`
+        );
+      }
+    }
+    sanitized = {
+      canCreateAdmins:
+        typeof obj.canCreateAdmins === "boolean"
+          ? obj.canCreateAdmins
+          : defaults.canCreateAdmins,
+      canCreateSubAdmins:
+        typeof obj.canCreateSubAdmins === "boolean"
+          ? obj.canCreateSubAdmins
+          : defaults.canCreateSubAdmins,
+      canCreateTeachers:
+        typeof obj.canCreateTeachers === "boolean"
+          ? obj.canCreateTeachers
+          : defaults.canCreateTeachers,
+      canCreateStaff:
+        typeof obj.canCreateStaff === "boolean"
+          ? obj.canCreateStaff
+          : defaults.canCreateStaff,
+      canCreateStudents:
+        typeof obj.canCreateStudents === "boolean"
+          ? obj.canCreateStudents
+          : defaults.canCreateStudents,
+      canEditStudents:
+        typeof obj.canEditStudents === "boolean"
+          ? obj.canEditStudents
+          : defaults.canEditStudents,
+      canViewFees:
+        typeof obj.canViewFees === "boolean"
+          ? obj.canViewFees
+          : defaults.canViewFees,
+      canMarkAttendance:
+        typeof obj.canMarkAttendance === "boolean"
+          ? obj.canMarkAttendance
+          : defaults.canMarkAttendance,
+    };
+  }
+
+  // Hard ceiling: SUB_ADMIN can NEVER be granted ADMIN or SUB_ADMIN creation permissions
+  if (role === "SUB_ADMIN") {
+    if (sanitized.canCreateAdmins || sanitized.canCreateSubAdmins) {
       throw new HttpsError(
-        "invalid-argument",
-        `Permission '${key}' must be a boolean.`
+        "permission-denied",
+        "SUB_ADMIN accounts cannot be granted permission to create ADMIN or SUB_ADMIN accounts."
       );
+    }
+    sanitized.canCreateAdmins = false;
+    sanitized.canCreateSubAdmins = false;
+  }
+
+  // Anti-privilege-escalation: non-OWNER callers cannot grant canCreateAdmins
+  // or any account-creation permission they themselves do not possess.
+  if (caller.role !== "OWNER") {
+    if (sanitized.canCreateAdmins) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only the permanent OWNER can grant canCreateAdmins permission."
+      );
+    }
+    const callerPerms = caller.permissions;
+    const creationKeys: (keyof MemberPermissions)[] = [
+      "canCreateSubAdmins",
+      "canCreateTeachers",
+      "canCreateStaff",
+      "canCreateStudents",
+    ];
+    for (const key of creationKeys) {
+      if (sanitized[key] && callerPerms?.[key] !== true) {
+        throw new HttpsError(
+          "permission-denied",
+          `You cannot grant '${key}' because your account does not hold that permission.`
+        );
+      }
     }
   }
-  return {
-    canCreateStudents:
-      typeof obj.canCreateStudents === "boolean"
-        ? obj.canCreateStudents
-        : defaults.canCreateStudents,
-    canEditStudents:
-      typeof obj.canEditStudents === "boolean"
-        ? obj.canEditStudents
-        : defaults.canEditStudents,
-    canViewFees:
-      typeof obj.canViewFees === "boolean"
-        ? obj.canViewFees
-        : defaults.canViewFees,
-    canMarkAttendance:
-      typeof obj.canMarkAttendance === "boolean"
-        ? obj.canMarkAttendance
-        : defaults.canMarkAttendance,
-  };
+
+  return sanitized;
+}
+
+/**
+ * Enforces the server-side account creation permission matrix:
+ * - Nobody can ever create another OWNER account (enforced in validateCreatableRole + here).
+ * - OWNER can create ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT.
+ * - ADMIN can create roles strictly matching their assigned permissions.
+ * - SUB_ADMIN can create TEACHER, STAFF, or STUDENT strictly matching their assigned permissions (never ADMIN or SUB_ADMIN).
+ * - TEACHER, STAFF, and STUDENT can NEVER create any account.
+ */
+export function assertCallerCanCreateRole(
+  caller: CallerContext,
+  targetRole: CreatableRole
+): void {
+  if (caller.role === "OWNER") {
+    return;
+  }
+
+  if (caller.role === "ADMIN") {
+    const requiredPerm = ROLE_CREATION_PERMISSION_MAP[targetRole];
+    if (caller.permissions?.[requiredPerm] !== true) {
+      throw new HttpsError(
+        "permission-denied",
+        `Your ADMIN account does not have '${requiredPerm}' permission to create ${targetRole} accounts.`
+      );
+    }
+    return;
+  }
+
+  if (caller.role === "SUB_ADMIN") {
+    if (targetRole === "ADMIN" || targetRole === "SUB_ADMIN") {
+      throw new HttpsError(
+        "permission-denied",
+        "SUB_ADMIN accounts can never create ADMIN or SUB_ADMIN accounts."
+      );
+    }
+    const requiredPerm = ROLE_CREATION_PERMISSION_MAP[targetRole];
+    if (caller.permissions?.[requiredPerm] !== true) {
+      throw new HttpsError(
+        "permission-denied",
+        `Your SUB_ADMIN account does not have '${requiredPerm}' permission to create ${targetRole} accounts.`
+      );
+    }
+    return;
+  }
+
+  throw new HttpsError(
+    "permission-denied",
+    "TEACHER, STAFF, and STUDENT accounts are not authorized to create accounts."
+  );
 }
 
 /**
@@ -260,7 +411,7 @@ export async function resolveCallerContext(
     typeof token.email === "string" ? token.email.trim().toLowerCase() : "";
   const emailVerified = token.email_verified === true;
 
-  // 1. Permanent Owner (nobix001@gmail.com with verified Google email)
+  // 1. Permanent Owner (nobix001@gmail.com with verified email)
   if (emailVerified && isPermanentOwnerEmail(tokenEmail)) {
     return {
       uid,
@@ -289,6 +440,7 @@ export async function resolveCallerContext(
       data.role === "STAFF" ||
       data.role === "STUDENT"
     ) {
+      const hasPermissionsRole = data.role === "ADMIN" || data.role === "SUB_ADMIN";
       return {
         uid,
         email: typeof data.email === "string" ? data.email : tokenEmail,
@@ -297,10 +449,9 @@ export async function resolveCallerContext(
           data.role === "OWNER" ||
           isPermanentOwnerEmail(data.email) ||
           isPermanentOwnerUsername(data.portalUserId),
-        permissions:
-          data.role === "SUB_ADMIN" && data.permissions
-            ? data.permissions
-            : null,
+        permissions: hasPermissionsRole
+          ? extractStoredPermissions(data.permissions)
+          : null,
       };
     }
   }
@@ -316,7 +467,7 @@ export async function resolveCallerContext(
           email: tokenEmail,
           role: "ADMIN",
           isPermanentOwner: false,
-          permissions: null,
+          permissions: extractStoredPermissions(invite.permissions),
         };
       }
     }

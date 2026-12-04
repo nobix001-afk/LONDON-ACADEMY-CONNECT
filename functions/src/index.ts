@@ -12,4 +12,5 @@ export {
   ensureOwnerAccount,
   resetMemberPassword,
   setMemberActive,
+  updateMemberPermissions,
 } from "./memberManagement";

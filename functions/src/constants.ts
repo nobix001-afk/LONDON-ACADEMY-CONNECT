@@ -42,12 +42,29 @@ export const PORTAL_PASSWORD_ROLES = [
 
 export type PortalPasswordRole = (typeof PORTAL_PASSWORD_ROLES)[number];
 
-export interface SubAdminPermissions {
+export interface MemberPermissions {
+  canCreateAdmins: boolean;
+  canCreateSubAdmins: boolean;
+  canCreateTeachers: boolean;
+  canCreateStaff: boolean;
   canCreateStudents: boolean;
   canEditStudents: boolean;
   canViewFees: boolean;
   canMarkAttendance: boolean;
 }
+
+export type SubAdminPermissions = MemberPermissions;
+
+export const ROLE_CREATION_PERMISSION_MAP: Record<
+  CreatableRole,
+  keyof MemberPermissions
+> = {
+  ADMIN: "canCreateAdmins",
+  SUB_ADMIN: "canCreateSubAdmins",
+  TEACHER: "canCreateTeachers",
+  STAFF: "canCreateStaff",
+  STUDENT: "canCreateStudents",
+};
 
 export interface MemberDocument {
   uid: string;
@@ -57,7 +74,7 @@ export interface MemberDocument {
   portalUserId?: string | null;
   displayName: string;
   linkedEntityId?: string | null;
-  permissions?: SubAdminPermissions | null;
+  permissions?: MemberPermissions | null;
   mustChangePassword?: boolean;
   createdByUid: string;
   createdAt: FirebaseFirestore.Timestamp | FirebaseFirestore.FieldValue;

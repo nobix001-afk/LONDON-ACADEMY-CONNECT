@@ -44,6 +44,7 @@ fun ManageAdminsDialog(
     val currentUser by viewModel.currentUser.collectAsState()
     val allAttendance by viewModel.allEmployeeAttendance.collectAsState()
 
+    val canCreateAdmin = viewModel.authenticatedMember?.canCreateRole("ADMIN") == true
     val todayStr = remember { SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date()) }
 
     var showCreateForm by remember { mutableStateOf(false) }
@@ -131,37 +132,52 @@ fun ManageAdminsDialog(
                     }
                 }
 
-                // Toggle Create New Admin Button
-                Button(
-                    onClick = {
-                        showCreateForm = !showCreateForm
-                        formError = null
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("toggle_create_admin_form_button"),
-                    shape = RoundedCornerShape(14.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (showCreateForm) MaterialTheme.colorScheme.secondaryContainer else PrimaryBlue,
-                        contentColor = if (showCreateForm) MaterialTheme.colorScheme.onSecondaryContainer else Color.White
-                    )
-                ) {
-                    Icon(
-                        imageVector = if (showCreateForm) Icons.Default.ExpandLess else Icons.Default.PersonAddAlt1,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (showCreateForm) "Hide Create Admin Form" else "+ Create New Administrator",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
+                // Toggle Create New Admin Button (Owner or Admin with canCreateAdmins only)
+                if (canCreateAdmin) {
+                    Button(
+                        onClick = {
+                            showCreateForm = !showCreateForm
+                            formError = null
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("toggle_create_admin_form_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (showCreateForm) MaterialTheme.colorScheme.secondaryContainer else RoyalMaroon,
+                            contentColor = if (showCreateForm) MaterialTheme.colorScheme.onSecondaryContainer else PureWhite
+                        )
+                    ) {
+                        Icon(
+                            imageVector = if (showCreateForm) Icons.Default.ExpandLess else Icons.Default.PersonAddAlt1,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = if (showCreateForm) "Hide Create Admin Form" else "+ Create New Administrator",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 13.sp
+                        )
+                    }
+                } else {
+                    Surface(
+                        color = LightGreyBg,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "Only the Owner or an Admin with 'Create Admins' permission can create or remove Administrators.",
+                            fontSize = 12.sp,
+                            color = DarkText,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
                 }
 
                 // Collapsible Create New Admin Form
-                AnimatedVisibility(visible = showCreateForm) {
+                AnimatedVisibility(visible = canCreateAdmin && showCreateForm) {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
                         shape = RoundedCornerShape(16.dp),
@@ -394,7 +410,7 @@ fun ManageAdminsDialog(
                         val todayRecord = allAttendance.firstOrNull {
                             it.employeeId.equals(admin.userId, ignoreCase = true) && it.date == todayStr
                         }
-                        val canRemove = !isProtectedOwner && !isCurrentAdmin && admins.size > 1
+                        val canRemove = canCreateAdmin && !isProtectedOwner && !isCurrentAdmin && admins.size > 1
 
                         Card(
                             modifier = Modifier

@@ -91,6 +91,15 @@ service cloud.firestore {
       return data.isActive == true && data.role == 'ADMIN';
     }
 
+    function checkAdminPermData(data, permKey) {
+      return data.isActive == true &&
+             data.role == 'ADMIN' &&
+             'permissions' in data &&
+             data.permissions is map &&
+             permKey in data.permissions &&
+             data.permissions[permKey] == true;
+    }
+
     function checkSubAdminPermData(data, permKey) {
       return data.isActive == true &&
              data.role == 'SUB_ADMIN' &&
@@ -162,10 +171,77 @@ service cloud.firestore {
       return isPermanentOwner() || hasActiveMemberDoc() || isInvitedActiveAdmin();
     }
 
+    function adminHasPermission(permKey) {
+      return isSignedIn() &&
+             exists(memberPath(request.auth.uid)) &&
+             checkAdminPermData(get(memberPath(request.auth.uid)).data, permKey);
+    }
+
     function subAdminHasPermission(permKey) {
       return isSignedIn() &&
              exists(memberPath(request.auth.uid)) &&
              checkSubAdminPermData(get(memberPath(request.auth.uid)).data, permKey);
+    }
+
+    function canManageAdminInvites() {
+      return isPermanentOwner() || adminHasPermission('canCreateAdmins');
+    }
+
+    function canCreateMemberRole(targetRole) {
+      return targetRole != 'OWNER' && (
+        (isPermanentOwner() && targetRole in ['ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT']) ||
+        (targetRole == 'ADMIN' && adminHasPermission('canCreateAdmins')) ||
+        (targetRole == 'SUB_ADMIN' && adminHasPermission('canCreateSubAdmins')) ||
+        (targetRole == 'TEACHER' && (adminHasPermission('canCreateTeachers') || subAdminHasPermission('canCreateTeachers'))) ||
+        (targetRole == 'STAFF' && (adminHasPermission('canCreateStaff') || subAdminHasPermission('canCreateStaff'))) ||
+        (targetRole == 'STUDENT' && (adminHasPermission('canCreateStudents') || subAdminHasPermission('canCreateStudents')))
+      );
+    }
+
+    function hasPermEnabled(perms, key) {
+      return perms is map && key in perms && perms[key] == true;
+    }
+
+    function isAllowedAssignedPermissions(targetRole, data) {
+      return (
+        (targetRole in ['TEACHER', 'STAFF', 'STUDENT'] &&
+         (!('permissions' in data) || data.permissions == null)) ||
+        (targetRole == 'SUB_ADMIN' && (
+          !('permissions' in data) || data.permissions == null || (
+            !hasPermEnabled(data.permissions, 'canCreateAdmins') &&
+            !hasPermEnabled(data.permissions, 'canCreateSubAdmins') &&
+            (isPermanentOwner() || (
+              (!hasPermEnabled(data.permissions, 'canCreateTeachers') || adminHasPermission('canCreateTeachers')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateStaff') || adminHasPermission('canCreateStaff')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateStudents') || adminHasPermission('canCreateStudents'))
+            ))
+          )
+        )) ||
+        (targetRole == 'ADMIN' && (
+          !('permissions' in data) || data.permissions == null || (
+            isPermanentOwner() || (
+              !hasPermEnabled(data.permissions, 'canCreateAdmins') &&
+              (!hasPermEnabled(data.permissions, 'canCreateSubAdmins') || adminHasPermission('canCreateSubAdmins')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateTeachers') || adminHasPermission('canCreateTeachers')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateStaff') || adminHasPermission('canCreateStaff')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateStudents') || adminHasPermission('canCreateStudents'))
+            )
+          )
+        ))
+      );
+    }
+
+    function checkInvitePermissionsMatch(inviteData, memberData) {
+      return (!('permissions' in inviteData) || inviteData.permissions == null)
+        ? (!('permissions' in memberData) || memberData.permissions == null)
+        : ('permissions' in memberData && memberData.permissions == inviteData.permissions);
+    }
+
+    function matchesOwnInvitePermissions(memberData) {
+      return checkInvitePermissionsMatch(
+        get(adminInvitePath(emailToKey(request.auth.token.email))).data,
+        memberData
+      );
     }
 
     function subAdminCanCreateStudents() {
@@ -192,7 +268,20 @@ service cloud.firestore {
 
     function isValidPermissionsMap(perms) {
       return perms is map &&
-             perms.keys().hasOnly(['canCreateStudents', 'canEditStudents', 'canViewFees', 'canMarkAttendance']) &&
+             perms.keys().hasOnly([
+               'canCreateAdmins',
+               'canCreateSubAdmins',
+               'canCreateTeachers',
+               'canCreateStaff',
+               'canCreateStudents',
+               'canEditStudents',
+               'canViewFees',
+               'canMarkAttendance'
+             ]) &&
+             (!('canCreateAdmins' in perms) || perms.canCreateAdmins is bool) &&
+             (!('canCreateSubAdmins' in perms) || perms.canCreateSubAdmins is bool) &&
+             (!('canCreateTeachers' in perms) || perms.canCreateTeachers is bool) &&
+             (!('canCreateStaff' in perms) || perms.canCreateStaff is bool) &&
              (!('canCreateStudents' in perms) || perms.canCreateStudents is bool) &&
              (!('canEditStudents' in perms) || perms.canEditStudents is bool) &&
              (!('canViewFees' in perms) || perms.canViewFees is bool) &&
@@ -201,7 +290,7 @@ service cloud.firestore {
 
     function isValidMember(data) {
       return data.keys().hasAll(['uid', 'role', 'isActive', 'email', 'displayName', 'createdByUid', 'createdAt']) &&
-             data.keys().hasOnly(['uid', 'role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'createdByUid', 'createdAt', 'updatedAt']) &&
              data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
              data.role in ['OWNER', 'ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
              data.isActive is bool &&
@@ -210,6 +299,7 @@ service cloud.firestore {
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
              isOptionalString(data, 'linkedEntityId', 80) &&
              (!('permissions' in data) || data.permissions == null || isValidPermissionsMap(data.permissions)) &&
+             (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
              isValidTimestamp(data.createdAt) &&
              isOptionalTimestamp(data, 'updatedAt');
@@ -217,12 +307,13 @@ service cloud.firestore {
 
     function isValidAdminInvite(data) {
       return data.keys().hasAll(['email', 'displayName', 'role', 'isActive', 'createdByUid', 'createdAt']) &&
-             data.keys().hasOnly(['email', 'displayName', 'role', 'isActive', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['email', 'displayName', 'role', 'isActive', 'permissions', 'createdByUid', 'createdAt', 'updatedAt']) &&
              data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
              !isPermanentOwnerEmail(data.email) &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
              data.role == 'ADMIN' &&
              data.isActive is bool &&
+             (!('permissions' in data) || data.permissions == null || isValidPermissionsMap(data.permissions)) &&
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
              isValidTimestamp(data.createdAt) &&
              isOptionalTimestamp(data, 'updatedAt');
@@ -453,7 +544,7 @@ service cloud.firestore {
       }
 
       // 3.1 Admin Invite Registry (Gmail allowlist for Google-authenticated Admins)
-      // Both Permanent Owner and active Admins can appoint, edit, deactivate, and remove other Admins.
+      // Only Permanent Owner or an active Admin explicitly granted canCreateAdmins can create/edit/delete Admin invites.
       // nobix001@gmail.com can never be added/modified/deleted here.
       match /admin_invites/{emailKey} {
         allow get: if isSignedIn() && isValidId(emailKey) && (
@@ -469,7 +560,8 @@ service cloud.firestore {
                          isValidAdminInvite(incoming()) &&
                          emailToKey(incoming().email) == emailKey &&
                          incoming().createdByUid == request.auth.uid &&
-                         isAdminOrOwner();
+                         canManageAdminInvites() &&
+                         isAllowedAssignedPermissions('ADMIN', incoming());
         allow update: if isSignedIn() && isValidId(emailKey) &&
                          isValidAdminInvite(incoming()) &&
                          !isPermanentOwnerEmail(existing().email) &&
@@ -477,18 +569,21 @@ service cloud.firestore {
                          incoming().role == 'ADMIN' &&
                          incoming().createdByUid == existing().createdByUid &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'isActive', 'updatedAt']) &&
-                         isAdminOrOwner();
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'isActive', 'permissions', 'updatedAt']) &&
+                         canManageAdminInvites() &&
+                         (!incoming().diff(existing()).affectedKeys().hasAny(['permissions']) || isPermanentOwner()) &&
+                         isAllowedAssignedPermissions('ADMIN', incoming());
         allow delete: if isSignedIn() && isValidId(emailKey) &&
                          !isPermanentOwnerEmail(existing().email) &&
-                         isAdminOrOwner();
+                         canManageAdminInvites();
       }
 
       // 3.2 Canonical Role & Membership Registry (keyed by Firebase Auth UID)
-      // - SUB_ADMIN, TEACHER, STAFF, STUDENT accounts are provisioned by Cloud Functions
-      //   using Firebase Auth Email/Password (synthetic emails) — zero password hashes in Firestore.
-      // - Permanent Owner (nobix001@gmail.com) can NEVER be deleted, disabled, demoted, or modified by others.
-      // - Admins have equal power to create, edit, deactivate, and remove other Admins.
+      // - OWNER: can create ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never another OWNER).
+      // - ADMIN: can create accounts strictly according to their assigned permissions.
+      // - SUB_ADMIN: can create TEACHER, STAFF, STUDENT strictly according to their assigned permissions (never ADMIN/SUB_ADMIN).
+      // - TEACHER, STAFF, STUDENT: can NEVER create any account.
+      // - Permanent Owner (ownerla000 / nobix001@gmail.com) can NEVER be deleted, disabled, demoted, or modified by others.
       match /members/{memberUid} {
         allow get: if isSignedIn() && isValidId(memberUid) && (
           request.auth.uid == memberUid || isAdminOrOwner()
@@ -498,15 +593,16 @@ service cloud.firestore {
         allow create: if isSignedIn() && isValidId(memberUid) &&
                          isValidMember(incoming()) &&
                          incoming().uid == memberUid && (
-          // Permanent Owner bootstrapping their own immutable OWNER document
+          // Permanent Owner bootstrapping their own single immutable OWNER document
           (isPermanentOwner() &&
            memberUid == request.auth.uid &&
            incoming().role == 'OWNER' &&
            incoming().isActive == true &&
            isPermanentOwnerEmail(incoming().email) &&
            (!('portalUserId' in incoming()) || incoming().portalUserId == null || isPermanentOwnerUsername(incoming().portalUserId)) &&
+           (!('permissions' in incoming()) || incoming().permissions == null) &&
            incoming().createdByUid == request.auth.uid) ||
-          // Invited Google Admin claiming their own ADMIN membership doc on first sign-in
+          // Invited Google Admin claiming their own ADMIN membership doc on first sign-in (inherits exact invite permissions)
           (isInvitedActiveAdmin() &&
            memberUid == request.auth.uid &&
            incoming().role == 'ADMIN' &&
@@ -514,9 +610,11 @@ service cloud.firestore {
            incoming().email.lower() == request.auth.token.email.lower() &&
            !isPermanentOwnerEmail(incoming().email) &&
            (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
+           matchesOwnInvitePermissions(incoming()) &&
            incoming().createdByUid == request.auth.uid) ||
-          // Owner or Admin creating a non-Owner member record (including other Admins)
-          (isAdminOrOwner() &&
+          // Authorized OWNER, permitted ADMIN, or permitted SUB_ADMIN creating a non-Owner member record
+          (canCreateMemberRole(incoming().role) &&
+           isAllowedAssignedPermissions(incoming().role, incoming()) &&
            incoming().role != 'OWNER' &&
            !isPermanentOwnerEmail(incoming().email) &&
            (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
@@ -537,19 +635,45 @@ service cloud.firestore {
            incoming().email == existing().email &&
            (!('portalUserId' in incoming()) || incoming().portalUserId == null || incoming().portalUserId == 'ownerla000') &&
            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'portalUserId', 'updatedAt'])) ||
-          // Owner or Admin managing any non-Owner member (including other Admins, Sub-Admins, Teachers, Staff, Students)
+          // Permanent Owner managing any non-Owner member (including ADMINs and permissions)
           (!isProtectedOwnerMemberDoc(existing()) &&
-           isAdminOrOwner() &&
+           isPermanentOwner() &&
            incoming().role != 'OWNER' &&
            !isPermanentOwnerEmail(incoming().email) &&
            (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'updatedAt']))
+           isAllowedAssignedPermissions(incoming().role, incoming()) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'updatedAt'])) ||
+          // Active Admin managing other non-Owner members (cannot self-escalate own permissions or grant canCreateAdmins)
+          (!isProtectedOwnerMemberDoc(existing()) &&
+           hasActiveRole('ADMIN') &&
+           request.auth.uid != memberUid &&
+           incoming().role != 'OWNER' &&
+           !isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
+           isAllowedAssignedPermissions(incoming().role, incoming()) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'updatedAt']) &&
+           (
+             // Managing another ADMIN requires canCreateAdmins and cannot change ADMIN permissions
+             (existing().role == 'ADMIN' &&
+              incoming().role == 'ADMIN' &&
+              adminHasPermission('canCreateAdmins') &&
+              !incoming().diff(existing()).affectedKeys().hasAny(['permissions'])) ||
+             // Managing lower roles (SUB_ADMIN, TEACHER, STAFF, STUDENT) without promoting to ADMIN
+             (existing().role in ['SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+              incoming().role in ['SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+              (!incoming().diff(existing()).affectedKeys().hasAny(['permissions']) ||
+               (incoming().role == 'SUB_ADMIN' && adminHasPermission('canCreateSubAdmins'))))
+           ))
         );
 
-        // Permanent Owner document can NEVER be deleted by anyone (not even themselves or another Admin)
+        // Permanent Owner document can NEVER be deleted by anyone; deleting an ADMIN requires OWNER or canCreateAdmins
         allow delete: if isSignedIn() && isValidId(memberUid) &&
                          !isProtectedOwnerMemberDoc(existing()) &&
-                         isAdminOrOwner();
+                         request.auth.uid != memberUid && (
+          isPermanentOwner() ||
+          (hasActiveRole('ADMIN') && existing().role != 'ADMIN') ||
+          (adminHasPermission('canCreateAdmins') && existing().role == 'ADMIN')
+        );
       }
 
       // 3.3 Branches (Read: active academy members; Write: Owner/Admin only)

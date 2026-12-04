@@ -5,9 +5,11 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.util.Log
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
@@ -42,6 +44,7 @@ import androidx.compose.ui.unit.sp
 import com.example.R
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
+import com.example.data.firebase.FirestoreSubAdminPermissions
 import com.example.data.firebase.FunctionsCallResult
 import com.example.data.firebase.FunctionsClient
 import com.example.data.firebase.GoogleAuthManager
@@ -56,6 +59,7 @@ import com.example.ui.theme.*
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -213,6 +217,7 @@ internal fun OneTimePasswordDialog(
 @Composable
 fun AdminMembersSection(
     currentUid: String,
+    currentMember: FirestoreAcademyMember? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -225,10 +230,35 @@ fun AdminMembersSection(
     var actionError by remember { mutableStateOf<String?>(null) }
     var actionStatus by remember { mutableStateOf<String?>(null) }
     var busyMemberUid by remember { mutableStateOf<String?>(null) }
+    var ownerResetCooldownSeconds by remember { mutableIntStateOf(0) }
+    var ownerResetSentOnce by remember { mutableStateOf(false) }
+
+    LaunchedEffect(ownerResetCooldownSeconds) {
+        if (ownerResetCooldownSeconds > 0) {
+            delay(1_000L)
+            ownerResetCooldownSeconds = (ownerResetCooldownSeconds - 1).coerceAtLeast(0)
+        }
+    }
+
+    val effectiveMember = remember(currentMember, members, currentUid) {
+        members.firstOrNull { it.uid == currentUid } ?: currentMember
+    }
+    val allowedRoles = remember(effectiveMember) {
+        effectiveMember?.allowedCreatableRoles() ?: CREATABLE_PORTAL_ROLES
+    }
 
     // Create Member form state
-    var selectedRole by remember { mutableStateOf("STUDENT") }
+    var selectedRole by remember(allowedRoles) {
+        mutableStateOf(
+            when {
+                "STUDENT" in allowedRoles -> "STUDENT"
+                allowedRoles.isNotEmpty() -> allowedRoles.first()
+                else -> "STUDENT"
+            }
+        )
+    }
     var loginId by remember { mutableStateOf("") }
+    var adminEmail by remember { mutableStateOf("") }
     var fullName by remember { mutableStateOf("") }
     var tempPassword by remember { mutableStateOf("") }
     var showTempPassword by remember { mutableStateOf(false) }
@@ -299,8 +329,54 @@ fun AdminMembersSection(
 
     fun submitCreateMember() {
         if (isCreating) return
-        val cleanId = normalizeUsername(loginId)
+        if (selectedRole !in allowedRoles) {
+            createError = "You do not have permission to create $selectedRole accounts."
+            return
+        }
         val cleanName = fullName.trim()
+        val isCreatingGoogleAdmin = selectedRole == "ADMIN"
+
+        if (isCreatingGoogleAdmin) {
+            val cleanEmail = normalizeUsername(adminEmail)
+            if (cleanEmail.isBlank() || !cleanEmail.contains("@") || cleanName.isBlank()) {
+                createError = "Please enter a valid Google Email and Full Name for the Admin account."
+                return
+            }
+            if (isPermanentOwnerIdentifier(cleanEmail)) {
+                createError = "Account '$PERMANENT_OWNER_EMAIL' is reserved for the permanent Owner."
+                return
+            }
+
+            createError = null
+            actionError = null
+            actionStatus = null
+            isCreating = true
+
+            coroutineScope.launch {
+                val defaultAdminPerms = FirestoreSubAdminPermissions.defaultForAdmin().toServerMap("ADMIN")
+                when (
+                    val result = FunctionsClient.createMember(
+                        role = "ADMIN",
+                        displayName = cleanName,
+                        email = cleanEmail,
+                        permissions = defaultAdminPerms
+                    )
+                ) {
+                    is FunctionsCallResult.Success -> {
+                        adminEmail = ""
+                        fullName = ""
+                        actionStatus = "Admin invite created for $cleanEmail. They can now sign in with Google."
+                    }
+                    is FunctionsCallResult.Error -> {
+                        createError = result.message
+                    }
+                }
+                isCreating = false
+            }
+            return
+        }
+
+        val cleanId = normalizeUsername(loginId)
         val submittedPassword = tempPassword
 
         if (cleanId.isBlank() || cleanName.isBlank() || submittedPassword.isBlank()) {
@@ -319,12 +395,7 @@ fun AdminMembersSection(
 
         coroutineScope.launch {
             val permissions = if (selectedRole == "SUB_ADMIN") {
-                mapOf(
-                    "canCreateStudents" to true,
-                    "canEditStudents" to false,
-                    "canViewFees" to false,
-                    "canMarkAttendance" to false
-                )
+                FirestoreSubAdminPermissions.defaultForSubAdmin().toServerMap("SUB_ADMIN")
             } else {
                 null
             }
@@ -366,217 +437,246 @@ fun AdminMembersSection(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Create Member Form Card
-        item {
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("admin_create_member_card"),
-                shape = RoundedCornerShape(18.dp),
-                colors = CardDefaults.cardColors(containerColor = PureWhite),
-                border = BorderStroke(1.dp, BorderGrey),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-            ) {
-                Column(
+        // Create Member Form Card (shown only if caller has at least one creatable role)
+        if (allowedRoles.isNotEmpty()) {
+            item {
+                val isGoogleAdminRole = selectedRole == "ADMIN"
+                Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .testTag("admin_create_member_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.PersonAdd,
-                            contentDescription = null,
-                            tint = RoyalNavy,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "Create Portal Member",
-                                style = AcademyTextStyles.SectionHeading,
-                                color = RoyalNavy
-                            )
-                            Text(
-                                text = "Provision SUB_ADMIN, TEACHER, STAFF, or STUDENT login via Cloud Functions",
-                                fontFamily = InterFontFamily,
-                                fontSize = 12.sp,
-                                color = MutedText
-                            )
-                        }
-                    }
-
-                    // Role Selector Chips
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CREATABLE_PORTAL_ROLES.forEach { role ->
-                            FilterChip(
-                                selected = selectedRole == role,
-                                onClick = {
-                                    selectedRole = role
-                                    createError = null
-                                },
-                                label = {
-                                    Text(
-                                        text = role.replace("_", " "),
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 10.sp,
-                                        maxLines = 1
-                                    )
-                                },
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = RoyalMaroon,
-                                    selectedLabelColor = PureWhite,
-                                    containerColor = LightGreyBg,
-                                    labelColor = RoyalNavy
-                                ),
-                                border = FilterChipDefaults.filterChipBorder(
-                                    enabled = true,
-                                    selected = selectedRole == role,
-                                    borderColor = BorderGrey,
-                                    selectedBorderColor = RoyalMaroon
-                                ),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("member_role_chip_${role.lowercase()}")
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.PersonAdd,
+                                contentDescription = null,
+                                tint = RoyalNavy,
+                                modifier = Modifier.size(22.dp)
                             )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Create Academy Member",
+                                    style = AcademyTextStyles.SectionHeading,
+                                    color = RoyalNavy
+                                )
+                                Text(
+                                    text = "Provision authorized accounts via Cloud Functions",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 12.sp,
+                                    color = MutedText
+                                )
+                            }
                         }
-                    }
 
-                    OutlinedTextField(
-                        value = loginId,
-                        onValueChange = {
-                            loginId = it
-                            createError = null
-                        },
-                        label = { Text("Login ID") },
-                        placeholder = { Text("e.g. student101 or teacher1") },
-                        singleLine = true,
-                        enabled = !isCreating,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Ascii,
-                            imeAction = ImeAction.Next
-                        ),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_member_login_id_input")
-                    )
-
-                    OutlinedTextField(
-                        value = fullName,
-                        onValueChange = {
-                            fullName = it
-                            createError = null
-                        },
-                        label = { Text("Full Name") },
-                        placeholder = { Text("Member display name") },
-                        singleLine = true,
-                        enabled = !isCreating,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_member_name_input")
-                    )
-
-                    OutlinedTextField(
-                        value = tempPassword,
-                        onValueChange = {
-                            tempPassword = it
-                            createError = null
-                        },
-                        label = { Text("Temporary Password") },
-                        supportingText = { Text("Min 8 characters with letters and numbers") },
-                        singleLine = true,
-                        enabled = !isCreating,
-                        visualTransformation = if (showTempPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
+                        // Role Selector Chips (horizontally scrollable for up to 5 roles)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            allowedRoles.forEach { role ->
+                                FilterChip(
+                                    selected = selectedRole == role,
                                     onClick = {
-                                        tempPassword = generateTemporaryPassword()
-                                        showTempPassword = true
+                                        selectedRole = role
                                         createError = null
                                     },
-                                    enabled = !isCreating,
-                                    modifier = Modifier.testTag("generate_temp_password_button")
-                                ) {
-                                    Text("Generate", fontSize = 12.sp)
-                                }
-                                IconButton(onClick = { showTempPassword = !showTempPassword }) {
-                                    Icon(
-                                        imageVector = if (showTempPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = if (showTempPassword) "Hide password" else "Show password"
-                                    )
-                                }
+                                    label = {
+                                        Text(
+                                            text = role.replace("_", " "),
+                                            fontFamily = PoppinsFontFamily,
+                                            fontSize = 11.sp,
+                                            maxLines = 1
+                                        )
+                                    },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = RoyalMaroon,
+                                        selectedLabelColor = PureWhite,
+                                        containerColor = LightGreyBg,
+                                        labelColor = RoyalNavy
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selectedRole == role,
+                                        borderColor = BorderGrey,
+                                        selectedBorderColor = RoyalMaroon
+                                    ),
+                                    modifier = Modifier.testTag("member_role_chip_${role.lowercase()}")
+                                )
                             }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("create_member_password_input")
-                    )
+                        }
 
-                    if (createError != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
+                        if (isGoogleAdminRole) {
+                            OutlinedTextField(
+                                value = adminEmail,
+                                onValueChange = {
+                                    adminEmail = it
+                                    createError = null
+                                },
+                                label = { Text("Admin Google Email") },
+                                placeholder = { Text("e.g. principal@gmail.com") },
+                                singleLine = true,
+                                enabled = !isCreating,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Email,
+                                    imeAction = ImeAction.Next
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_member_admin_email_input")
+                            )
+                        } else {
+                            OutlinedTextField(
+                                value = loginId,
+                                onValueChange = {
+                                    loginId = it
+                                    createError = null
+                                },
+                                label = { Text("Login ID") },
+                                placeholder = { Text("e.g. student101 or teacher1") },
+                                singleLine = true,
+                                enabled = !isCreating,
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    imeAction = ImeAction.Next
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_member_login_id_input")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = fullName,
+                            onValueChange = {
+                                fullName = it
+                                createError = null
+                            },
+                            label = { Text("Full Name") },
+                            placeholder = { Text("Member display name") },
+                            singleLine = true,
+                            enabled = !isCreating,
+                            keyboardOptions = KeyboardOptions(
+                                imeAction = if (isGoogleAdminRole) ImeAction.Done else ImeAction.Next
+                            ),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("create_member_error_banner")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                                .testTag("create_member_name_input")
+                        )
+
+                        if (!isGoogleAdminRole) {
+                            OutlinedTextField(
+                                value = tempPassword,
+                                onValueChange = {
+                                    tempPassword = it
+                                    createError = null
+                                },
+                                label = { Text("Temporary Password") },
+                                supportingText = { Text("Min 8 characters with letters and numbers") },
+                                singleLine = true,
+                                enabled = !isCreating,
+                                visualTransformation = if (showTempPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                trailingIcon = {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        TextButton(
+                                            onClick = {
+                                                tempPassword = generateTemporaryPassword()
+                                                showTempPassword = true
+                                                createError = null
+                                            },
+                                            enabled = !isCreating,
+                                            modifier = Modifier.testTag("generate_temp_password_button")
+                                        ) {
+                                            Text("Generate", fontSize = 12.sp)
+                                        }
+                                        IconButton(onClick = { showTempPassword = !showTempPassword }) {
+                                            Icon(
+                                                imageVector = if (showTempPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                                contentDescription = if (showTempPassword) "Hide password" else "Show password"
+                                            )
+                                        }
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_member_password_input")
+                            )
+                        }
+
+                        if (createError != null) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.errorContainer,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("create_member_error_banner")
                             ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = "Error",
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = createError.orEmpty(),
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    fontSize = 12.sp
-                                )
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.ErrorOutline,
+                                        contentDescription = "Error",
+                                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = createError.orEmpty(),
+                                        color = MaterialTheme.colorScheme.onErrorContainer,
+                                        fontSize = 12.sp
+                                    )
+                                }
                             }
                         }
-                    }
 
-                    Button(
-                        onClick = { submitCreateMember() },
-                        enabled = !isCreating,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(50.dp)
-                            .testTag("admin_create_member_submit_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = RoyalMaroon,
-                            contentColor = PureWhite
-                        )
-                    ) {
-                        if (isCreating) {
-                            CircularProgressIndicator(
-                                color = PureWhite,
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
+                        Button(
+                            onClick = { submitCreateMember() },
+                            enabled = !isCreating,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(50.dp)
+                                .testTag("admin_create_member_submit_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RoyalMaroon,
+                                contentColor = PureWhite
                             )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text("Creating Member...", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
-                        } else {
-                            Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Create ${selectedRole.replace("_", " ")}", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
+                        ) {
+                            if (isCreating) {
+                                CircularProgressIndicator(
+                                    color = PureWhite,
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text("Creating Member...", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
+                            } else {
+                                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Create ${selectedRole.replace("_", " ")}", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
+                            }
                         }
                     }
                 }
@@ -807,13 +907,15 @@ fun AdminMembersSection(
                             if (isSelf) {
                                 OutlinedButton(
                                     onClick = {
-                                        if (isRowBusy) return@OutlinedButton
+                                        if (isRowBusy || ownerResetCooldownSeconds > 0) return@OutlinedButton
                                         actionError = null
                                         actionStatus = null
                                         busyMemberUid = member.uid
                                         coroutineScope.launch {
                                             val resetResult = GoogleAuthManager.sendOwnerPasswordResetEmail(PERMANENT_OWNER_USERNAME)
                                             resetResult.onSuccess { msg ->
+                                                ownerResetSentOnce = true
+                                                ownerResetCooldownSeconds = 30
                                                 actionStatus = msg
                                             }.onFailure { err ->
                                                 actionError = err.message ?: "Unable to send Owner password reset email."
@@ -821,7 +923,7 @@ fun AdminMembersSection(
                                             busyMemberUid = null
                                         }
                                     },
-                                    enabled = !isRowBusy,
+                                    enabled = !isRowBusy && ownerResetCooldownSeconds == 0,
                                     border = BorderStroke(1.dp, RoyalNavy),
                                     colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
                                     shape = RoundedCornerShape(12.dp),
@@ -837,12 +939,24 @@ fun AdminMembersSection(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = if (isRowBusy) "Sending Reset Email..." else "Email Password Setup / Reset ($PERMANENT_OWNER_EMAIL)",
+                                        text = when {
+                                            isRowBusy -> "Sending Fresh Reset Link..."
+                                            ownerResetCooldownSeconds > 0 -> "Wait ${ownerResetCooldownSeconds}s to Request New Link"
+                                            ownerResetSentOnce -> "Request New Reset Link ($PERMANENT_OWNER_EMAIL)"
+                                            else -> "Email Password Setup / Reset ($PERMANENT_OWNER_EMAIL)"
+                                        },
                                         fontFamily = PoppinsFontFamily,
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 12.sp
                                     )
                                 }
+                                Text(
+                                    text = "Links sent to $PERMANENT_OWNER_EMAIL are single-use and expire after ~1 hour. Each new request invalidates older links—always open only the newest email in your browser.",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.sp,
+                                    lineHeight = 15.sp,
+                                    color = MutedText
+                                )
                             }
                         } else {
                             HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))

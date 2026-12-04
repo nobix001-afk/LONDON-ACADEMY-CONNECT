@@ -85,6 +85,60 @@ class EduViewModel(
     @Volatile
     private var initialCloudSyncDone = false
 
+    // Live Database Flows (initialized before init{} runs)
+    val allUsers = repository.allUsers.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allAdmins = repository.allAdmins.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allEmployees = repository.allEmployees.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allStudents = repository.allStudents.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allEmployeeAttendance = repository.allEmployeeAttendance.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allStudentAttendance = repository.allStudentAttendance.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allPayments = repository.allPayments.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allInstallments = repository.allInstallments.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allNotifications = repository.allNotifications.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allHolidays = repository.allHolidays.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val officeSettings = repository.officeSettings.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        OfficeSettingsEntity()
+    )
+    val allCategories = repository.allCategories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allAuditLogs = repository.allAuditLogs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allCourses = repository.allCourses.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allBranches = repository.allBranches.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allStudentInterviews = repository.allStudentInterviews.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // Auth & Navigation State (initialized before init{} runs)
+    private val _currentUser = MutableStateFlow<UserEntity?>(null)
+    val currentUser: StateFlow<UserEntity?> = _currentUser.asStateFlow()
+
+    private val _currentEmployee = MutableStateFlow<EmployeeEntity?>(null)
+    val currentEmployee: StateFlow<EmployeeEntity?> = _currentEmployee.asStateFlow()
+
+    private val _currentStudent = MutableStateFlow<StudentEntity?>(null)
+    val currentStudent: StateFlow<StudentEntity?> = _currentStudent.asStateFlow()
+
+    private val _currentDestination = MutableStateFlow(AppDestination.LOGIN)
+    val currentDestination: StateFlow<AppDestination> = _currentDestination.asStateFlow()
+
+    private val _uiMessage = MutableStateFlow<UiMessage?>(null)
+    val uiMessage: StateFlow<UiMessage?> = _uiMessage.asStateFlow()
+
+    // GPS & Attendance State (initialized before init{} runs)
+    private val _lastKnownLocation = MutableStateFlow<Location?>(null)
+    val lastKnownLocation: StateFlow<Location?> = _lastKnownLocation.asStateFlow()
+
+    private val _currentDistanceToOffice = MutableStateFlow<Double?>(null)
+    val currentDistanceToOffice: StateFlow<Double?> = _currentDistanceToOffice.asStateFlow()
+
+    private val _isMockLocationDetected = MutableStateFlow(false)
+    val isMockLocationDetected: StateFlow<Boolean> = _isMockLocationDetected.asStateFlow()
+
+    private val _capturedSelfieBitmap = MutableStateFlow<Bitmap?>(null)
+    val capturedSelfieBitmap: StateFlow<Bitmap?> = _capturedSelfieBitmap.asStateFlow()
+
+    private val _isCheckingLocation = MutableStateFlow(false)
+    val isCheckingLocation: StateFlow<Boolean> = _isCheckingLocation.asStateFlow()
+
     fun clearCloudSyncError() {
         _cloudSyncError.value = null
     }
@@ -318,60 +372,6 @@ class EduViewModel(
         _cloudSyncError.value = plainReason
     }
 
-    // Live Database Flows
-    val allUsers = repository.allUsers.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allAdmins = repository.allAdmins.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allEmployees = repository.allEmployees.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allStudents = repository.allStudents.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allEmployeeAttendance = repository.allEmployeeAttendance.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allStudentAttendance = repository.allStudentAttendance.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allPayments = repository.allPayments.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allInstallments = repository.allInstallments.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allNotifications = repository.allNotifications.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allHolidays = repository.allHolidays.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val officeSettings = repository.officeSettings.stateIn(
-        viewModelScope,
-        SharingStarted.WhileSubscribed(5000),
-        OfficeSettingsEntity()
-    )
-    val allCategories = repository.allCategories.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allAuditLogs = repository.allAuditLogs.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allCourses = repository.allCourses.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allBranches = repository.allBranches.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-    val allStudentInterviews = repository.allStudentInterviews.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
-    // Auth & Navigation State
-    private val _currentUser = MutableStateFlow<UserEntity?>(null)
-    val currentUser: StateFlow<UserEntity?> = _currentUser.asStateFlow()
-
-    private val _currentEmployee = MutableStateFlow<EmployeeEntity?>(null)
-    val currentEmployee: StateFlow<EmployeeEntity?> = _currentEmployee.asStateFlow()
-
-    private val _currentStudent = MutableStateFlow<StudentEntity?>(null)
-    val currentStudent: StateFlow<StudentEntity?> = _currentStudent.asStateFlow()
-
-    private val _currentDestination = MutableStateFlow(AppDestination.LOGIN)
-    val currentDestination: StateFlow<AppDestination> = _currentDestination.asStateFlow()
-
-    private val _uiMessage = MutableStateFlow<UiMessage?>(null)
-    val uiMessage: StateFlow<UiMessage?> = _uiMessage.asStateFlow()
-
-    // GPS & Attendance State
-    private val _lastKnownLocation = MutableStateFlow<Location?>(null)
-    val lastKnownLocation: StateFlow<Location?> = _lastKnownLocation.asStateFlow()
-
-    private val _currentDistanceToOffice = MutableStateFlow<Double?>(null)
-    val currentDistanceToOffice: StateFlow<Double?> = _currentDistanceToOffice.asStateFlow()
-
-    private val _isMockLocationDetected = MutableStateFlow(false)
-    val isMockLocationDetected: StateFlow<Boolean> = _isMockLocationDetected.asStateFlow()
-
-    private val _capturedSelfieBitmap = MutableStateFlow<Bitmap?>(null)
-    val capturedSelfieBitmap: StateFlow<Bitmap?> = _capturedSelfieBitmap.asStateFlow()
-
-    private val _isCheckingLocation = MutableStateFlow(false)
-    val isCheckingLocation: StateFlow<Boolean> = _isCheckingLocation.asStateFlow()
-
     fun clearUiMessage() {
         _uiMessage.value = null
     }
@@ -464,8 +464,9 @@ class EduViewModel(
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         val actor = _currentUser.value
-        if (actor == null || actor.role != UserRole.ADMIN) {
-            val msg = "Only an active Administrator can create new Administrator accounts."
+        val canCreateAdmins = authenticatedMember?.canCreateRole("ADMIN") == true
+        if (actor == null || actor.role != UserRole.ADMIN || !canCreateAdmins) {
+            val msg = "Only the Owner or an Admin with 'Create Admins' permission can create new Administrator accounts."
             showMessage(msg, isError = true)
             onResult(false, msg)
             return
@@ -495,8 +496,9 @@ class EduViewModel(
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         val actor = _currentUser.value
-        if (actor == null || actor.role != UserRole.ADMIN) {
-            val msg = "Only an active Administrator can remove another Administrator."
+        val canManageAdmins = authenticatedMember?.canCreateRole("ADMIN") == true
+        if (actor == null || actor.role != UserRole.ADMIN || !canManageAdmins) {
+            val msg = "Only the Owner or an Admin with 'Create Admins' permission can remove another Administrator."
             showMessage(msg, isError = true)
             onResult(false, msg)
             return

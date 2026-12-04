@@ -48,6 +48,14 @@ fun emailToFirestoreKey(email: String): String =
         .replace(Regex("[^a-z0-9_]"), "_")
 
 data class FirestoreSubAdminPermissions(
+    val canCreateAdmins: Boolean = false,
+    val canCreateSubAdmins: Boolean = false,
+    val canCreateTeachers: Boolean = false,
+    val canCreateStaff: Boolean = false,
+    val canCreateStudents: Boolean = false,
+    val canEditStudents: Boolean = false,
+    val canViewFees: Boolean = false,
+    val canMarkAttendance: Boolean = false,
     val canManageStudents: Boolean = false,
     val canManageFees: Boolean = false,
     val canManageAttendance: Boolean = false,
@@ -55,7 +63,78 @@ data class FirestoreSubAdminPermissions(
     val canManageBranches: Boolean = false,
     val canSendNotifications: Boolean = false,
     val canViewReports: Boolean = false
-)
+) {
+    fun toServerMap(targetRole: String): Map<String, Boolean> {
+        val isSubAdmin = targetRole.equals("SUB_ADMIN", ignoreCase = true)
+        return mapOf(
+            "canCreateAdmins" to if (isSubAdmin) false else canCreateAdmins,
+            "canCreateSubAdmins" to if (isSubAdmin) false else canCreateSubAdmins,
+            "canCreateTeachers" to canCreateTeachers,
+            "canCreateStaff" to canCreateStaff,
+            "canCreateStudents" to canCreateStudents,
+            "canEditStudents" to canEditStudents,
+            "canViewFees" to canViewFees,
+            "canMarkAttendance" to canMarkAttendance
+        )
+    }
+
+    fun enabledCreationRoles(forRole: String): List<String> = buildList {
+        val upper = forRole.trim().uppercase()
+        if (upper == "ADMIN") {
+            if (canCreateAdmins) add("ADMIN")
+            if (canCreateSubAdmins) add("SUB_ADMIN")
+            if (canCreateTeachers) add("TEACHER")
+            if (canCreateStaff) add("STAFF")
+            if (canCreateStudents) add("STUDENT")
+        } else if (upper == "SUB_ADMIN") {
+            if (canCreateTeachers) add("TEACHER")
+            if (canCreateStaff) add("STAFF")
+            if (canCreateStudents) add("STUDENT")
+        }
+    }
+
+    companion object {
+        fun defaultForAdmin(): FirestoreSubAdminPermissions = FirestoreSubAdminPermissions(
+            canCreateAdmins = false,
+            canCreateSubAdmins = true,
+            canCreateTeachers = true,
+            canCreateStaff = true,
+            canCreateStudents = true,
+            canEditStudents = true,
+            canViewFees = true,
+            canMarkAttendance = true
+        )
+
+        fun defaultForSubAdmin(): FirestoreSubAdminPermissions = FirestoreSubAdminPermissions(
+            canCreateAdmins = false,
+            canCreateSubAdmins = false,
+            canCreateTeachers = false,
+            canCreateStaff = false,
+            canCreateStudents = true,
+            canEditStudents = false,
+            canViewFees = false,
+            canMarkAttendance = false
+        )
+
+        fun fromMap(map: Map<String, Any?>): FirestoreSubAdminPermissions = FirestoreSubAdminPermissions(
+            canCreateAdmins = map["canCreateAdmins"] == true,
+            canCreateSubAdmins = map["canCreateSubAdmins"] == true,
+            canCreateTeachers = map["canCreateTeachers"] == true,
+            canCreateStaff = map["canCreateStaff"] == true,
+            canCreateStudents = map["canCreateStudents"] == true,
+            canEditStudents = map["canEditStudents"] == true,
+            canViewFees = map["canViewFees"] == true,
+            canMarkAttendance = map["canMarkAttendance"] == true,
+            canManageStudents = map["canManageStudents"] == true || map["canCreateStudents"] == true,
+            canManageFees = map["canManageFees"] == true || map["canViewFees"] == true,
+            canManageAttendance = map["canManageAttendance"] == true || map["canMarkAttendance"] == true,
+            canManageCourses = map["canManageCourses"] == true,
+            canManageBranches = map["canManageBranches"] == true,
+            canSendNotifications = map["canSendNotifications"] == true,
+            canViewReports = map["canViewReports"] == true
+        )
+    }
+}
 
 @IgnoreExtraProperties
 data class FirestoreAcademyMember(
@@ -70,6 +149,53 @@ data class FirestoreAcademyMember(
     val mustChangePassword: Boolean = false,
     val updatedAtMillis: Long = 0L
 ) {
+    val isPermanentOwnerAccount: Boolean
+        get() = role.equals("OWNER", ignoreCase = true) ||
+            isPermanentOwnerIdentifier(email) ||
+            isPermanentOwnerIdentifier(portalUserId)
+
+    /**
+     * Exact list of account roles this member is permitted to create.
+     * - OWNER: ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never another OWNER).
+     * - ADMIN: only roles explicitly enabled in assigned permissions.
+     * - SUB_ADMIN: only TEACHER, STAFF, STUDENT explicitly enabled in assigned permissions (never ADMIN or SUB_ADMIN).
+     * - TEACHER, STAFF, STUDENT, or inactive accounts: empty list.
+     */
+    fun allowedCreatableRoles(): List<String> {
+        if (!isActive) return emptyList()
+        if (isPermanentOwnerAccount) {
+            return listOf("ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
+        }
+        val upperRole = role.trim().uppercase()
+        val perms = permissions ?: return emptyList()
+        return when (upperRole) {
+            "ADMIN" -> perms.enabledCreationRoles("ADMIN")
+            "SUB_ADMIN" -> perms.enabledCreationRoles("SUB_ADMIN")
+            else -> emptyList()
+        }
+    }
+
+    fun canCreateRole(targetRole: String): Boolean {
+        val upper = targetRole.trim().uppercase()
+        if (upper == "OWNER") return false
+        return upper in allowedCreatableRoles()
+    }
+
+    fun canAccessAccountCreation(): Boolean = allowedCreatableRoles().isNotEmpty()
+
+    fun canEditPermissionsFor(target: FirestoreAcademyMember): Boolean {
+        if (!isActive || target.uid == uid || target.isPermanentOwnerAccount) return false
+        val targetRole = target.role.trim().uppercase()
+        if (targetRole != "ADMIN" && targetRole != "SUB_ADMIN") return false
+        if (isPermanentOwnerAccount) return true
+        return role.equals("ADMIN", ignoreCase = true) &&
+            targetRole == "SUB_ADMIN" &&
+            permissions?.canCreateSubAdmins == true
+    }
+
+    fun canManageAdminMember(): Boolean =
+        isActive && (isPermanentOwnerAccount || (role.equals("ADMIN", ignoreCase = true) && permissions?.canCreateAdmins == true))
+
     companion object {
         val VALID_ROLES = setOf("OWNER", "ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
 
@@ -97,20 +223,15 @@ data class FirestoreAcademyMember(
                 ?: 0L
             @Suppress("UNCHECKED_CAST")
             val permMap = snap.get("permissions") as? Map<String, Any?>
-            val permissions = permMap?.let { map ->
-                FirestoreSubAdminPermissions(
-                    canManageStudents = map["canManageStudents"] == true || map["canCreateStudents"] == true,
-                    canManageFees = map["canManageFees"] == true || map["canViewFees"] == true,
-                    canManageAttendance = map["canManageAttendance"] == true || map["canMarkAttendance"] == true,
-                    canManageCourses = map["canManageCourses"] == true,
-                    canManageBranches = map["canManageBranches"] == true,
-                    canSendNotifications = map["canSendNotifications"] == true,
-                    canViewReports = map["canViewReports"] == true
-                )
+            val effectiveRole = if (isPermanentOwner) "OWNER" else role
+            val permissions = if (effectiveRole == "ADMIN" || effectiveRole == "SUB_ADMIN") {
+                permMap?.let { FirestoreSubAdminPermissions.fromMap(it) }
+            } else {
+                null
             }
             return FirestoreAcademyMember(
                 uid = rawUid.ifBlank { snap.id },
-                role = if (isPermanentOwner) "OWNER" else role,
+                role = effectiveRole,
                 isActive = if (isPermanentOwner) true else isActive,
                 email = email,
                 portalUserId = portalUserId,
