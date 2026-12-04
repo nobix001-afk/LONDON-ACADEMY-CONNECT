@@ -33,6 +33,8 @@ import com.example.data.model.FeePaymentEntity
 import com.example.data.model.StudentEntity
 import com.example.ui.theme.Navy900
 import com.example.ui.theme.PrimaryBlue
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.RoyalMaroon
 import com.example.ui.theme.SuccessGreen
 
 @Composable
@@ -134,16 +136,18 @@ fun FeeReceiptDialog(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Surface(
-                                modifier = Modifier.size(44.dp),
+                                modifier = Modifier.size(54.dp),
                                 shape = CircleShape,
-                                color = Color.White,
-                                shadowElevation = 2.dp
+                                color = PureWhite,
+                                border = androidx.compose.foundation.BorderStroke(2.dp, RoyalMaroon),
+                                shadowElevation = 4.dp
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(3.dp)) {
                                     Image(
                                         painter = painterResource(id = R.drawable.ic_london_academy_logo),
                                         contentDescription = "London Academy Crest",
-                                        modifier = Modifier.size(38.dp)
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Fit,
+                                        modifier = Modifier.fillMaxSize()
                                     )
                                 }
                             }

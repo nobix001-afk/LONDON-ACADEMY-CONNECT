@@ -348,14 +348,14 @@ object GoogleAuthManager {
         portalUserId: String,
         password: String
     ): GoogleSignInResult {
-        val cleanId = portalUserId.trim()
+        val cleanId = normalizeUsername(portalUserId)
         if (cleanId.isEmpty() || password.isEmpty()) {
             return GoogleSignInResult.Error("Please enter both User ID and Password.")
         }
-        val syntheticEmail = portalIdToSyntheticEmail(cleanId)
+        val authEmail = resolvePortalLoginEmail(cleanId)
         return try {
             val authResult = withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
-                Firebase.auth.signInWithEmailAndPassword(syntheticEmail, password).await()
+                Firebase.auth.signInWithEmailAndPassword(authEmail, password).await()
             }
             val user = authResult.user
             if (user != null) {
@@ -462,6 +462,63 @@ object GoogleAuthManager {
         } catch (t: Throwable) {
             Log.e(TAG, "Password update error: ${t.javaClass.simpleName}", t)
             Result.failure(IllegalStateException("Could not update password. Please try again."))
+        }
+    }
+
+    /**
+     * Triggers Firebase Authentication's secure email-based password setup/reset flow
+     * exclusively for the permanent OWNER email (nobix001@gmail.com).
+     * Never hardcodes, stores, or logs any password.
+     */
+    suspend fun sendOwnerPasswordResetEmail(
+        enteredIdentifier: String? = null
+    ): Result<String> {
+        if (enteredIdentifier != null && !isPermanentOwnerIdentifier(enteredIdentifier)) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Email password recovery is available only for the permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL). Other users should ask their Admin or Sub-Admin to reset their password."
+                )
+            )
+        }
+
+        return try {
+            // Best-effort idempotent provisioning of the passwordless OWNER Auth/Firestore record
+            // so first-time email password setup works even before first Google sign-in.
+            runCatching { FunctionsClient.ensureOwnerAccount() }
+
+            withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
+                Firebase.auth.sendPasswordResetEmail(PERMANENT_OWNER_EMAIL).await()
+            }
+            Result.success(
+                "A secure password setup / reset email has been sent to $PERMANENT_OWNER_EMAIL. Open the link in your email to set your password, then sign in with username $PERMANENT_OWNER_USERNAME."
+            )
+        } catch (_: TimeoutCancellationException) {
+            Log.w(TAG, "Owner password reset email request timed out after 15s")
+            Result.failure(
+                IllegalStateException("Request timed out after 15 seconds. Please check your internet connection and try again.")
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthInvalidUserException) {
+            Result.failure(
+                IllegalStateException(
+                    "Owner account ($PERMANENT_OWNER_EMAIL) is not initialized in Firebase Auth yet. Sign in once with 'Sign in with Google (Admin)' using $PERMANENT_OWNER_EMAIL, then request the password setup email."
+                )
+            )
+        } catch (e: FirebaseAuthException) {
+            Log.w(TAG, "Owner password reset email failed (${e.errorCode})")
+            val msg = when (e.errorCode) {
+                "ERROR_TOO_MANY_REQUESTS" ->
+                    "Too many password reset requests. Please wait a few minutes and check $PERMANENT_OWNER_EMAIL."
+                "ERROR_NETWORK_REQUEST_FAILED" ->
+                    "Network error. Please check your internet connection and try again."
+                else ->
+                    "Could not send password reset email (${e.errorCode}). Please try again."
+            }
+            Result.failure(IllegalStateException(msg))
+        } catch (t: Throwable) {
+            Log.e(TAG, "Owner password reset error: ${t.javaClass.simpleName}", t)
+            Result.failure(IllegalStateException("Unable to send password reset email. Please try again."))
         }
     }
 

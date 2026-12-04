@@ -3,6 +3,10 @@ package com.example.data.repository
 import android.location.Location
 import com.example.data.dao.AppDao
 import com.example.data.firebase.FirestoreAcademyRepository
+import com.example.data.firebase.PERMANENT_OWNER_EMAIL
+import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.isPermanentOwnerIdentifier
+import com.example.data.firebase.normalizeUsername
 import com.example.data.model.*
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -55,7 +59,7 @@ class EduRepository(
 
     suspend fun getActiveAdmins(): List<UserEntity> = dao.getActiveAdmins()
 
-    suspend fun getUserById(userId: String): UserEntity? = dao.getUserById(userId)
+    suspend fun getUserById(userId: String): UserEntity? = dao.getUserById(normalizeUsername(userId))
 
     /**
      * Caches a non-secret Administrator profile record locally (no password stored locally).
@@ -68,15 +72,20 @@ class EduRepository(
         contactNo: String,
         email: String
     ): Result<UserEntity> {
-        val cleanId = userId.trim()
+        val cleanId = normalizeUsername(userId)
         val cleanName = name.trim()
         val cleanContact = contactNo.trim()
-        val cleanEmail = email.trim()
+        val cleanEmail = normalizeUsername(email)
         if (cleanId.length < 3 || cleanId.length > 80 || cleanId.any { it.isWhitespace() }) {
             return Result.failure(IllegalArgumentException("Admin User ID must be 3–80 characters without spaces."))
         }
-        if (!cleanId.matches(Regex("^[a-zA-Z0-9_.-]+$"))) {
+        if (!cleanId.matches(Regex("^[a-z0-9_.-]+$"))) {
             return Result.failure(IllegalArgumentException("Admin User ID may only contain letters, numbers, '.', '_' or '-'."))
+        }
+        if (isPermanentOwnerIdentifier(cleanId) || isPermanentOwnerIdentifier(cleanEmail)) {
+            return Result.failure(
+                IllegalArgumentException("Account '$PERMANENT_OWNER_USERNAME' ($PERMANENT_OWNER_EMAIL) is reserved for the permanent Owner.")
+            )
         }
         if (cleanName.isBlank() || cleanName.length > 100) {
             return Result.failure(IllegalArgumentException("Administrator full name is required (max 100 characters)."))
@@ -109,12 +118,18 @@ class EduRepository(
         targetAdminId: String,
         actorAdminId: String
     ): Result<Unit> {
-        val cleanTarget = targetAdminId.trim()
-        if (cleanTarget == actorAdminId.trim()) {
+        val cleanTarget = normalizeUsername(targetAdminId)
+        if (isPermanentOwnerIdentifier(cleanTarget)) {
+            return Result.failure(IllegalArgumentException("The permanent Owner account cannot be deleted, deactivated, or downgraded."))
+        }
+        if (cleanTarget == normalizeUsername(actorAdminId)) {
             return Result.failure(IllegalArgumentException("You cannot remove your own currently signed-in Administrator account."))
         }
         val target = dao.getUserById(cleanTarget)
             ?: return Result.failure(IllegalArgumentException("Administrator account '$cleanTarget' not found."))
+        if (isPermanentOwnerIdentifier(target.userId) || isPermanentOwnerIdentifier(target.email)) {
+            return Result.failure(IllegalArgumentException("The permanent Owner account cannot be deleted, deactivated, or downgraded."))
+        }
         if (target.role != UserRole.ADMIN) {
             return Result.failure(IllegalArgumentException("Account '$cleanTarget' is not an Administrator."))
         }
@@ -132,18 +147,23 @@ class EduRepository(
     }
 
     suspend fun insertUser(user: UserEntity) {
-        dao.insertUser(user)
+        dao.insertUser(
+            user.copy(
+                userId = normalizeUsername(user.userId),
+                email = normalizeUsername(user.email)
+            )
+        )
     }
 
     suspend fun insertEmployee(employee: EmployeeEntity, initialPass: String = "") {
         dao.insertEmployee(employee)
         val isSubAdmin = employee.department.equals("Sub-Admin", ignoreCase = true)
         val user = UserEntity(
-            userId = employee.employeeId,
+            userId = normalizeUsername(employee.employeeId),
             name = employee.name,
             role = if (isSubAdmin) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
             contactNo = employee.contactNo,
-            email = employee.email,
+            email = normalizeUsername(employee.email),
             isActive = true
         )
         dao.insertUser(user)
@@ -160,7 +180,7 @@ class EduRepository(
     suspend fun deleteEmployee(employeeId: String, actorId: String = "ADMIN") {
         val emp = dao.getEmployeeById(employeeId)
         dao.deleteEmployee(employeeId)
-        dao.deleteNonAdminUser(employeeId)
+        dao.deleteNonAdminUser(normalizeUsername(employeeId))
         syncCloud { fs, uid -> fs.deleteEmployee(uid, employeeId) }
         logAudit(
             actorId,
@@ -171,12 +191,13 @@ class EduRepository(
     }
 
     suspend fun insertStudent(student: StudentEntity, initialPass: String = "", creatorId: String = "ADMIN") {
-        dao.insertStudent(student)
+        val normalizedStudent = student.copy(userId = normalizeUsername(student.userId))
+        dao.insertStudent(normalizedStudent)
         val user = UserEntity(
-            userId = student.userId,
-            name = student.name,
+            userId = normalizedStudent.userId,
+            name = normalizedStudent.name,
             role = UserRole.STUDENT,
-            contactNo = student.contactNo,
+            contactNo = normalizedStudent.contactNo,
             isActive = true
         )
         dao.insertUser(user)
@@ -263,21 +284,22 @@ class EduRepository(
         }
 
         syncCloud { fs, uid ->
-            fs.saveStudent(uid, student)
-            dao.getPaymentsForStudentFlow(student.admissionNo).first().forEach { pay ->
+            fs.saveStudent(uid, normalizedStudent)
+            dao.getPaymentsForStudentFlow(normalizedStudent.admissionNo).first().forEach { pay ->
                 fs.saveFeePayment(uid, pay)
             }
-            dao.getInstallmentsForStudentFlow(student.admissionNo).first().forEach { inst ->
+            dao.getInstallmentsForStudentFlow(normalizedStudent.admissionNo).first().forEach { inst ->
                 fs.saveFeeInstallment(uid, inst)
             }
         }
-        logAudit(creatorId, "STAFF", "STUDENT_ADDED", "Registered student: ${student.name} (${student.admissionNo})")
+        logAudit(creatorId, "STAFF", "STUDENT_ADDED", "Registered student: ${normalizedStudent.name} (${normalizedStudent.admissionNo})")
     }
 
     suspend fun updateStudent(student: StudentEntity, modifierId: String = "ADMIN") {
-        dao.updateStudent(student)
-        syncCloud { fs, uid -> fs.saveStudent(uid, student) }
-        logAudit(modifierId, "STAFF", "STUDENT_UPDATED", "Updated student: ${student.admissionNo}")
+        val normalizedStudent = student.copy(userId = normalizeUsername(student.userId))
+        dao.updateStudent(normalizedStudent)
+        syncCloud { fs, uid -> fs.saveStudent(uid, normalizedStudent) }
+        logAudit(modifierId, "STAFF", "STUDENT_UPDATED", "Updated student: ${normalizedStudent.admissionNo}")
     }
 
     suspend fun deleteStudent(admissionNo: String, actorId: String = "ADMIN") {
@@ -531,9 +553,9 @@ class EduRepository(
     fun getInstallmentsForStudent(admissionNo: String): Flow<List<FeeInstallmentEntity>> =
         dao.getInstallmentsForStudentFlow(admissionNo)
 
-    suspend fun getStudentByUserId(userId: String): StudentEntity? = dao.getStudentByUserId(userId)
+    suspend fun getStudentByUserId(userId: String): StudentEntity? = dao.getStudentByUserId(normalizeUsername(userId))
 
-    suspend fun getEmployeeById(employeeId: String): EmployeeEntity? = dao.getEmployeeById(employeeId)
+    suspend fun getEmployeeById(employeeId: String): EmployeeEntity? = dao.getEmployeeById(employeeId.trim())
 
     suspend fun getStudentAttendanceByDate(admissionNo: String, date: String): StudentAttendanceEntity? =
         dao.getStudentAttendanceByDate(admissionNo, date)
@@ -560,14 +582,15 @@ class EduRepository(
     suspend fun upsertCourseFromCloud(course: CourseEntity) = dao.insertCourse(course)
     suspend fun upsertEmployeeFromCloud(employee: EmployeeEntity) {
         dao.insertEmployee(employee)
-        if (dao.getUserById(employee.employeeId) == null) {
+        val normalizedEmpId = normalizeUsername(employee.employeeId)
+        if (dao.getUserById(normalizedEmpId) == null) {
             dao.insertUser(
                 UserEntity(
-                    userId = employee.employeeId,
+                    userId = normalizedEmpId,
                     name = employee.name,
                     role = if (employee.department.equals("Sub-Admin", ignoreCase = true)) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
                     contactNo = employee.contactNo,
-                    email = employee.email,
+                    email = normalizeUsername(employee.email),
                     isActive = true
                 )
             )
@@ -576,13 +599,15 @@ class EduRepository(
 
     suspend fun upsertStudentFromCloud(student: StudentEntity) {
         val existingLocal = dao.getStudentByAdmissionNo(student.admissionNo)
+        val normalizedUserId = normalizeUsername(student.userId)
         val mergedStudent = if (existingLocal != null) {
             student.copy(
+                userId = normalizedUserId,
                 aadhaarCardUri = student.aadhaarCardUri.ifBlank { existingLocal.aadhaarCardUri },
                 studentPhotoUri = student.studentPhotoUri.ifBlank { existingLocal.studentPhotoUri }
             )
         } else {
-            student
+            student.copy(userId = normalizedUserId)
         }
         dao.insertStudent(mergedStudent)
         if (mergedStudent.userId.isNotBlank() && dao.getUserById(mergedStudent.userId) == null) {

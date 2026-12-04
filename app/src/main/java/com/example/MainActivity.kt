@@ -10,9 +10,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +27,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Logout
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -68,13 +71,26 @@ import com.example.data.firebase.MemberVerificationOutcome
 import com.example.data.firebase.authStateFlow
 import com.example.data.repository.EduRepository
 import com.example.ui.components.AppUpdateDialog
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.EmployeeDashboardScreen
 import com.example.ui.screens.ForceChangePasswordScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.StudentDashboardScreen
 import com.example.ui.screens.SubAdminDashboardScreen
+import com.example.ui.theme.BorderGrey
+import com.example.ui.theme.DarkText
+import com.example.ui.theme.InterFontFamily
+import com.example.ui.theme.LightGreyBg
+import com.example.ui.theme.MutedText
 import com.example.ui.theme.MyApplicationTheme
+import com.example.ui.theme.PoppinsFontFamily
+import com.example.ui.theme.PureWhite
+import com.example.ui.theme.RoyalMaroon
+import com.example.ui.theme.RoyalMaroonSoft
+import com.example.ui.theme.RoyalNavy
 import com.example.ui.viewmodel.AppDestination
 import com.example.ui.viewmodel.EduViewModel
 import com.google.android.gms.location.LocationServices
@@ -140,6 +156,7 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(dynamicColor = false) {
                 val context = LocalContext.current
                 val coroutineScope = rememberCoroutineScope()
+                var showSplash by remember { mutableStateOf(true) }
                 var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
                 var accessDeniedMessage by remember { mutableStateOf<String?>(null) }
 
@@ -157,7 +174,9 @@ class MainActivity : ComponentActivity() {
                         runCatching { FirebaseApp.initializeApp(context) != null }.getOrDefault(false)
                 }
 
-                if (!isFirebaseReady) {
+                if (showSplash) {
+                    SplashScreen(onFinished = { showSplash = false })
+                } else if (!isFirebaseReady) {
                     Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                         Box(
                             modifier = Modifier
@@ -331,7 +350,10 @@ private fun MemberVerifiedHost(
 
     when (val state = gateState) {
         MemberGateState.Loading -> {
-            Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = LightGreyBg
+            ) { innerPadding ->
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -339,17 +361,31 @@ private fun MemberVerifiedHost(
                         .padding(24.dp),
                     contentAlignment = Alignment.Center
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                    Card(
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                        border = BorderStroke(1.dp, BorderGrey),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                     ) {
-                        CircularProgressIndicator(modifier = Modifier.size(40.dp))
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Text(
-                            text = "Verifying account access...",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Column(
+                            modifier = Modifier.padding(horizontal = 32.dp, vertical = 28.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.Center
+                        ) {
+                            CircularProgressIndicator(
+                                color = RoyalMaroon,
+                                trackColor = BorderGrey,
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Spacer(modifier = Modifier.height(16.dp))
+                            Text(
+                                text = "Verifying account access...",
+                                fontFamily = PoppinsFontFamily,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = RoyalNavy
+                            )
+                        }
                     }
                 }
             }
@@ -407,7 +443,10 @@ private fun AccessVerificationErrorScreen(
     onRetry: () -> Unit,
     onSignOut: () -> Unit
 ) {
-    Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
+    Scaffold(
+        modifier = Modifier.fillMaxSize(),
+        containerColor = LightGreyBg
+    ) { innerPadding ->
         Box(
             modifier = Modifier
                 .fillMaxSize()
@@ -421,7 +460,9 @@ private fun AccessVerificationErrorScreen(
                     .fillMaxWidth()
                     .widthIn(max = 500.dp)
                     .testTag("access_verification_error_card"),
-                shape = RoundedCornerShape(24.dp),
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, BorderGrey),
                 elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
             ) {
                 Column(
@@ -433,7 +474,7 @@ private fun AccessVerificationErrorScreen(
                     Icon(
                         imageVector = Icons.Default.ErrorOutline,
                         contentDescription = "Access verification error",
-                        tint = MaterialTheme.colorScheme.error,
+                        tint = RoyalMaroon,
                         modifier = Modifier.size(48.dp)
                     )
 
@@ -441,23 +482,27 @@ private fun AccessVerificationErrorScreen(
 
                     Text(
                         text = title,
+                        fontFamily = PoppinsFontFamily,
                         style = MaterialTheme.typography.titleLarge,
                         fontWeight = FontWeight.Bold,
+                        color = RoyalNavy,
                         textAlign = TextAlign.Center
                     )
 
                     Spacer(modifier = Modifier.height(12.dp))
 
                     Surface(
-                        color = MaterialTheme.colorScheme.errorContainer,
+                        color = RoyalMaroonSoft,
                         shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("access_verification_error_reason")
                     ) {
                         Text(
                             text = reason,
-                            color = MaterialTheme.colorScheme.onErrorContainer,
+                            color = RoyalMaroon,
+                            fontFamily = InterFontFamily,
                             style = MaterialTheme.typography.bodyMedium,
                             modifier = Modifier.padding(14.dp)
                         )
@@ -475,8 +520,9 @@ private fun AccessVerificationErrorScreen(
                             append("User UID: ")
                             append(accountUid)
                         },
+                        fontFamily = InterFontFamily,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        color = MutedText,
                         textAlign = TextAlign.Center
                     )
 
@@ -488,7 +534,11 @@ private fun AccessVerificationErrorScreen(
                             .fillMaxWidth()
                             .height(50.dp)
                             .testTag("verify_access_retry_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalMaroon,
+                            contentColor = PureWhite
+                        )
                     ) {
                         Icon(
                             imageVector = Icons.Default.Refresh,
@@ -498,7 +548,8 @@ private fun AccessVerificationErrorScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Retry",
-                            fontWeight = FontWeight.Bold
+                            fontFamily = PoppinsFontFamily,
+                            fontWeight = FontWeight.Medium
                         )
                     }
 
@@ -510,7 +561,9 @@ private fun AccessVerificationErrorScreen(
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("verify_access_signout_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, BorderGrey),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Logout,
@@ -520,7 +573,8 @@ private fun AccessVerificationErrorScreen(
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Sign out",
-                            fontWeight = FontWeight.SemiBold
+                            fontFamily = PoppinsFontFamily,
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }
@@ -582,10 +636,14 @@ private fun AuthenticatedAcademyApp(
 
     Scaffold(
         modifier = Modifier.fillMaxSize(),
+        containerColor = LightGreyBg,
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = {
             SnackbarHost(
                 hostState = snackbarHostState,
-                modifier = Modifier.padding(16.dp)
+                modifier = Modifier
+                    .navigationBarsPadding()
+                    .padding(16.dp)
             )
         }
     ) { innerPadding ->

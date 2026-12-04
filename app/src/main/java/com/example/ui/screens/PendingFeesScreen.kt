@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.content.Intent
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -15,6 +16,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -30,10 +32,8 @@ import com.example.data.model.FeeInstallmentEntity
 import com.example.data.model.FeePaymentEntity
 import com.example.data.model.StudentEntity
 import com.example.data.model.UserRole
-import com.example.ui.theme.Navy900
-import com.example.ui.theme.PrimaryBlue
-import com.example.ui.theme.SuccessGreen
-import com.example.ui.theme.TertiaryAmber
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
 import java.text.SimpleDateFormat
 import java.util.*
@@ -150,17 +150,18 @@ fun PendingFeesScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Fees & Pending Fees",
-                        style = MaterialTheme.typography.headlineSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = Navy900
+                        style = AcademyTextStyles.SectionHeading,
+                        fontSize = 18.sp,
+                        color = RoyalNavy
                     )
                     Text(
-                        text = "London Academy Fee Collection & Installments Tracker",
+                        text = "London Academy Fee Collection & Installments",
+                        fontFamily = InterFontFamily,
                         fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MutedText
                     )
                 }
 
@@ -172,24 +173,33 @@ fun PendingFeesScreen(
                             ExcelExporter.shareExcelFile(context, file, "Export London Academy Fees Excel (.xlsx)")
                         },
                         shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, RoyalNavy),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = PureWhite,
+                            contentColor = RoyalNavy
+                        ),
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                         modifier = Modifier.heightIn(min = 48.dp).testTag("btn_export_fee_excel")
                     ) {
                         Icon(Icons.Default.TableView, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Excel", fontSize = 12.sp)
+                        Text("Excel", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
 
                     // + Add Fee Record Button
                     Button(
                         onClick = { showAddFeeRecordDialog = true },
                         shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalMaroon,
+                            contentColor = PureWhite
+                        ),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("btn_add_fee_record")
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("btn_add_fee_record")
                     ) {
                         Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("+ Add Fee Record", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        Text("+ Add Fee", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium)
                     }
                 }
             }
@@ -215,8 +225,8 @@ fun PendingFeesScreen(
                         title = "This Month Pending",
                         value = "₹${thisMonthPendingAmount.toInt()}",
                         subtext = "${thisMonthPendingInstallments.size} installments due",
-                        accentColor = MaterialTheme.colorScheme.error,
-                        icon = Icons.Default.WarningAmber,
+                        accentColor = RoyalMaroon,
+                        icon = Icons.Default.Schedule,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -252,34 +262,34 @@ fun PendingFeesScreen(
                     Surface(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, BorderGrey)
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text("One-Time Pending", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("₹${oneTimePendingFees.toInt()}", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text("One-Time Pending", fontFamily = InterFontFamily, fontSize = 10.sp, color = MutedText)
+                            Text("₹${oneTimePendingFees.toInt()}", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = RoyalNavy)
                         }
                     }
                     Surface(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, BorderGrey)
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text("Monthly Pending", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Text("₹${monthlyInstallmentsPending.toInt()}", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = TertiaryAmber)
+                            Text("Monthly Pending", fontFamily = InterFontFamily, fontSize = 10.sp, color = MutedText)
+                            Text("₹${monthlyInstallmentsPending.toInt()}", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = DeepNavy)
                         }
                     }
                     Surface(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                        color = PureWhite,
+                        border = BorderStroke(1.dp, BorderGrey)
                     ) {
                         Column(modifier = Modifier.padding(10.dp)) {
-                            Text("Overdue Dues", fontSize = 10.sp, color = MaterialTheme.colorScheme.error)
-                            Text("${overdueInstallments.size} Due", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = MaterialTheme.colorScheme.error)
+                            Text("Overdue Dues", fontFamily = InterFontFamily, fontSize = 10.sp, color = RoyalMaroon)
+                            Text("${overdueInstallments.size} Due", fontFamily = InterFontFamily, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = RoyalMaroon)
                         }
                     }
                 }
@@ -288,47 +298,73 @@ fun PendingFeesScreen(
 
         // Section Tabs
         item {
-            ScrollableTabRow(
-                selectedTabIndex = selectedSection,
-                edgePadding = 0.dp,
-                modifier = Modifier.fillMaxWidth()
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = PureWhite,
+                border = BorderStroke(1.dp, BorderGrey)
             ) {
-                Tab(
-                    selected = selectedSection == 0,
-                    onClick = { selectedSection = 0 },
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("This Month's Pending", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            if (thisMonthPendingInstallments.isNotEmpty()) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Badge { Text("${thisMonthPendingInstallments.size}") }
+                ScrollableTabRow(
+                    selectedTabIndex = selectedSection,
+                    edgePadding = 4.dp,
+                    containerColor = PureWhite,
+                    contentColor = RoyalNavy,
+                    indicator = { tabPositions ->
+                        if (selectedSection < tabPositions.size) {
+                            TabRowDefaults.SecondaryIndicator(
+                                modifier = Modifier.tabIndicatorOffset(tabPositions[selectedSection]),
+                                height = 3.dp,
+                                color = RoyalMaroon
+                            )
+                        }
+                    },
+                    divider = {},
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Tab(
+                        selected = selectedSection == 0,
+                        onClick = { selectedSection = 0 },
+                        selectedContentColor = RoyalMaroon,
+                        unselectedContentColor = MutedText,
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("This Month's Pending", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                if (thisMonthPendingInstallments.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Badge(containerColor = RoyalNavy, contentColor = PureWhite) { Text("${thisMonthPendingInstallments.size}") }
+                                }
                             }
                         }
-                    }
-                )
-                Tab(
-                    selected = selectedSection == 1,
-                    onClick = { selectedSection = 1 },
-                    text = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text("Overdue Fees", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
-                            if (overdueInstallments.isNotEmpty()) {
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Badge(containerColor = MaterialTheme.colorScheme.error) { Text("${overdueInstallments.size}") }
+                    )
+                    Tab(
+                        selected = selectedSection == 1,
+                        onClick = { selectedSection = 1 },
+                        selectedContentColor = RoyalMaroon,
+                        unselectedContentColor = MutedText,
+                        text = {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("Overdue Fees", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                if (overdueInstallments.isNotEmpty()) {
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Badge(containerColor = RoyalMaroon, contentColor = PureWhite) { Text("${overdueInstallments.size}") }
+                                }
                             }
                         }
-                    }
-                )
-                Tab(
-                    selected = selectedSection == 2,
-                    onClick = { selectedSection = 2 },
-                    text = { Text("All Installments (${allInstallments.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-                )
-                Tab(
-                    selected = selectedSection == 3,
-                    onClick = { selectedSection = 3 },
-                    text = { Text("Payment Receipts (${allPayments.size})", fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
-                )
+                    )
+                    Tab(
+                        selected = selectedSection == 2,
+                        onClick = { selectedSection = 2 },
+                        selectedContentColor = RoyalMaroon,
+                        unselectedContentColor = MutedText,
+                        text = { Text("All Installments (${allInstallments.size})", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    )
+                    Tab(
+                        selected = selectedSection == 3,
+                        onClick = { selectedSection = 3 },
+                        selectedContentColor = RoyalMaroon,
+                        unselectedContentColor = MutedText,
+                        text = { Text("Payment Receipts (${allPayments.size})", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.SemiBold) }
+                    )
+                }
             }
         }
 
@@ -338,15 +374,26 @@ fun PendingFeesScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search by Student, Admission No, Course...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+                    placeholder = { Text("Search by Student, Admission No, Course...", fontFamily = InterFontFamily) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = RoyalNavy, modifier = Modifier.size(18.dp)) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Clear, contentDescription = "Clear")
+                                Icon(Icons.Default.Clear, contentDescription = "Clear", tint = MutedText)
                             }
                         }
                     },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = DarkText,
+                        unfocusedTextColor = DarkText,
+                        focusedContainerColor = PureWhite,
+                        unfocusedContainerColor = PureWhite,
+                        focusedBorderColor = RoyalNavy,
+                        unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                        focusedPlaceholderColor = MutedText,
+                        unfocusedPlaceholderColor = MutedText,
+                        cursorColor = RoyalNavy
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("input_search_pending_fees"),
@@ -366,7 +413,19 @@ fun PendingFeesScreen(
                             FilterChip(
                                 selected = statusFilter == status,
                                 onClick = { statusFilter = status },
-                                label = { Text(status.name, fontSize = 11.sp) }
+                                label = { Text(status.name, fontFamily = PoppinsFontFamily, fontSize = 11.sp) },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = RoyalMaroon,
+                                    selectedLabelColor = PureWhite,
+                                    containerColor = PureWhite,
+                                    labelColor = RoyalNavy
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = statusFilter == status,
+                                    borderColor = BorderGrey,
+                                    selectedBorderColor = RoyalMaroon
+                                )
                             )
                         }
                     }
@@ -545,7 +604,8 @@ fun DashboardMetricCard(
     Card(
         modifier = modifier,
         shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, BorderGrey),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
@@ -554,21 +614,21 @@ fun DashboardMetricCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(title, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(title, fontFamily = InterFontFamily, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = MutedText)
                 Surface(
                     shape = CircleShape,
                     color = accentColor.copy(alpha = 0.12f),
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(30.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(16.dp))
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(4.dp))
-            Text(value, fontSize = 18.sp, fontWeight = FontWeight.Black, color = Navy900)
+            Spacer(modifier = Modifier.height(6.dp))
+            Text(value, style = AcademyTextStyles.NumericStat, fontSize = 19.sp, color = RoyalNavy)
             Spacer(modifier = Modifier.height(2.dp))
-            Text(subtext, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(subtext, fontFamily = InterFontFamily, fontSize = 10.sp, color = MutedText)
         }
     }
 }
@@ -690,38 +750,42 @@ fun StudentInstallmentCard(
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier
                             .weight(1.3f)
-                            .height(38.dp)
+                            .height(40.dp)
                             .testTag("btn_add_payment_${installment.id}"),
                         colors = ButtonDefaults.buttonColors(
-                            containerColor = if (installment.status == "OVERDUE") MaterialTheme.colorScheme.error else PrimaryBlue
+                            containerColor = RoyalMaroon,
+                            contentColor = PureWhite
                         ),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         Icon(Icons.Default.Payment, contentDescription = null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add Payment", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text("Add Payment", fontFamily = PoppinsFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                     }
 
                     OutlinedIconButton(
                         onClick = onSendReminder,
-                        modifier = Modifier.size(38.dp),
-                        shape = RoundedCornerShape(10.dp)
+                        modifier = Modifier.size(40.dp),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BorderGrey)
                     ) {
-                        Icon(Icons.Default.NotificationsActive, contentDescription = "Send Reminder", tint = TertiaryAmber, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.NotificationsActive, contentDescription = "Send Reminder", tint = RoyalMaroon, modifier = Modifier.size(16.dp))
                     }
                 }
 
                 OutlinedButton(
                     onClick = onViewHistory,
                     shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp),
+                        .height(40.dp),
                     contentPadding = PaddingValues(horizontal = 8.dp)
                 ) {
                     Icon(Icons.Default.History, contentDescription = null, modifier = Modifier.size(15.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Fee Ledger", fontSize = 11.sp)
+                    Text("Fee Ledger", fontFamily = PoppinsFontFamily, fontSize = 11.sp, fontWeight = FontWeight.Medium)
                 }
             }
         }

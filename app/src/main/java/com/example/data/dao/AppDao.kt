@@ -7,10 +7,10 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface AppDao {
     // Users
-    @Query("SELECT * FROM users WHERE userId = :userId AND isActive = 1 LIMIT 1")
+    @Query("SELECT * FROM users WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) AND isActive = 1 LIMIT 1")
     suspend fun getActiveUserById(userId: String): UserEntity?
 
-    @Query("SELECT * FROM users WHERE userId = :userId LIMIT 1")
+    @Query("SELECT * FROM users WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) LIMIT 1")
     suspend fun getUserById(userId: String): UserEntity?
 
     @Query("SELECT COUNT(*) FROM users WHERE role = 'ADMIN' AND isActive = 1")
@@ -31,17 +31,17 @@ interface AppDao {
     @Query("SELECT * FROM users")
     fun getAllUsersFlow(): Flow<List<UserEntity>>
 
-    @Query("DELETE FROM users WHERE userId = :userId AND role != 'ADMIN'")
+    @Query("DELETE FROM users WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) AND role != 'ADMIN' AND LOWER(TRIM(userId)) != 'ownerla000' AND LOWER(TRIM(email)) != 'nobix001@gmail.com'")
     suspend fun deleteNonAdminUser(userId: String)
 
-    @Query("DELETE FROM users WHERE userId = :userId AND role = 'ADMIN'")
+    @Query("DELETE FROM users WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) AND role = 'ADMIN' AND LOWER(TRIM(userId)) != 'ownerla000' AND LOWER(TRIM(email)) != 'nobix001@gmail.com'")
     suspend fun deleteAdminUser(userId: String)
 
     // Employees
     @Query("SELECT * FROM employees ORDER BY name ASC")
     fun getAllEmployeesFlow(): Flow<List<EmployeeEntity>>
 
-    @Query("SELECT * FROM employees WHERE employeeId = :employeeId LIMIT 1")
+    @Query("SELECT * FROM employees WHERE LOWER(TRIM(employeeId)) = LOWER(TRIM(:employeeId)) LIMIT 1")
     suspend fun getEmployeeById(employeeId: String): EmployeeEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -60,7 +60,7 @@ interface AppDao {
     @Query("SELECT * FROM students WHERE admissionNo = :admissionNo LIMIT 1")
     suspend fun getStudentByAdmissionNo(admissionNo: String): StudentEntity?
 
-    @Query("SELECT * FROM students WHERE userId = :userId LIMIT 1")
+    @Query("SELECT * FROM students WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) LIMIT 1")
     suspend fun getStudentByUserId(userId: String): StudentEntity?
 
     @Query("SELECT * FROM students WHERE assignedTeacherId = :teacherId")

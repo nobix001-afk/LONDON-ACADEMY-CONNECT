@@ -4,6 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.util.Log
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -14,6 +15,7 @@ import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LockReset
@@ -42,11 +44,15 @@ import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.FunctionsCallResult
 import com.example.data.firebase.FunctionsClient
+import com.example.data.firebase.GoogleAuthManager
 import com.example.data.firebase.PERMANENT_OWNER_EMAIL
-import com.example.ui.theme.ErrorRed
-import com.example.ui.theme.PrimaryBlue
-import com.example.ui.theme.RoyalDarkRed
-import com.example.ui.theme.SuccessGreen
+import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.isPermanentOwnerIdentifier
+import com.example.data.firebase.normalizeUsername
+import com.example.ui.components.RoleBadge
+import com.example.ui.components.SectionHeader
+import com.example.ui.components.StatusPill
+import com.example.ui.theme.*
 import com.google.firebase.firestore.FirebaseFirestore
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
@@ -293,12 +299,16 @@ fun AdminMembersSection(
 
     fun submitCreateMember() {
         if (isCreating) return
-        val cleanId = loginId.trim()
+        val cleanId = normalizeUsername(loginId)
         val cleanName = fullName.trim()
         val submittedPassword = tempPassword
 
         if (cleanId.isBlank() || cleanName.isBlank() || submittedPassword.isBlank()) {
             createError = "Please enter Login ID, Full Name, and Temporary Password."
+            return
+        }
+        if (isPermanentOwnerIdentifier(cleanId)) {
+            createError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for the permanent Owner account."
             return
         }
 
@@ -363,7 +373,9 @@ fun AdminMembersSection(
                     .fillMaxWidth()
                     .testTag("admin_create_member_card"),
                 shape = RoundedCornerShape(18.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, BorderGrey),
+                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
             ) {
                 Column(
                     modifier = Modifier
@@ -375,20 +387,21 @@ fun AdminMembersSection(
                         Icon(
                             imageVector = Icons.Default.PersonAdd,
                             contentDescription = null,
-                            tint = PrimaryBlue,
+                            tint = RoyalNavy,
                             modifier = Modifier.size(22.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Column {
                             Text(
                                 text = "Create Portal Member",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                                style = AcademyTextStyles.SectionHeading,
+                                color = RoyalNavy
                             )
                             Text(
                                 text = "Provision SUB_ADMIN, TEACHER, STAFF, or STUDENT login via Cloud Functions",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                color = MutedText
                             )
                         }
                     }
@@ -396,7 +409,7 @@ fun AdminMembersSection(
                     // Role Selector Chips
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         CREATABLE_PORTAL_ROLES.forEach { role ->
                             FilterChip(
@@ -408,10 +421,23 @@ fun AdminMembersSection(
                                 label = {
                                     Text(
                                         text = role.replace("_", " "),
-                                        fontSize = 11.sp,
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 10.sp,
                                         maxLines = 1
                                     )
                                 },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = RoyalMaroon,
+                                    selectedLabelColor = PureWhite,
+                                    containerColor = LightGreyBg,
+                                    labelColor = RoyalNavy
+                                ),
+                                border = FilterChipDefaults.filterChipBorder(
+                                    enabled = true,
+                                    selected = selectedRole == role,
+                                    borderColor = BorderGrey,
+                                    selectedBorderColor = RoyalMaroon
+                                ),
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("member_role_chip_${role.lowercase()}")
@@ -533,21 +559,24 @@ fun AdminMembersSection(
                             .fillMaxWidth()
                             .height(50.dp)
                             .testTag("admin_create_member_submit_button"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalMaroon,
+                            contentColor = PureWhite
+                        )
                     ) {
                         if (isCreating) {
                             CircularProgressIndicator(
-                                color = Color.White,
+                                color = PureWhite,
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
-                            Text("Creating Member...", fontWeight = FontWeight.Bold)
+                            Text("Creating Member...", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
                         } else {
                             Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Create ${selectedRole.replace("_", " ")}", fontWeight = FontWeight.Bold)
+                            Text("Create ${selectedRole.replace("_", " ")}", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
                         }
                     }
                 }
@@ -690,7 +719,8 @@ fun AdminMembersSection(
         } else {
             items(members, key = { it.uid }) { member ->
                 val isProtectedOwner = member.role.equals("OWNER", ignoreCase = true) ||
-                    member.email.equals(PERMANENT_OWNER_EMAIL, ignoreCase = true)
+                    isPermanentOwnerIdentifier(member.email) ||
+                    isPermanentOwnerIdentifier(member.portalUserId)
                 val isSelf = member.uid == currentUid
                 val isRowBusy = busyMemberUid == member.uid
                 val canResetPassword = !isProtectedOwner && member.role.uppercase() in PASSWORD_RESETTABLE_ROLES
@@ -700,7 +730,9 @@ fun AdminMembersSection(
                         .fillMaxWidth()
                         .testTag("member_card_${member.uid}"),
                     shape = RoundedCornerShape(16.dp),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -716,11 +748,15 @@ fun AdminMembersSection(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = member.displayName.ifBlank { member.portalUserId.ifBlank { member.email } },
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
+                                    fontFamily = PoppinsFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 15.sp,
+                                    color = RoyalNavy
                                 )
                                 val subtitle = buildString {
-                                    if (member.portalUserId.isNotBlank()) {
+                                    if (isProtectedOwner) {
+                                        append("ID: $PERMANENT_OWNER_USERNAME • $PERMANENT_OWNER_EMAIL")
+                                    } else if (member.portalUserId.isNotBlank()) {
                                         append("ID: ${member.portalUserId}")
                                     } else if (member.email.isNotBlank()) {
                                         append(member.email)
@@ -733,37 +769,19 @@ fun AdminMembersSection(
                                 if (subtitle.isNotBlank()) {
                                     Text(
                                         text = subtitle,
+                                        fontFamily = InterFontFamily,
                                         fontSize = 12.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        color = MutedText
                                     )
                                 }
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Surface(
-                                    color = PrimaryBlue.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = member.role,
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = PrimaryBlue,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                                Surface(
-                                    color = if (member.isActive) SuccessGreen.copy(alpha = 0.14f) else ErrorRed.copy(alpha = 0.14f),
-                                    shape = RoundedCornerShape(8.dp)
-                                ) {
-                                    Text(
-                                        text = if (member.isActive) "Active" else "Inactive",
-                                        fontSize = 11.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = if (member.isActive) SuccessGreen else ErrorRed,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                RoleBadge(role = member.role)
+                                StatusPill(if (member.isActive) "ACTIVE" else "INACTIVE")
                             }
                         }
 
@@ -775,15 +793,56 @@ fun AdminMembersSection(
                                 Icon(
                                     imageVector = Icons.Default.Shield,
                                     contentDescription = "Protected Owner",
-                                    tint = PrimaryBlue,
+                                    tint = RoyalNavy,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Protected Owner account — actions disabled",
+                                    text = "Permanent Owner account — cannot be deleted, deactivated, or downgraded",
+                                    fontFamily = InterFontFamily,
                                     fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = DarkText
                                 )
+                            }
+                            if (isSelf) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (isRowBusy) return@OutlinedButton
+                                        actionError = null
+                                        actionStatus = null
+                                        busyMemberUid = member.uid
+                                        coroutineScope.launch {
+                                            val resetResult = GoogleAuthManager.sendOwnerPasswordResetEmail(PERMANENT_OWNER_USERNAME)
+                                            resetResult.onSuccess { msg ->
+                                                actionStatus = msg
+                                            }.onFailure { err ->
+                                                actionError = err.message ?: "Unable to send Owner password reset email."
+                                            }
+                                            busyMemberUid = null
+                                        }
+                                    },
+                                    enabled = !isRowBusy,
+                                    border = BorderStroke(1.dp, RoyalNavy),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("owner_email_password_reset_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Email,
+                                        contentDescription = "Send Owner Password Email",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = if (isRowBusy) "Sending Reset Email..." else "Email Password Setup / Reset ($PERMANENT_OWNER_EMAIL)",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp
+                                    )
+                                }
                             }
                         } else {
                             HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))

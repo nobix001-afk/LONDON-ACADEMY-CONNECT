@@ -110,6 +110,31 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                         path = path,
                         message = "Access denied: Member document at $path could not be parsed."
                     )
+                val isPermanentOwner = member.role == "OWNER" ||
+                    isPermanentOwnerIdentifier(member.email) ||
+                    isPermanentOwnerIdentifier(member.portalUserId)
+                if (isPermanentOwner) {
+                    val rawStoredUsername = (snap.get("portalUserId") as? String)?.trim().orEmpty()
+                    if (rawStoredUsername != PERMANENT_OWNER_USERNAME) {
+                        runCatching {
+                            docRef.update(
+                                mapOf(
+                                    "portalUserId" to PERMANENT_OWNER_USERNAME,
+                                    "updatedAt" to FieldValue.serverTimestamp()
+                                )
+                            ).await()
+                        }
+                    }
+                    return MemberVerificationOutcome.Active(
+                        member.copy(
+                            role = "OWNER",
+                            isActive = true,
+                            email = PERMANENT_OWNER_EMAIL,
+                            portalUserId = PERMANENT_OWNER_USERNAME,
+                            mustChangePassword = false
+                        )
+                    )
+                }
                 if (!member.isActive) {
                     return MemberVerificationOutcome.Inactive(
                         path = path,
@@ -137,7 +162,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                 user.email?.trim()?.takeIf { it.isNotBlank() }
                     ?: (tokenClaims["email"] as? String)?.trim()?.takeIf { it.isNotBlank() }
                     ?: user.providerData.firstNotNullOfOrNull { it.email?.trim()?.takeIf { e -> e.isNotBlank() } }
-                )?.lowercase().orEmpty()
+                )?.let { normalizeUsername(it) }.orEmpty()
 
             val isEmailVerified = user.isEmailVerified || (tokenClaims["email_verified"] as? Boolean == true)
 
@@ -148,7 +173,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                 )
             }
 
-            // Permanent Owner first-sign-in bootstrap (permitted by firestore.rules lines 495-501)
+            // Permanent Owner first-sign-in bootstrap (permitted by firestore.rules)
             if (normalizedEmail == PERMANENT_OWNER_EMAIL) {
                 currentStep = "creating permanent owner member document"
                 val displayName = user.displayName?.trim()?.takeIf { it.isNotBlank() } ?: "Academy Owner"
@@ -157,6 +182,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                     "role" to "OWNER",
                     "isActive" to true,
                     "email" to PERMANENT_OWNER_EMAIL,
+                    "portalUserId" to PERMANENT_OWNER_USERNAME,
                     "displayName" to displayName.take(100),
                     "createdByUid" to user.uid,
                     "createdAt" to FieldValue.serverTimestamp(),
@@ -170,6 +196,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                         role = "OWNER",
                         isActive = true,
                         email = PERMANENT_OWNER_EMAIL,
+                        portalUserId = PERMANENT_OWNER_USERNAME,
                         displayName = displayName,
                         mustChangePassword = false
                     )

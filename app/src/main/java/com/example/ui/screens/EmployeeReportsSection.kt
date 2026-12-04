@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -94,10 +95,23 @@ fun EmployeeWorkReportsSection(
                 FilterChip(
                     selected = selectedMonth == key,
                     onClick = { onMonthChange(key) },
-                    label = { Text(label, fontSize = 12.sp) },
+                    label = { Text(label, fontFamily = PoppinsFontFamily, fontSize = 12.sp) },
                     leadingIcon = if (selectedMonth == key) {
                         { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                    } else null
+                    } else null,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = RoyalMaroon,
+                        selectedLabelColor = PureWhite,
+                        selectedLeadingIconColor = PureWhite,
+                        containerColor = PureWhite,
+                        labelColor = RoyalNavy
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selectedMonth == key,
+                        borderColor = BorderGrey,
+                        selectedBorderColor = RoyalMaroon
+                    )
                 )
             }
         }
@@ -106,9 +120,21 @@ fun EmployeeWorkReportsSection(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            label = { Text("Search employee by name, role, or ID") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            label = { Text("Search employee by name, role, or ID", fontFamily = InterFontFamily) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = RoyalNavy) },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = DarkText,
+                unfocusedTextColor = DarkText,
+                focusedContainerColor = PureWhite,
+                unfocusedContainerColor = PureWhite,
+                focusedBorderColor = RoyalNavy,
+                unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                focusedLabelColor = RoyalNavy,
+                unfocusedLabelColor = DarkText,
+                cursorColor = RoyalNavy
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("search_employee_reports")
@@ -118,14 +144,17 @@ fun EmployeeWorkReportsSection(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = PrimaryBlue.copy(alpha = 0.08f))
+            colors = CardDefaults.cardColors(containerColor = PureWhite),
+            border = BorderStroke(1.dp, BorderGrey),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
                     text = "Team Summary (${reports.size} Staff)",
-                    fontWeight = FontWeight.Bold,
+                    fontFamily = PoppinsFontFamily,
+                    fontWeight = FontWeight.SemiBold,
                     fontSize = 14.sp,
-                    color = PrimaryBlue
+                    color = RoyalNavy
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -142,14 +171,14 @@ fun EmployeeWorkReportsSection(
                         label = "Full Hours",
                         value = "$totalFullHoursDays d",
                         sub = "${stdDailyHrs}h+ completed",
-                        color = PrimaryBlue,
+                        color = RoyalNavy,
                         modifier = Modifier.weight(1f)
                     )
                     ReportMiniStat(
                         label = "Leaves/Abs",
                         value = "$totalLeaves / $totalAbsent",
                         sub = "Chhuti / Abs",
-                        color = ErrorRed,
+                        color = RoyalMaroon,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -167,11 +196,16 @@ fun EmployeeWorkReportsSection(
                     ExcelExporter.shareExcelFile(context, file, "Share Staff Summary Excel (.xlsx)")
                 },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_staff_summary_excel_btn"),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
+                border = BorderStroke(1.dp, RoyalNavy),
+                colors = ButtonDefaults.outlinedButtonColors(
+                    containerColor = PureWhite,
+                    contentColor = RoyalNavy
+                )
             ) {
                 Icon(Icons.Default.TableView, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Summary Excel", fontSize = 12.sp)
+                Text("Summary Excel", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
             Button(
                 onClick = {
@@ -179,11 +213,15 @@ fun EmployeeWorkReportsSection(
                     ExcelExporter.shareExcelFile(context, file, "Share Daily Attendance Excel (.xlsx)")
                 },
                 modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("export_staff_daily_excel_btn"),
-                shape = RoundedCornerShape(12.dp)
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RoyalMaroon,
+                    contentColor = PureWhite
+                )
             ) {
                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Daily Log Excel", fontSize = 12.sp)
+                Text("Daily Log Excel", fontFamily = PoppinsFontFamily, fontSize = 12.sp, fontWeight = FontWeight.Medium)
             }
         }
 
@@ -221,6 +259,8 @@ fun EmployeeFullReportCard(
             .testTag("employee_report_card_${emp.employeeId}")
             .clickable { onClick() },
         shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(1.dp, BorderGrey),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

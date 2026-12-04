@@ -11,15 +11,38 @@ import com.google.firebase.firestore.ServerTimestamp
 
 const val SYNTHETIC_EMAIL_DOMAIN = "portal.londonacademy.internal"
 const val PERMANENT_OWNER_EMAIL = "nobix001@gmail.com"
+const val PERMANENT_OWNER_USERNAME = "ownerla000"
+
+fun normalizeUsername(raw: String): String =
+    raw.trim().lowercase(java.util.Locale.ROOT)
+
+fun isPermanentOwnerIdentifier(identifier: String): Boolean {
+    val normalized = normalizeUsername(identifier)
+    return normalized == PERMANENT_OWNER_USERNAME || normalized == PERMANENT_OWNER_EMAIL
+}
 
 fun portalIdToSyntheticEmail(portalUserId: String): String {
-    val trimmed = portalUserId.trim().lowercase()
+    val trimmed = normalizeUsername(portalUserId)
     val suffix = "@$SYNTHETIC_EMAIL_DOMAIN"
     return if (trimmed.endsWith(suffix)) trimmed else "$trimmed$suffix"
 }
 
+/**
+ * Resolves a case-insensitive login identifier to its Firebase Auth email.
+ * The permanent OWNER username (ownerla000 in any casing) and registered email
+ * both authenticate against nobix001@gmail.com; all other portal accounts map
+ * to <lowercase_username>@portal.londonacademy.internal.
+ */
+fun resolvePortalLoginEmail(portalUserId: String): String {
+    val normalized = normalizeUsername(portalUserId)
+    if (normalized == PERMANENT_OWNER_USERNAME || normalized == PERMANENT_OWNER_EMAIL) {
+        return PERMANENT_OWNER_EMAIL
+    }
+    return portalIdToSyntheticEmail(normalized)
+}
+
 fun emailToFirestoreKey(email: String): String =
-    email.trim().lowercase()
+    normalizeUsername(email)
         .replace("@", "_at_")
         .replace(".", "_dot_")
         .replace(Regex("[^a-z0-9_]"), "_")
@@ -55,11 +78,20 @@ data class FirestoreAcademyMember(
             val rawUid = (snap.get("uid") as? String)?.trim().orEmpty()
             val role = (snap.get("role") as? String)?.trim()?.uppercase().orEmpty()
             val isActive = (snap.get("isActive") as? Boolean) == true
-            val email = (snap.get("email") as? String)?.trim().orEmpty()
-            val portalUserId = (snap.get("portalUserId") as? String)?.trim().orEmpty()
+            val rawEmail = normalizeUsername((snap.get("email") as? String).orEmpty())
+            val rawPortalUserId = normalizeUsername((snap.get("portalUserId") as? String).orEmpty())
+            val isPermanentOwner = role == "OWNER" ||
+                rawEmail == PERMANENT_OWNER_EMAIL ||
+                rawPortalUserId == PERMANENT_OWNER_USERNAME
+            val email = if (isPermanentOwner) PERMANENT_OWNER_EMAIL else rawEmail
+            val portalUserId = if (isPermanentOwner) {
+                rawPortalUserId.ifBlank { PERMANENT_OWNER_USERNAME }
+            } else {
+                rawPortalUserId
+            }
             val displayName = (snap.get("displayName") as? String)?.trim().orEmpty()
             val linkedEntityId = (snap.get("linkedEntityId") as? String)?.trim().orEmpty()
-            val mustChangePassword = (snap.get("mustChangePassword") as? Boolean) == true
+            val mustChangePassword = if (isPermanentOwner) false else (snap.get("mustChangePassword") as? Boolean) == true
             val updatedAtMillis = (snap.get("updatedAt") as? Timestamp)?.toDate()?.time
                 ?: (snap.get("createdAt") as? Timestamp)?.toDate()?.time
                 ?: 0L
@@ -78,8 +110,8 @@ data class FirestoreAcademyMember(
             }
             return FirestoreAcademyMember(
                 uid = rawUid.ifBlank { snap.id },
-                role = role,
-                isActive = isActive,
+                role = if (isPermanentOwner) "OWNER" else role,
+                isActive = if (isPermanentOwner) true else isActive,
                 email = email,
                 portalUserId = portalUserId,
                 displayName = displayName,
@@ -360,7 +392,7 @@ data class FirestoreStudent(
         put("installmentCount", installmentCount.coerceIn(1L, 60L))
         put("assignedTeacherId", assignedTeacherId.ifBlank { "STAFF" }.take(80))
         put("assignedTeacherName", assignedTeacherName.ifBlank { "Staff" }.take(100))
-        put("portalUserId", portalUserId.ifBlank { admissionNo }.take(80))
+        put("portalUserId", normalizeUsername(portalUserId.ifBlank { admissionNo }).take(80))
         if (!nextDueDate.isNullOrBlank()) put("nextDueDate", nextDueDate.take(20))
         if (monthlyFeeAmount != null && monthlyFeeAmount >= 0.0) put("monthlyFeeAmount", monthlyFeeAmount)
         put("status", if (status in listOf("ACTIVE", "INACTIVE", "COMPLETED")) status else "ACTIVE")
@@ -388,7 +420,7 @@ data class FirestoreStudent(
         put("installmentCount", installmentCount.coerceIn(1L, 60L))
         put("assignedTeacherId", assignedTeacherId.ifBlank { "STAFF" }.take(80))
         put("assignedTeacherName", assignedTeacherName.ifBlank { "Staff" }.take(100))
-        put("portalUserId", portalUserId.ifBlank { admissionNo }.take(80))
+        put("portalUserId", normalizeUsername(portalUserId.ifBlank { admissionNo }).take(80))
         if (!nextDueDate.isNullOrBlank()) put("nextDueDate", nextDueDate.take(20))
         if (monthlyFeeAmount != null && monthlyFeeAmount >= 0.0) put("monthlyFeeAmount", monthlyFeeAmount)
         put("status", if (status in listOf("ACTIVE", "INACTIVE", "COMPLETED")) status else "ACTIVE")
@@ -419,7 +451,7 @@ fun StudentEntity.toFirestoreDoc(): FirestoreStudent = FirestoreStudent(
     installmentCount = installmentCount.toLong().coerceAtLeast(1L),
     assignedTeacherId = assignedTeacherId,
     assignedTeacherName = assignedTeacherName,
-    portalUserId = userId,
+    portalUserId = normalizeUsername(userId),
     nextDueDate = nextDueDate.takeIf { it.isNotBlank() },
     monthlyFeeAmount = monthlyFeeAmount.takeIf { it >= 0.0 },
     status = status

@@ -14,7 +14,10 @@ import com.example.data.PasswordHasher
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.OperationType
+import com.example.data.firebase.PERMANENT_OWNER_USERNAME
 import com.example.data.firebase.handleFirestoreError
+import com.example.data.firebase.isPermanentOwnerIdentifier
+import com.example.data.firebase.normalizeUsername
 import com.example.data.model.*
 import com.example.data.repository.EduRepository
 import java.io.File
@@ -387,18 +390,20 @@ class EduViewModel(
 
     private fun bindAuthenticatedMemberImmediate(member: FirestoreAcademyMember) {
         val mappedRole = resolveUserRole(member.role)
-        val portalId = member.portalUserId.ifBlank {
-            member.linkedEntityId.ifBlank {
-                member.email.ifBlank { member.uid }
+        val portalId = normalizeUsername(
+            member.portalUserId.ifBlank {
+                member.linkedEntityId.ifBlank {
+                    member.email.ifBlank { member.uid }
+                }
             }
-        }
+        )
         val displayName = member.displayName.ifBlank { firebaseDisplayName.ifBlank { "Academy Member" } }
         _currentUser.value = UserEntity(
             userId = portalId,
             name = displayName,
             role = mappedRole,
             contactNo = "",
-            email = member.email.ifBlank { firebaseEmail },
+            email = normalizeUsername(member.email.ifBlank { firebaseEmail }),
             isActive = member.isActive
         )
         _currentDestination.value = when (mappedRole) {
@@ -1011,9 +1016,15 @@ class EduViewModel(
                 return@launch
             }
 
-            val existingUser = allUsers.value.firstOrNull { it.userId.equals(userId.trim(), ignoreCase = true) }
+            val normalizedUserId = normalizeUsername(userId)
+            if (isPermanentOwnerIdentifier(normalizedUserId)) {
+                onResult(false, "Username '$PERMANENT_OWNER_USERNAME' is reserved for the permanent Owner account.")
+                return@launch
+            }
+
+            val existingUser = allUsers.value.firstOrNull { normalizeUsername(it.userId) == normalizedUserId }
             if (existingUser != null) {
-                onResult(false, "Student User ID $userId is already taken!")
+                onResult(false, "Student User ID $normalizedUserId is already taken!")
                 return@launch
             }
 
@@ -1044,7 +1055,7 @@ class EduViewModel(
                 installmentCount = installmentCount.coerceAtLeast(1),
                 assignedTeacherId = assignedTeacherId,
                 assignedTeacherName = assignedTeacherName,
-                userId = userId.trim(),
+                userId = normalizedUserId,
                 monthlyFeeAmount = monthlyAmount,
                 nextDueDate = nextDueDate.trim()
             )

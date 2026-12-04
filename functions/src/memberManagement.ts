@@ -4,6 +4,8 @@ import { logger } from "firebase-functions/v2";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import {
   MemberDocument,
+  PERMANENT_OWNER_EMAIL,
+  PERMANENT_OWNER_USERNAME,
   PORTAL_PASSWORD_ROLES,
   PortalPasswordRole,
   REGION,
@@ -15,6 +17,7 @@ import {
   emailToKey,
   isAdminOrOwnerCaller,
   isPermanentOwnerEmail,
+  isPermanentOwnerUsername,
   normalizeAndValidateEmail,
   normalizeAndValidatePortalUserId,
   resolveCallerContext,
@@ -204,10 +207,10 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
   const permissions = sanitizeSubAdminPermissions(role, request.data.permissions);
   const syntheticEmail = buildSyntheticEmail(portalUserId);
 
-  if (isPermanentOwnerEmail(syntheticEmail)) {
+  if (isPermanentOwnerUsername(portalUserId) || isPermanentOwnerEmail(syntheticEmail)) {
     throw new HttpsError(
       "permission-denied",
-      "Reserved email cannot be used."
+      "The permanent Owner username (ownerla000) is reserved and cannot be assigned."
     );
   }
 
@@ -590,5 +593,98 @@ export const deleteMember = onCall(CALLABLE_OPTIONS, async (request) => {
   return {
     uid: targetUid,
     deleted: true,
+  };
+});
+
+/**
+ * Idempotently ensures the single permanent OWNER account exists in Firebase Auth
+ * (email: nobix001@gmail.com) and Firestore (/academy/main/members/{uid} with
+ * username: ownerla000, role: OWNER, isActive: true).
+ *
+ * Security guarantees:
+ * - Uses ONLY immutable server constants (never accepts email, username, role, or password from caller).
+ * - NEVER sets, hardcodes, returns, or logs any password.
+ * - Because no password is set on initial creation, nobody can sign in until the owner of
+ *   nobix001@gmail.com either signs in with Google or completes Firebase Auth's email-based
+ *   password setup/reset link sent privately to nobix001@gmail.com.
+ */
+export const ensureOwnerAccount = onCall(CALLABLE_OPTIONS, async () => {
+  let ownerAuthUser = await getAuthUserByEmailOrNull(PERMANENT_OWNER_EMAIL);
+  if (!ownerAuthUser) {
+    ownerAuthUser = await auth.createUser({
+      email: PERMANENT_OWNER_EMAIL,
+      displayName: "Academy Owner",
+      emailVerified: true,
+      disabled: false,
+    });
+  } else if (ownerAuthUser.disabled) {
+    ownerAuthUser = await auth.updateUser(ownerAuthUser.uid, {
+      disabled: false,
+    });
+  }
+
+  const existingClaims = ownerAuthUser.customClaims ?? {};
+  if (
+    existingClaims.role !== "OWNER" ||
+    existingClaims.portalUserId !== PERMANENT_OWNER_USERNAME ||
+    existingClaims.mustChangePassword !== false
+  ) {
+    await auth.setCustomUserClaims(ownerAuthUser.uid, {
+      ...existingClaims,
+      role: "OWNER",
+      portalUserId: PERMANENT_OWNER_USERNAME,
+      mustChangePassword: false,
+    });
+  }
+
+  const ownerMemberRef = membersCol().doc(ownerAuthUser.uid);
+  const ownerMemberSnap = await ownerMemberRef.get();
+  const now = FieldValue.serverTimestamp();
+
+  if (!ownerMemberSnap.exists) {
+    const ownerDoc: MemberDocument = {
+      uid: ownerAuthUser.uid,
+      role: "OWNER",
+      isActive: true,
+      email: PERMANENT_OWNER_EMAIL,
+      portalUserId: PERMANENT_OWNER_USERNAME,
+      displayName: ownerAuthUser.displayName?.trim() || "Academy Owner",
+      linkedEntityId: null,
+      permissions: null,
+      mustChangePassword: false,
+      createdByUid: ownerAuthUser.uid,
+      createdAt: now,
+      updatedAt: now,
+    };
+    await ownerMemberRef.set(ownerDoc);
+  } else {
+    const existingData = ownerMemberSnap.data() as Partial<MemberDocument>;
+    const needsRepair =
+      existingData.role !== "OWNER" ||
+      existingData.isActive !== true ||
+      existingData.email !== PERMANENT_OWNER_EMAIL ||
+      existingData.portalUserId !== PERMANENT_OWNER_USERNAME ||
+      existingData.mustChangePassword === true;
+    if (needsRepair) {
+      await ownerMemberRef.update({
+        role: "OWNER",
+        isActive: true,
+        email: PERMANENT_OWNER_EMAIL,
+        portalUserId: PERMANENT_OWNER_USERNAME,
+        mustChangePassword: false,
+        updatedAt: now,
+      });
+    }
+  }
+
+  logger.info("Ensured permanent OWNER account", {
+    username: PERMANENT_OWNER_USERNAME,
+    role: "OWNER",
+  });
+
+  return {
+    ensured: true,
+    username: PERMANENT_OWNER_USERNAME,
+    role: "OWNER",
   };
 });

@@ -44,9 +44,13 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    // Permanent Super-Owner anchor: nobix001@gmail.com (requires verified Google email)
+    // Permanent Super-Owner anchor: ownerla000 / nobix001@gmail.com (requires verified email)
     function isPermanentOwnerEmail(email) {
-      return email is string && email.lower() == 'nobix001@gmail.com';
+      return email is string && email.trim().lower() == 'nobix001@gmail.com';
+    }
+
+    function isPermanentOwnerUsername(username) {
+      return username is string && username.trim().lower() == 'ownerla000';
     }
 
     function isPermanentOwner() {
@@ -177,7 +181,9 @@ service cloud.firestore {
     }
 
     function isProtectedOwnerMemberDoc(data) {
-      return data.role == 'OWNER' || isPermanentOwnerEmail(data.email);
+      return data.role == 'OWNER' ||
+             isPermanentOwnerEmail(data.email) ||
+             ('portalUserId' in data && isPermanentOwnerUsername(data.portalUserId));
     }
 
     // =========================================================================
@@ -498,6 +504,7 @@ service cloud.firestore {
            incoming().role == 'OWNER' &&
            incoming().isActive == true &&
            isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || incoming().portalUserId == null || isPermanentOwnerUsername(incoming().portalUserId)) &&
            incoming().createdByUid == request.auth.uid) ||
           // Invited Google Admin claiming their own ADMIN membership doc on first sign-in
           (isInvitedActiveAdmin() &&
@@ -506,11 +513,13 @@ service cloud.firestore {
            incoming().isActive == true &&
            incoming().email.lower() == request.auth.token.email.lower() &&
            !isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
            incoming().createdByUid == request.auth.uid) ||
           // Owner or Admin creating a non-Owner member record (including other Admins)
           (isAdminOrOwner() &&
            incoming().role != 'OWNER' &&
            !isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
            incoming().createdByUid == request.auth.uid)
         );
 
@@ -519,19 +528,21 @@ service cloud.firestore {
                          incoming().uid == existing().uid &&
                          incoming().createdByUid == existing().createdByUid &&
                          incoming().createdAt == existing().createdAt && (
-          // Permanent Owner updating only displayName/updatedAt on their own protected record
+          // Permanent Owner updating only displayName, canonical portalUserId ('ownerla000'), or updatedAt on their own protected record
           (isProtectedOwnerMemberDoc(existing()) &&
            isPermanentOwner() &&
            request.auth.uid == memberUid &&
            incoming().role == 'OWNER' &&
            incoming().isActive == true &&
            incoming().email == existing().email &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'updatedAt'])) ||
+           (!('portalUserId' in incoming()) || incoming().portalUserId == null || incoming().portalUserId == 'ownerla000') &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'portalUserId', 'updatedAt'])) ||
           // Owner or Admin managing any non-Owner member (including other Admins, Sub-Admins, Teachers, Staff, Students)
           (!isProtectedOwnerMemberDoc(existing()) &&
            isAdminOrOwner() &&
            incoming().role != 'OWNER' &&
            !isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
            incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'updatedAt']))
         );
 

@@ -9,6 +9,7 @@ import {
   MemberRole,
   MIN_PASSWORD_LENGTH,
   PERMANENT_OWNER_EMAIL,
+  PERMANENT_OWNER_USERNAME,
   SubAdminPermissions,
   SYNTHETIC_EMAIL_DOMAIN,
 } from "./constants";
@@ -33,6 +34,13 @@ export function isPermanentOwnerEmail(email: unknown): boolean {
   );
 }
 
+export function isPermanentOwnerUsername(username: unknown): boolean {
+  return (
+    typeof username === "string" &&
+    username.trim().toLowerCase() === PERMANENT_OWNER_USERNAME
+  );
+}
+
 /**
  * Deterministic email-to-document-ID key matching firestore.rules emailToKey().
  */
@@ -49,18 +57,18 @@ export function normalizeAndValidatePortalUserId(raw: unknown): string {
   if (typeof raw !== "string") {
     throw new HttpsError("invalid-argument", "portalUserId must be a string.");
   }
-  const trimmed = raw.trim();
-  if (!PORTAL_USER_ID_REGEX.test(trimmed)) {
+  const normalized = raw.trim().toLowerCase();
+  if (!PORTAL_USER_ID_REGEX.test(normalized)) {
     throw new HttpsError(
       "invalid-argument",
       "portalUserId must be 3-60 characters using letters, numbers, '.', '_', or '-'."
     );
   }
-  return trimmed;
+  return normalized;
 }
 
 export function buildSyntheticEmail(portalUserId: string): string {
-  return `${portalUserId.toLowerCase()}@${SYNTHETIC_EMAIL_DOMAIN}`;
+  return `${portalUserId.trim().toLowerCase()}@${SYNTHETIC_EMAIL_DOMAIN}`;
 }
 
 export function normalizeAndValidateEmail(raw: unknown): string {
@@ -286,7 +294,9 @@ export async function resolveCallerContext(
         email: typeof data.email === "string" ? data.email : tokenEmail,
         role: data.role,
         isPermanentOwner:
-          data.role === "OWNER" || isPermanentOwnerEmail(data.email),
+          data.role === "OWNER" ||
+          isPermanentOwnerEmail(data.email) ||
+          isPermanentOwnerUsername(data.portalUserId),
         permissions:
           data.role === "SUB_ADMIN" && data.permissions
             ? data.permissions
@@ -323,23 +333,26 @@ export function isAdminOrOwnerCaller(caller: CallerContext): boolean {
 }
 
 /**
- * Guarantees nobix001@gmail.com and any OWNER record can NEVER be modified,
- * disabled, reset, or deleted by anyone.
+ * Guarantees nobix001@gmail.com / ownerla000 and any OWNER record can NEVER be modified,
+ * disabled, downgraded, reset, or deleted by anyone.
  */
 export function assertNotPermanentOwnerTarget(
   memberData: Partial<MemberDocument> | undefined,
   authUser: UserRecord | null
 ): void {
   const isOwnerMember =
-    memberData?.role === "OWNER" || isPermanentOwnerEmail(memberData?.email);
+    memberData?.role === "OWNER" ||
+    isPermanentOwnerEmail(memberData?.email) ||
+    isPermanentOwnerUsername(memberData?.portalUserId);
   const isOwnerAuth =
     isPermanentOwnerEmail(authUser?.email) ||
-    authUser?.customClaims?.role === "OWNER";
+    authUser?.customClaims?.role === "OWNER" ||
+    isPermanentOwnerUsername(authUser?.customClaims?.portalUserId);
 
   if (isOwnerMember || isOwnerAuth) {
     throw new HttpsError(
       "permission-denied",
-      "The permanent Owner account (nobix001@gmail.com) is protected and cannot be modified, disabled, reset, or deleted."
+      "The permanent Owner account (ownerla000 / nobix001@gmail.com) is protected and cannot be modified, disabled, downgraded, reset, or deleted."
     );
   }
 }

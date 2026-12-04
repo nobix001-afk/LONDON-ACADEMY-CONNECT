@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.core.content.ContextCompat
 import androidx.compose.foundation.background
@@ -20,6 +21,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -114,82 +116,65 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
         viewModel.getTodayHolidayReason()
     }
 
+    val adminDisplayName = currentUser?.name?.ifBlank { "Administrator" }
+        ?: viewModel.authenticatedMember?.displayName?.ifBlank { "Administrator" }
+        ?: "Administrator"
+    val adminRoleLabel = viewModel.authenticatedMember?.role?.takeIf { it.isNotBlank() } ?: "ADMIN"
+    val adminSubtitle = buildString {
+        if (!currentUser?.userId.isNullOrBlank()) {
+            append("ID: ${currentUser?.userId} • ")
+        }
+        append("${students.size} Students • ${employees.size} Staff")
+    }
+
     Scaffold(
+        containerColor = LightGreyBg,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                            color = Color.White,
-                            shadowElevation = 2.dp
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_london_academy_logo),
-                                    contentDescription = "London Academy Logo",
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text("London Academy Connect", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
-                            Text(
-                                text = currentUser?.let { "Admin • ${it.name} (${it.userId})" } ?: "Administrator Console",
-                                fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.85f)
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { viewModel.logout() },
-                        modifier = Modifier.testTag("admin_logout_button")
-                    ) {
-                        Icon(Icons.Default.Logout, contentDescription = "Logout", tint = Color(0xFFFFB4BE))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Navy900,
-                    titleContentColor = Color.White
-                )
+            AcademyDashboardHeader(
+                userName = adminDisplayName,
+                roleLabel = adminRoleLabel,
+                subtitle = adminSubtitle,
+                notificationCount = notifications.size,
+                onNotificationsClick = { currentTab = AdminTab.NOTICES },
+                onLogoutClick = { viewModel.logout() },
+                logoutTestTag = "admin_logout_button"
             )
         },
         bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp
-            ) {
-                listOf(
-                    AdminTab.OVERVIEW to Icons.Default.Dashboard,
-                    AdminTab.EMPLOYEES to Icons.Default.Badge,
-                    AdminTab.STUDENTS to Icons.Default.School,
-                    AdminTab.FEES to Icons.Default.Payments,
-                    AdminTab.SETTINGS to Icons.Default.Settings
-                ).forEach { (tab, icon) ->
-                    NavigationBarItem(
-                        selected = currentTab == tab,
-                        onClick = { currentTab = tab },
-                        icon = { Icon(icon, contentDescription = tab.title) },
-                        label = { Text(tab.title, fontSize = 10.sp) },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = PrimaryBlue,
-                            selectedTextColor = PrimaryBlue,
-                            indicatorColor = PrimaryBlue.copy(alpha = 0.12f)
+            Column {
+                HorizontalDivider(color = BorderGrey, thickness = 1.dp)
+                NavigationBar(
+                    containerColor = PureWhite,
+                    tonalElevation = 0.dp
+                ) {
+                    listOf(
+                        Triple(AdminTab.OVERVIEW, "Overview", Icons.Default.Dashboard),
+                        Triple(AdminTab.EMPLOYEES, "Staff", Icons.Default.Badge),
+                        Triple(AdminTab.STUDENTS, "Students", Icons.Default.School),
+                        Triple(AdminTab.FEES, "Fees", Icons.Default.Payments),
+                        Triple(AdminTab.SETTINGS, "Settings", Icons.Default.Settings)
+                    ).forEach { (tab, label, icon) ->
+                        NavigationBarItem(
+                            selected = currentTab == tab,
+                            onClick = { currentTab = tab },
+                            icon = { Icon(icon, contentDescription = tab.title) },
+                            label = {
+                                Text(
+                                    text = label,
+                                    fontFamily = PoppinsFontFamily,
+                                    fontWeight = if (currentTab == tab) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 10.sp
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = RoyalMaroon,
+                                selectedTextColor = RoyalMaroon,
+                                unselectedIconColor = RoyalNavy,
+                                unselectedTextColor = MutedText,
+                                indicatorColor = RoyalMaroonSoft
+                            )
                         )
-                    )
+                    }
                 }
             }
         },
@@ -198,8 +183,9 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                 AdminTab.STUDENTS -> {
                     FloatingActionButton(
                         onClick = { showStudentDialog = true },
-                        containerColor = PrimaryBlue,
-                        contentColor = Color.White,
+                        containerColor = RoyalMaroon,
+                        contentColor = PureWhite,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.testTag("fab_add_student")
                     ) {
                         Icon(Icons.Default.PersonAdd, contentDescription = "Add Student")
@@ -208,8 +194,9 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                 AdminTab.EMPLOYEES -> {
                     FloatingActionButton(
                         onClick = { showAddEmployeeDialog = true },
-                        containerColor = SecondaryTeal,
-                        contentColor = Color.White,
+                        containerColor = RoyalMaroon,
+                        contentColor = PureWhite,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.testTag("fab_add_employee")
                     ) {
                         Icon(Icons.Default.GroupAdd, contentDescription = "Add Employee")
@@ -221,8 +208,9 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                 AdminTab.NOTICES -> {
                     FloatingActionButton(
                         onClick = { showSendNoticeDialog = true },
-                        containerColor = PrimaryBlue,
-                        contentColor = Color.White,
+                        containerColor = RoyalMaroon,
+                        contentColor = PureWhite,
+                        shape = RoundedCornerShape(16.dp),
                         modifier = Modifier.testTag("fab_send_notice")
                     ) {
                         Icon(Icons.Default.Campaign, contentDescription = "Send Notice")
@@ -241,14 +229,34 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
             ScrollableTabRow(
                 selectedTabIndex = currentTab.ordinal,
                 edgePadding = 12.dp,
-                divider = {},
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                containerColor = PureWhite,
+                contentColor = RoyalNavy,
+                indicator = { tabPositions ->
+                    if (currentTab.ordinal < tabPositions.size) {
+                        TabRowDefaults.SecondaryIndicator(
+                            modifier = Modifier.tabIndicatorOffset(tabPositions[currentTab.ordinal]),
+                            height = 3.dp,
+                            color = RoyalMaroon
+                        )
+                    }
+                },
+                divider = { HorizontalDivider(color = BorderGrey, thickness = 1.dp) }
             ) {
                 AdminTab.values().forEach { tab ->
+                    val isSelected = currentTab == tab
                     Tab(
-                        selected = currentTab == tab,
+                        selected = isSelected,
                         onClick = { currentTab = tab },
-                        text = { Text(tab.title, fontSize = 12.sp, fontWeight = if (currentTab == tab) FontWeight.Bold else FontWeight.Normal) }
+                        selectedContentColor = RoyalMaroon,
+                        unselectedContentColor = MutedText,
+                        text = {
+                            Text(
+                                text = tab.title,
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                            )
+                        }
                     )
                 }
             }
@@ -457,7 +465,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                     value = "${employees.size}",
                                     subtitle = "$todayPresent Present Today",
                                     icon = Icons.Default.Badge,
-                                    accentColor = SecondaryTeal,
+                                    accentColor = RoyalNavy,
                                     modifier = Modifier.weight(1f),
                                     onClick = { currentTab = AdminTab.EMPLOYEES }
                                 )
@@ -466,7 +474,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                     value = "${students.size}",
                                     subtitle = "Active Enrollment",
                                     icon = Icons.Default.School,
-                                    accentColor = PrimaryBlue,
+                                    accentColor = DeepNavy,
                                     modifier = Modifier.weight(1f),
                                     onClick = { currentTab = AdminTab.STUDENTS }
                                 )
@@ -487,8 +495,8 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                     title = "Pending Due",
                                     value = "₹${(pendingFees / 1000).toInt()}k",
                                     subtitle = "${students.count { it.pendingFees > 0 }} Students Pending",
-                                    icon = Icons.Default.Warning,
-                                    accentColor = TertiaryAmber,
+                                    icon = Icons.Default.AccountBalanceWallet,
+                                    accentColor = RoyalMaroon,
                                     modifier = Modifier.weight(1f),
                                     onClick = { currentTab = AdminTab.FEES }
                                 )
@@ -501,135 +509,126 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                             )
                         }
                         item {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    OutlinedButton(
+                                    AcademyFeatureTile(
+                                        title = "+ Student",
+                                        subtitle = "Register new",
+                                        icon = Icons.Default.PersonAdd,
                                         onClick = { showStudentDialog = true },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("+ Student", fontSize = 11.sp)
-                                    }
-                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AcademyFeatureTile(
+                                        title = "Fee Pay",
+                                        subtitle = "Collect fees",
+                                        icon = Icons.Default.Payments,
                                         onClick = { showFeeDialog = true },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Default.Payments, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Fee Pay", fontSize = 11.sp)
-                                    }
-                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    AcademyFeatureTile(
+                                        title = "Notice",
+                                        subtitle = "Broadcast",
+                                        icon = Icons.Default.Campaign,
                                         onClick = { showSendNoticeDialog = true },
-                                        modifier = Modifier.weight(1f),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Default.Campaign, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Notice", fontSize = 11.sp)
-                                    }
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 }
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    OutlinedButton(
+                                    AcademyFeatureTile(
+                                        title = "Courses (${dbCourses.size})",
+                                        subtitle = "Curriculum",
+                                        icon = Icons.Default.MenuBook,
                                         onClick = { showManageCoursesDialog = true },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("admin_add_course_button"),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Default.MenuBook, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Courses (${dbCourses.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
-                                    OutlinedButton(
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "admin_add_course_button"
+                                    )
+                                    AcademyFeatureTile(
+                                        title = "Branches (${dbBranches.size})",
+                                        subtitle = "Campuses",
+                                        icon = Icons.Default.LocationCity,
                                         onClick = { showManageBranchesDialog = true },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("admin_add_branch_button"),
-                                        shape = RoundedCornerShape(12.dp)
-                                    ) {
-                                        Icon(Icons.Default.LocationCity, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Branches (${dbBranches.size})", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                    }
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "admin_add_branch_button"
+                                    )
                                 }
-                                FilledTonalButton(
+                                OutlinedButton(
                                     onClick = { showManageAdminsDialog = true },
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(48.dp)
                                         .testTag("admin_manage_admins_button"),
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(1.dp, RoyalNavy),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        containerColor = PureWhite,
+                                        contentColor = RoyalNavy
+                                    )
                                 ) {
                                     Icon(Icons.Default.AdminPanelSettings, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = "Manage / Create Admins (${allAdmins.size})",
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
                                     )
                                 }
                                 Button(
                                     onClick = { showBatchAttendanceDialog = true },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(48.dp)
+                                        .height(50.dp)
                                         .testTag("admin_quick_batch_attendance_button"),
-                                    shape = RoundedCornerShape(12.dp),
+                                    shape = RoundedCornerShape(14.dp),
                                     colors = ButtonDefaults.buttonColors(
-                                        containerColor = RoyalDarkRed,
-                                        contentColor = Color.White
+                                        containerColor = RoyalMaroon,
+                                        contentColor = PureWhite
                                     )
                                 ) {
-                                    Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Batch-Wise Student Attendance", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                    Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "Batch-Wise Student Attendance",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 }
                             }
                         }
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                FilledTonalButton(
+                                AcademyFeatureTile(
+                                    title = "Staff Reports",
+                                    subtitle = "Hours & leaves",
+                                    icon = Icons.Default.Assessment,
                                     onClick = {
                                         reportSubTab = 0
                                         currentTab = AdminTab.REPORTS
                                     },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("overview_staff_reports_btn"),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(Icons.Default.Assessment, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Staff Full Reports", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                }
-                                FilledTonalButton(
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "overview_staff_reports_btn"
+                                )
+                                AcademyFeatureTile(
+                                    title = "Student Reports",
+                                    subtitle = "Attendance & fees",
+                                    icon = Icons.Default.Analytics,
                                     onClick = {
                                         reportSubTab = 1
                                         currentTab = AdminTab.REPORTS
                                     },
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .testTag("overview_student_reports_btn"),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("Student Full Reports", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                }
+                                    modifier = Modifier.weight(1f),
+                                    testTag = "overview_student_reports_btn"
+                                )
                             }
                         }
                         item {

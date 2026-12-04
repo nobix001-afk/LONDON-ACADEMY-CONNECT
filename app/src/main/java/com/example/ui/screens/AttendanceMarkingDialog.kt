@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +36,7 @@ import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.example.data.model.OfficeSettingsEntity
 import com.example.data.model.UserRole
+import com.example.ui.components.StatusPill
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
 import java.io.File
@@ -128,53 +130,65 @@ fun AttendanceMarkingDialog(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp)
+                .padding(8.dp)
                 .testTag("attendance_marking_dialog"),
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+            shape = RoundedCornerShape(22.dp),
+            colors = CardDefaults.cardColors(containerColor = PureWhite),
+            border = BorderStroke(1.dp, BorderGrey),
             elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .padding(18.dp)
-                    .fillMaxWidth()
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                // Header
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+            Column(modifier = Modifier.fillMaxWidth()) {
+                // Branded Royal Navy Dialog Header
+                Surface(
+                    color = RoyalNavy,
+                    contentColor = PureWhite,
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(
-                            imageVector = Icons.Default.LocationOn,
-                            contentDescription = null,
-                            tint = PrimaryBlue,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Column {
-                            Text(
-                                text = "Google GPS & Photo Attendance",
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(
+                                imageVector = Icons.Default.LocationOn,
+                                contentDescription = null,
+                                tint = PureWhite,
+                                modifier = Modifier.size(22.dp)
                             )
-                            Text(
-                                text = "${currentUser?.name ?: "Member"} • $roleLabel",
-                                fontSize = 11.sp,
-                                color = RoyalDarkRed,
-                                fontWeight = FontWeight.SemiBold
-                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Column {
+                                Text(
+                                    text = "Google GPS & Photo Attendance",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = PureWhite
+                                )
+                                Text(
+                                    text = "${currentUser?.name ?: "Member"} • $roleLabel",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.sp,
+                                    color = PureWhite.copy(alpha = 0.85f),
+                                    fontWeight = FontWeight.Medium
+                                )
+                            }
                         }
-                    }
-                    IconButton(onClick = onDismiss, modifier = Modifier.size(32.dp)) {
-                        Icon(Icons.Default.Close, contentDescription = "Close")
+                        IconButton(onClick = onDismiss, modifier = Modifier.size(36.dp)) {
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = PureWhite)
+                        }
                     }
                 }
 
-                Spacer(modifier = Modifier.height(12.dp))
+                Column(
+                    modifier = Modifier
+                        .padding(18.dp)
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
 
                 // Sunday Weekly Off Informational Banner (Attendance still allowed)
                 if (isHolidayOff) {
@@ -219,7 +233,11 @@ fun AttendanceMarkingDialog(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
                     colors = CardDefaults.cardColors(
-                        containerColor = if (isWithinRadius && !locationPermissionDenied) Color(0xFFF0FDF4) else Color(0xFFFEF2F2)
+                        containerColor = if (isWithinRadius && !locationPermissionDenied) SuccessGreenTint else RoyalMaroonSoft
+                    ),
+                    border = BorderStroke(
+                        1.dp,
+                        if (isWithinRadius && !locationPermissionDenied) SuccessGreen.copy(alpha = 0.3f) else RoyalMaroon.copy(alpha = 0.28f)
                     )
                 ) {
                     Column(
@@ -454,7 +472,25 @@ fun AttendanceMarkingDialog(
                         FilterChip(
                             selected = isSelected,
                             onClick = { selectedStatus = status },
-                            label = { Text(status.replace("_", " "), fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    status.replace("_", " "),
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.sp
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RoyalMaroon,
+                                selectedLabelColor = PureWhite,
+                                containerColor = LightGreyBg,
+                                labelColor = RoyalNavy
+                            ),
+                            border = FilterChipDefaults.filterChipBorder(
+                                enabled = true,
+                                selected = isSelected,
+                                borderColor = BorderGrey,
+                                selectedBorderColor = RoyalMaroon
+                            ),
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(10.dp)
                         )
@@ -476,11 +512,12 @@ fun AttendanceMarkingDialog(
                     enabled = canSubmit,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(48.dp)
+                        .height(50.dp)
                         .testTag("submit_attendance_button"),
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = PrimaryBlue
+                        containerColor = RoyalMaroon,
+                        contentColor = PureWhite
                     )
                 ) {
                     Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -491,9 +528,11 @@ fun AttendanceMarkingDialog(
                             capturedSelfie == null -> "Capture Live Photo First"
                             else -> "Confirm Attendance Login (GPS + Photo)"
                         },
-                        fontWeight = FontWeight.Bold,
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.Medium,
                         fontSize = 13.sp
                     )
+                }
                 }
             }
         }
@@ -558,12 +597,11 @@ fun DailyGpsPhotoAttendanceCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = when {
-                todayStatus != null -> Color(0xFFF0FDF4)
-                else -> PrimaryBlue.copy(alpha = 0.08f)
-            }
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(containerColor = PureWhite),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (todayStatus != null) SuccessGreen.copy(alpha = 0.4f) else BorderGrey
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
@@ -573,7 +611,7 @@ fun DailyGpsPhotoAttendanceCard(
         ) {
             if (isHoliday) {
                 Surface(
-                    color = RoyalDarkRed.copy(alpha = 0.1f),
+                    color = RoyalMaroonSoft,
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .fillMaxWidth()
@@ -588,15 +626,16 @@ fun DailyGpsPhotoAttendanceCard(
                         Icon(
                             imageVector = Icons.Default.EventAvailable,
                             contentDescription = "Weekly Off",
-                            tint = RoyalDarkRed,
+                            tint = RoyalMaroon,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
                             text = "${holidayReason ?: "Sunday Weekly Off"} • Attendance Open",
+                            fontFamily = PoppinsFontFamily,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = RoyalDarkRed
+                            fontWeight = FontWeight.SemiBold,
+                            color = RoyalMaroon
                         )
                     }
                 }
@@ -613,29 +652,37 @@ fun DailyGpsPhotoAttendanceCard(
                             Spacer(modifier = Modifier.width(12.dp))
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
                                 Icon(
                                     Icons.Default.CheckCircle,
                                     contentDescription = null,
                                     tint = SuccessGreen,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (checkOutTime.isNotEmpty()) {
-                                        "Attendance Login & Log Out Done"
+                                        "Attendance Complete"
                                     } else {
                                         "Attendance Logged In"
                                     },
-                                    fontWeight = FontWeight.Bold,
-                                    color = SuccessGreen,
-                                    fontSize = 14.sp
+                                    fontFamily = PoppinsFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = RoyalNavy,
+                                    fontSize = 14.sp,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                StatusPill(todayStatus)
                             }
+                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "$roleLabel • Status: $todayStatus • Login: ${checkInTime.ifBlank { "--" }}",
-                                fontSize = 11.sp,
-                                color = Navy800
+                                text = "$roleLabel • Login: ${checkInTime.ifBlank { "--" }}",
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = DarkText
                             )
                             Text(
                                 text = String.format(
@@ -645,9 +692,9 @@ fun DailyGpsPhotoAttendanceCard(
                                     longitude,
                                     distanceMeters.toInt()
                                 ),
-                                fontSize = 10.sp,
-                                color = PrimaryBlue,
-                                fontWeight = FontWeight.Medium
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                color = MutedText
                             )
                         }
                     }
@@ -655,15 +702,16 @@ fun DailyGpsPhotoAttendanceCard(
                     if (checkOutTime.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(10.dp))
                         Surface(
-                            color = PrimaryBlue.copy(alpha = 0.1f),
+                            color = NavyTintSurface,
                             shape = RoundedCornerShape(10.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = "Log Out: $checkOutTime • Worked: ${formatMinutes(workedMinutes)}",
+                                fontFamily = InterFontFamily,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.SemiBold,
-                                color = PrimaryBlue,
+                                color = RoyalNavy,
                                 textAlign = TextAlign.Center,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
                             )
@@ -680,11 +728,18 @@ fun DailyGpsPhotoAttendanceCard(
                                     .weight(1f)
                                     .height(48.dp)
                                     .testTag(markButtonTestTag),
-                                shape = RoundedCornerShape(12.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, SuccessGreen)
                             ) {
                                 Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(16.dp), tint = SuccessGreen)
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Logged In", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = SuccessGreen)
+                                Text(
+                                    "Logged In",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 12.sp,
+                                    color = SuccessGreen
+                                )
                             }
                             Button(
                                 onClick = onClockOut,
@@ -693,11 +748,19 @@ fun DailyGpsPhotoAttendanceCard(
                                     .height(48.dp)
                                     .testTag(clockOutButtonTestTag),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = RoyalDarkRed)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RoyalMaroon,
+                                    contentColor = PureWhite
+                                )
                             ) {
                                 Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Log Out", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(
+                                    "Log Out",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontWeight = FontWeight.Medium,
+                                    fontSize = 13.sp
+                                )
                             }
                             if (latitude != 0.0 || longitude != 0.0) {
                                 OutlinedButton(
@@ -717,9 +780,11 @@ fun DailyGpsPhotoAttendanceCard(
                                     },
                                     modifier = Modifier.height(48.dp),
                                     shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, BorderGrey),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
                                     contentPadding = PaddingValues(horizontal = 10.dp)
                                 ) {
-                                    Icon(Icons.Default.Map, contentDescription = "Open in Google Maps", modifier = Modifier.size(16.dp))
+                                    Icon(Icons.Default.Map, contentDescription = "Open in Google Maps", modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -727,29 +792,42 @@ fun DailyGpsPhotoAttendanceCard(
                 }
 
                 else -> {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.AddAPhoto,
-                            contentDescription = null,
-                            tint = PrimaryBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = "Daily Attendance — Login & Log Out",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 15.sp,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(NavyTintSurface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.AddAPhoto,
+                                contentDescription = null,
+                                tint = RoyalNavy,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Daily Attendance",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = RoyalNavy
+                            )
+                            Text(
+                                text = "$roleLabel • GPS (${allowedRadiusMeters.toInt()}m) + Live Photo",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                color = MutedText
+                            )
+                        }
                     }
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "$roleLabel • Campus Google GPS (${allowedRadiusMeters.toInt()}m) + Live Photo",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(14.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -757,15 +835,23 @@ fun DailyGpsPhotoAttendanceCard(
                         Button(
                             onClick = onMarkAttendance,
                             modifier = Modifier
-                                .weight(1.3f)
+                                .weight(1.35f)
                                 .height(48.dp)
                                 .testTag(markButtonTestTag),
                             shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RoyalMaroon,
+                                contentColor = PureWhite
+                            )
                         ) {
                             Icon(Icons.Default.Login, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Attendance Login", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Text(
+                                "Attendance Login",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 13.sp
+                            )
                         }
                         OutlinedButton(
                             onClick = onClockOut,
@@ -774,11 +860,17 @@ fun DailyGpsPhotoAttendanceCard(
                                 .weight(1f)
                                 .height(48.dp)
                                 .testTag(clockOutButtonTestTag),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BorderGrey)
                         ) {
                             Icon(Icons.Default.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("Log Out", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Text(
+                                "Log Out",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.Medium,
+                                fontSize = 12.sp
+                            )
                         }
                     }
                 }

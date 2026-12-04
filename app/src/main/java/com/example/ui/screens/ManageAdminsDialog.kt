@@ -24,6 +24,9 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.data.PasswordHasher
+import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.isPermanentOwnerIdentifier
+import com.example.data.firebase.normalizeUsername
 import com.example.data.model.UserEntity
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
@@ -293,13 +296,18 @@ fun ManageAdminsDialog(
                             Button(
                                 onClick = {
                                     val cleanName = fullName.trim()
-                                    val cleanId = userId.trim()
+                                    val cleanId = normalizeUsername(userId)
+                                    val cleanEmail = normalizeUsername(email)
                                     if (cleanName.isBlank()) {
                                         formError = "Please enter the Administrator's full name."
                                         return@Button
                                     }
                                     if (cleanId.length < 3 || cleanId.any { it.isWhitespace() }) {
                                         formError = "Admin User ID must be at least 3 characters with no spaces."
+                                        return@Button
+                                    }
+                                    if (isPermanentOwnerIdentifier(cleanId) || isPermanentOwnerIdentifier(cleanEmail)) {
+                                        formError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for the permanent Owner account."
                                         return@Button
                                     }
                                     val strengthErr = PasswordHasher.validateStrength(password)
@@ -380,11 +388,13 @@ fun ManageAdminsDialog(
                     )
                 } else {
                     admins.forEach { admin ->
-                        val isCurrentAdmin = admin.userId == currentUser?.userId
+                        val isProtectedOwner = isPermanentOwnerIdentifier(admin.userId) ||
+                            isPermanentOwnerIdentifier(admin.email)
+                        val isCurrentAdmin = normalizeUsername(admin.userId) == normalizeUsername(currentUser?.userId.orEmpty())
                         val todayRecord = allAttendance.firstOrNull {
-                            it.employeeId == admin.userId && it.date == todayStr
+                            it.employeeId.equals(admin.userId, ignoreCase = true) && it.date == todayStr
                         }
-                        val canRemove = !isCurrentAdmin && admins.size > 1
+                        val canRemove = !isProtectedOwner && !isCurrentAdmin && admins.size > 1
 
                         Card(
                             modifier = Modifier
@@ -504,36 +514,56 @@ fun ManageAdminsDialog(
                                 }
 
                                 // Per-Admin Action Row
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    OutlinedButton(
-                                        onClick = { onResetPassword(admin.userId, admin.name) },
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(48.dp)
-                                            .testTag("reset_admin_password_${admin.userId}"),
-                                        shape = RoundedCornerShape(10.dp)
+                                if (isProtectedOwner) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.padding(top = 4.dp)
                                     ) {
-                                        Icon(Icons.Default.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Reset Password", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        Icon(
+                                            imageVector = Icons.Default.Shield,
+                                            contentDescription = "Protected Owner",
+                                            tint = RoyalNavy,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Permanent Owner account — protected from removal or downgrade",
+                                            fontSize = 11.sp,
+                                            color = DarkText
+                                        )
                                     }
-
-                                    if (canRemove) {
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
                                         OutlinedButton(
-                                            onClick = { adminToRemove = admin },
+                                            onClick = { onResetPassword(admin.userId, admin.name) },
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .height(48.dp)
-                                                .testTag("remove_admin_button_${admin.userId}"),
-                                            shape = RoundedCornerShape(10.dp),
-                                            colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
+                                                .testTag("reset_admin_password_${admin.userId}"),
+                                            shape = RoundedCornerShape(10.dp)
                                         ) {
-                                            Icon(Icons.Default.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Icon(Icons.Default.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
                                             Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Remove", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            Text("Reset Password", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                        }
+
+                                        if (canRemove) {
+                                            OutlinedButton(
+                                                onClick = { adminToRemove = admin },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(48.dp)
+                                                    .testTag("remove_admin_button_${admin.userId}"),
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
+                                            ) {
+                                                Icon(Icons.Default.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Remove", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                                            }
                                         }
                                     }
                                 }

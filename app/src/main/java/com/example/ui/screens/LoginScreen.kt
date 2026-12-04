@@ -3,7 +3,9 @@ package com.example.ui.screens
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.util.Log
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -15,10 +17,12 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material.icons.filled.Visibility
@@ -30,6 +34,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
@@ -48,12 +54,12 @@ import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateInfo
 import com.example.data.firebase.GoogleAuthManager
 import com.example.data.firebase.GoogleSignInResult
+import com.example.data.firebase.PERMANENT_OWNER_EMAIL
+import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.isPermanentOwnerIdentifier
+import com.example.data.firebase.normalizeUsername
 import com.example.ui.components.AppUpdateDialog
-import com.example.ui.theme.Navy900
-import com.example.ui.theme.PrimaryBlue
-import com.example.ui.theme.RoyalDarkRed
-import com.example.ui.theme.RoyalDarkRedDeep
-import android.util.Log
+import com.example.ui.theme.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
@@ -137,12 +143,21 @@ fun LoginScreen(
     }
 
     var showPrivacyPolicy by remember { mutableStateOf(false) }
+    var showOwnerRecoveryDialog by remember { mutableStateOf(false) }
+    var ownerRecoveryCooldownSeconds by remember { mutableIntStateOf(0) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
     val isBusy = isGoogleSigningIn || isBrowserSigningIn || isPasswordSigningIn
     val isLockedOut = lockoutRemainingSeconds > 0
+
+    LaunchedEffect(ownerRecoveryCooldownSeconds) {
+        if (ownerRecoveryCooldownSeconds > 0) {
+            delay(1_000L)
+            ownerRecoveryCooldownSeconds = (ownerRecoveryCooldownSeconds - 1).coerceAtLeast(0)
+        }
+    }
 
     LaunchedEffect(lockoutRemainingSeconds) {
         if (lockoutRemainingSeconds > 0) {
@@ -179,7 +194,7 @@ fun LoginScreen(
             localErrorMessage = "Too many failed attempts. Try again in ${remaining}s."
             return
         }
-        val cleanId = portalUserId.trim()
+        val cleanId = normalizeUsername(portalUserId)
         if (cleanId.isEmpty() || portalPassword.isEmpty()) {
             localErrorMessage = "Please enter your User ID and Password."
             return
@@ -228,92 +243,170 @@ fun LoginScreen(
         }
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Navy900,
-                        PrimaryBlue,
-                        RoyalDarkRed,
-                        RoyalDarkRedDeep
+            .background(LightGreyBg)
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // Curved Royal Navy header container wrapping logo + white titles (never overlaps light background)
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.verticalGradient(
+                        colors = listOf(RoyalNavy, DeepNavy)
                     )
                 )
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(horizontal = 24.dp, vertical = 20.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
         ) {
-            Surface(
-                modifier = Modifier
-                    .size(104.dp)
-                    .clip(CircleShape),
-                color = Color.White,
-                shadowElevation = 10.dp
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(8.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.ic_london_academy_logo),
-                        contentDescription = "London Academy Connect Logo",
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .testTag("login_logo_image")
-                    )
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val w = size.width
+                val h = size.height
+
+                // Top-right Royal Maroon architectural curve
+                val topAccent = Path().apply {
+                    moveTo(w * 0.62f, 0f)
+                    quadraticTo(w * 0.80f, h * 0.34f, w, h * 0.26f)
+                    lineTo(w, 0f)
+                    close()
                 }
+                drawPath(path = topAccent, color = RoyalMaroon.copy(alpha = 0.82f))
+
+                // Bottom curved transition into LightGreyBg with Royal Maroon contour
+                val maroonContour = Path().apply {
+                    moveTo(0f, h - 30.dp.toPx())
+                    quadraticTo(w * 0.50f, h + 10.dp.toPx(), w, h - 30.dp.toPx())
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(path = maroonContour, color = RoyalMaroon)
+
+                val lightCutout = Path().apply {
+                    moveTo(0f, h - 22.dp.toPx())
+                    quadraticTo(w * 0.50f, h + 16.dp.toPx(), w, h - 22.dp.toPx())
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(path = lightCutout, color = LightGreyBg)
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 46.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                // Brand Crest Logo with focus halo ring
+                Box(
+                    modifier = Modifier.size(152.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(
+                                        PureWhite.copy(alpha = 0.22f),
+                                        PureWhite.copy(alpha = 0.06f),
+                                        Color.Transparent
+                                    )
+                                ),
+                                shape = CircleShape
+                            )
+                    )
+                    Surface(
+                        modifier = Modifier.size(140.dp),
+                        shape = CircleShape,
+                        color = PureWhite.copy(alpha = 0.14f),
+                        border = BorderStroke(1.5.dp, PureWhite.copy(alpha = 0.28f))
+                    ) {}
+                    Surface(
+                        modifier = Modifier
+                            .size(126.dp)
+                            .clip(CircleShape),
+                        shape = CircleShape,
+                        color = PureWhite,
+                        border = BorderStroke(3.5.dp, RoyalMaroon),
+                        shadowElevation = 12.dp
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Image(
+                                painter = painterResource(id = R.drawable.ic_london_academy_logo),
+                                contentDescription = "London Academy Connect Logo",
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .testTag("login_logo_image")
+                            )
+                        }
+                    }
+                }
 
-            Text(
-                text = "London Academy Connect",
-                fontSize = 24.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                textAlign = TextAlign.Center
-            )
+                Spacer(modifier = Modifier.height(12.dp))
 
-            Text(
-                text = "Verified Portal Access",
-                fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.85f),
-                textAlign = TextAlign.Center
-            )
+                Text(
+                    text = "London Academy Connect",
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 23.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PureWhite,
+                    textAlign = TextAlign.Center
+                )
 
-            Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(4.dp))
 
+                Text(
+                    text = "Learn • Grow • Excel",
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium,
+                    letterSpacing = 1.sp,
+                    color = PureWhite.copy(alpha = 0.92f),
+                    textAlign = TextAlign.Center
+                )
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            // Main White Login Card
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 500.dp)
                     .testTag("login_main_card"),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, BorderGrey),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(24.dp)
+                        .padding(22.dp)
                         .fillMaxWidth(),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     val displayedError = externalErrorMessage ?: localErrorMessage ?: sha1Warning
                     if (displayedError != null) {
                         Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
+                            color = RoyalMaroonSoft,
                             shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("login_error_banner")
@@ -325,13 +418,14 @@ fun LoginScreen(
                                 Icon(
                                     imageVector = Icons.Default.ErrorOutline,
                                     contentDescription = "Error",
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    tint = RoyalMaroon,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Text(
                                     text = displayedError,
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    color = RoyalMaroon,
+                                    fontFamily = InterFontFamily,
                                     fontSize = 13.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
@@ -345,29 +439,37 @@ fun LoginScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.VerifiedUser,
-                            contentDescription = null,
-                            tint = PrimaryBlue,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Administrator Access",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(NavyTintSurface),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.VerifiedUser,
+                                contentDescription = null,
+                                tint = RoyalNavy,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Administrator Access",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = RoyalNavy
+                            )
+                            Text(
+                                text = "Sign in with your verified Google account.",
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                color = MutedText
+                            )
+                        }
                     }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Text(
-                        text = "Authorized administrators sign in with their verified Google account.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    )
 
                     Spacer(modifier = Modifier.height(14.dp))
 
@@ -404,19 +506,23 @@ fun LoginScreen(
                             .height(52.dp)
                             .testTag("google_admin_signin_button"),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalNavy,
+                            contentColor = PureWhite
+                        )
                     ) {
                         if (isGoogleSigningIn) {
                             CircularProgressIndicator(
-                                color = Color.White,
+                                color = PureWhite,
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Signing in...",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         } else {
                             Icon(
@@ -427,13 +533,14 @@ fun LoginScreen(
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Sign in with Google (Admin)",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     OutlinedButton(
                         onClick = {
@@ -466,48 +573,55 @@ fun LoginScreen(
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("google_browser_signin_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, BorderGrey),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy)
                     ) {
                         if (isBrowserSigningIn) {
                             CircularProgressIndicator(
+                                color = RoyalNavy,
                                 modifier = Modifier.size(18.dp),
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Opening Browser Sign-In...",
+                                fontFamily = PoppinsFontFamily,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Default.Language,
                                 contentDescription = null,
+                                tint = RoyalNavy,
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
                                 text = "Sign in with Google (Browser)",
+                                fontFamily = PoppinsFontFamily,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(22.dp))
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        HorizontalDivider(modifier = Modifier.weight(1f))
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = BorderGrey)
                         Text(
                             text = "  OR  ",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 11.sp,
+                            color = MutedText,
                             fontWeight = FontWeight.SemiBold
                         )
-                        HorizontalDivider(modifier = Modifier.weight(1f))
+                        HorizontalDivider(modifier = Modifier.weight(1f), color = BorderGrey)
                     }
 
                     Spacer(modifier = Modifier.height(20.dp))
@@ -517,29 +631,37 @@ fun LoginScreen(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Badge,
-                            contentDescription = null,
-                            tint = RoyalDarkRed,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Login with ID and Password",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(RoyalMaroonSoft),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Badge,
+                                contentDescription = null,
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column {
+                            Text(
+                                text = "Login with ID and Password",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 15.sp,
+                                color = RoyalNavy
+                            )
+                            Text(
+                                text = "Owner, Sub-Admin, Teacher, Staff & Student Portal",
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                color = MutedText
+                            )
+                        }
                     }
-
-                    Spacer(modifier = Modifier.height(4.dp))
-
-                    Text(
-                        text = "For Sub-Admin, Teacher, Staff, and Student portal accounts.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.fillMaxWidth()
-                    )
 
                     Spacer(modifier = Modifier.height(14.dp))
 
@@ -550,8 +672,8 @@ fun LoginScreen(
                             if (localErrorMessage != null) localErrorMessage = null
                             if (externalErrorMessage != null) onClearExternalError()
                         },
-                        label = { Text("User ID") },
-                        placeholder = { Text("e.g. trainer1 or student101") },
+                        label = { Text("Username / User ID", fontFamily = InterFontFamily) },
+                        placeholder = { Text("e.g. ownerla000, trainer1 or student101", fontFamily = InterFontFamily) },
                         singleLine = true,
                         enabled = !isBusy,
                         keyboardOptions = KeyboardOptions(
@@ -559,6 +681,17 @@ fun LoginScreen(
                             imeAction = ImeAction.Next
                         ),
                         shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = DarkText,
+                            unfocusedTextColor = DarkText,
+                            focusedBorderColor = RoyalNavy,
+                            unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                            focusedLabelColor = RoyalNavy,
+                            unfocusedLabelColor = DarkText,
+                            focusedPlaceholderColor = MutedText,
+                            unfocusedPlaceholderColor = MutedText,
+                            cursorColor = RoyalNavy
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("portal_user_id_input")
@@ -573,7 +706,7 @@ fun LoginScreen(
                             if (localErrorMessage != null) localErrorMessage = null
                             if (externalErrorMessage != null) onClearExternalError()
                         },
-                        label = { Text("Password") },
+                        label = { Text("Password", fontFamily = InterFontFamily) },
                         singleLine = true,
                         enabled = !isBusy,
                         visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -591,11 +724,21 @@ fun LoginScreen(
                             ) {
                                 Icon(
                                     imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (passwordVisible) "Hide password" else "Show password"
+                                    contentDescription = if (passwordVisible) "Hide password" else "Show password",
+                                    tint = RoyalNavy
                                 )
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = DarkText,
+                            unfocusedTextColor = DarkText,
+                            focusedBorderColor = RoyalNavy,
+                            unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                            focusedLabelColor = RoyalNavy,
+                            unfocusedLabelColor = DarkText,
+                            cursorColor = RoyalNavy
+                        ),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("portal_password_input")
@@ -611,31 +754,37 @@ fun LoginScreen(
                             .height(52.dp)
                             .testTag("id_password_login_button"),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = RoyalDarkRed)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalMaroon,
+                            contentColor = PureWhite
+                        )
                     ) {
                         if (isPasswordSigningIn) {
                             CircularProgressIndicator(
-                                color = Color.White,
+                                color = PureWhite,
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Signing in...",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         } else if (isLockedOut) {
                             Text(
                                 text = "Try again in ${lockoutRemainingSeconds}s",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         } else {
                             Text(
                                 text = "Login with ID and Password",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -644,17 +793,44 @@ fun LoginScreen(
 
                     Text(
                         text = "Ask your Admin or Sub-Admin to reset your password.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        color = MutedText,
                         textAlign = TextAlign.Center,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("forgot_password_admin_notice")
                     )
+
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    TextButton(
+                        onClick = { showOwnerRecoveryDialog = true },
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("owner_password_recovery_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LockReset,
+                            contentDescription = null,
+                            tint = RoyalNavy,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = "Owner Password Setup / Recovery ($PERMANENT_OWNER_USERNAME)",
+                            fontFamily = PoppinsFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 12.sp,
+                            color = RoyalNavy,
+                            textAlign = TextAlign.Center
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
             TextButton(
                 onClick = { showPrivacyPolicy = true },
@@ -665,14 +841,16 @@ fun LoginScreen(
                 Icon(
                     imageVector = Icons.Default.Policy,
                     contentDescription = null,
-                    tint = Color.White.copy(alpha = 0.9f),
+                    tint = RoyalNavy,
                     modifier = Modifier.size(16.dp)
                 )
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
                     text = "Privacy Policy & Data Protection",
+                    fontFamily = PoppinsFontFamily,
+                    fontWeight = FontWeight.Medium,
                     fontSize = 12.sp,
-                    color = Color.White.copy(alpha = 0.9f)
+                    color = RoyalNavy
                 )
             }
 
@@ -703,15 +881,16 @@ fun LoginScreen(
                         .heightIn(min = 48.dp)
                         .testTag("login_check_update_button"),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color.White),
-                    border = BorderStroke(1.dp, Color.White.copy(alpha = 0.6f))
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
+                    border = BorderStroke(1.dp, BorderGrey)
                 ) {
-                    Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Download, contentDescription = null, tint = RoyalNavy, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (isCheckingUpdate) "Checking for Updates..." else "Check for App Update",
+                        fontFamily = PoppinsFontFamily,
                         fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
+                        fontWeight = FontWeight.Medium
                     )
                 }
 
@@ -719,8 +898,10 @@ fun LoginScreen(
                     Spacer(modifier = Modifier.height(6.dp))
                     Text(
                         text = updateStatusText.orEmpty(),
+                        fontFamily = InterFontFamily,
                         fontSize = 11.sp,
-                        color = Color(0xFFB9F6CA),
+                        color = SuccessGreen,
+                        fontWeight = FontWeight.SemiBold,
                         textAlign = TextAlign.Center
                     )
                 }
@@ -728,8 +909,9 @@ fun LoginScreen(
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
                     text = "Version ${BuildConfig.VERSION_NAME} (Build ${BuildConfig.VERSION_CODE})",
+                    fontFamily = InterFontFamily,
                     fontSize = 11.sp,
-                    color = Color.White.copy(alpha = 0.75f),
+                    color = MutedText,
                     textAlign = TextAlign.Center
                 )
             }
@@ -746,13 +928,27 @@ fun LoginScreen(
                 ) {
                     Text(
                         text = if (sha1Copied) "Copied APK SHA-1 to clipboard" else "APK SHA-1: $installedSha1 (Tap to copy)",
+                        fontFamily = InterFontFamily,
                         fontSize = 10.sp,
-                        color = Color.White.copy(alpha = 0.75f),
+                        color = MutedText,
                         textAlign = TextAlign.Center
                     )
                 }
             }
         }
+    }
+
+    if (showOwnerRecoveryDialog) {
+        OwnerPasswordRecoveryDialog(
+            initialIdentifier = if (isPermanentOwnerIdentifier(portalUserId)) {
+                normalizeUsername(portalUserId)
+            } else {
+                ""
+            },
+            cooldownSeconds = ownerRecoveryCooldownSeconds,
+            onResetSent = { ownerRecoveryCooldownSeconds = 60 },
+            onDismiss = { showOwnerRecoveryDialog = false }
+        )
     }
 
     if (showPrivacyPolicy) {
@@ -769,4 +965,203 @@ fun LoginScreen(
             onDismiss = { availableUpdate = null }
         )
     }
+}
+
+@Composable
+private fun OwnerPasswordRecoveryDialog(
+    initialIdentifier: String,
+    cooldownSeconds: Int,
+    onResetSent: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val coroutineScope = rememberCoroutineScope()
+    var identifierInput by remember { mutableStateOf(initialIdentifier) }
+    var isSending by remember { mutableStateOf(false) }
+    var errorMessage by remember { mutableStateOf<String?>(null) }
+    var successMessage by remember { mutableStateOf<String?>(null) }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSending) onDismiss() },
+        containerColor = PureWhite,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.LockReset,
+                contentDescription = "Owner Password Recovery",
+                tint = RoyalNavy,
+                modifier = Modifier.size(30.dp)
+            )
+        },
+        title = {
+            Text(
+                text = "Owner Password Setup / Reset",
+                fontFamily = PoppinsFontFamily,
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = RoyalNavy
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(
+                    text = "Enter the permanent Owner username ($PERMANENT_OWNER_USERNAME, case-insensitive) or registered email to receive a secure Firebase Authentication password link at $PERMANENT_OWNER_EMAIL.",
+                    fontFamily = InterFontFamily,
+                    fontSize = 13.sp,
+                    color = DarkText
+                )
+
+                OutlinedTextField(
+                    value = identifierInput,
+                    onValueChange = {
+                        identifierInput = it
+                        errorMessage = null
+                    },
+                    label = { Text("Owner Username or Email", fontFamily = InterFontFamily) },
+                    placeholder = { Text(PERMANENT_OWNER_USERNAME, fontFamily = InterFontFamily) },
+                    singleLine = true,
+                    enabled = !isSending,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = DarkText,
+                        unfocusedTextColor = DarkText,
+                        focusedBorderColor = RoyalNavy,
+                        unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                        focusedLabelColor = RoyalNavy,
+                        unfocusedLabelColor = DarkText,
+                        focusedPlaceholderColor = MutedText,
+                        unfocusedPlaceholderColor = MutedText,
+                        cursorColor = RoyalNavy
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("owner_recovery_identifier_input")
+                )
+
+                if (errorMessage != null) {
+                    Surface(
+                        color = RoyalMaroonSoft,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = "Error",
+                                tint = RoyalMaroon,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = errorMessage.orEmpty(),
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = RoyalMaroon
+                            )
+                        }
+                    }
+                }
+
+                if (successMessage != null) {
+                    Surface(
+                        color = SuccessGreenTint,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.3f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Success",
+                                tint = SuccessGreen,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = successMessage.orEmpty(),
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = DarkText
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    if (isSending || cooldownSeconds > 0) return@Button
+                    val normalized = normalizeUsername(identifierInput)
+                    if (!isPermanentOwnerIdentifier(normalized)) {
+                        errorMessage = "Enter $PERMANENT_OWNER_USERNAME or $PERMANENT_OWNER_EMAIL. Other accounts must contact an Admin."
+                        return@Button
+                    }
+                    errorMessage = null
+                    successMessage = null
+                    isSending = true
+                    coroutineScope.launch {
+                        val result = GoogleAuthManager.sendOwnerPasswordResetEmail(normalized)
+                        result.onSuccess { msg ->
+                            successMessage = msg
+                            onResetSent()
+                        }.onFailure { err ->
+                            errorMessage = err.message ?: "Unable to send password reset email."
+                        }
+                        isSending = false
+                    }
+                },
+                enabled = !isSending && cooldownSeconds == 0,
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = RoyalMaroon,
+                    contentColor = PureWhite
+                ),
+                modifier = Modifier.testTag("owner_recovery_send_button")
+            ) {
+                if (isSending) {
+                    CircularProgressIndicator(
+                        color = PureWhite,
+                        modifier = Modifier.size(16.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Sending...", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
+                } else if (cooldownSeconds > 0) {
+                    Text(
+                        text = "Wait ${cooldownSeconds}s",
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.Medium
+                    )
+                } else {
+                    Text(
+                        text = "Send Reset Email",
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                enabled = !isSending,
+                modifier = Modifier.testTag("owner_recovery_close_button")
+            ) {
+                Text(
+                    text = "Close",
+                    fontFamily = PoppinsFontFamily,
+                    fontWeight = FontWeight.Medium,
+                    color = RoyalNavy
+                )
+            }
+        }
+    )
 }

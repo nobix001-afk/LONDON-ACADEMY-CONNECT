@@ -1,16 +1,17 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Logout
+import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -19,9 +20,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -30,15 +29,17 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.R
 import com.example.data.firebase.FunctionsCallResult
 import com.example.data.firebase.FunctionsClient
-import com.example.ui.theme.Navy900
-import com.example.ui.theme.RoyalDarkRed
+import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.isPermanentOwnerIdentifier
+import com.example.data.firebase.normalizeUsername
+import com.example.ui.components.AcademyDashboardHeader
+import com.example.ui.components.SectionHeader
+import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
 import kotlinx.coroutines.launch
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SubAdminDashboardScreen(viewModel: EduViewModel) {
     val coroutineScope = rememberCoroutineScope()
@@ -54,12 +55,16 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
 
     fun submitCreateStudent() {
         if (isCreating) return
-        val cleanId = loginId.trim()
+        val cleanId = normalizeUsername(loginId)
         val cleanName = studentName.trim()
         val submittedPassword = tempPassword
 
         if (cleanId.isBlank() || cleanName.isBlank() || submittedPassword.isBlank()) {
             errorMessage = "Please enter Student Login ID, Name, and Temporary Password."
+            return
+        }
+        if (isPermanentOwnerIdentifier(cleanId)) {
+            errorMessage = "Username '$PERMANENT_OWNER_USERNAME' is reserved for the permanent Owner account."
             return
         }
 
@@ -96,66 +101,19 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
         }
     }
 
+    val displayName = currentUser?.name?.ifBlank { "Sub-Admin" }
+        ?: viewModel.authenticatedMember?.displayName?.ifBlank { "Sub-Admin" }
+        ?: "Sub-Admin"
+
     Scaffold(
+        containerColor = LightGreyBg,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                            color = Color.White,
-                            shadowElevation = 2.dp
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_london_academy_logo),
-                                    contentDescription = "London Academy Logo",
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "London Academy Connect",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 16.sp,
-                                color = Color.White
-                            )
-                            Text(
-                                text = "Sub-Admin • Create Student",
-                                fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.8f)
-                            )
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { viewModel.logout() },
-                        modifier = Modifier.testTag("subadmin_logout_button")
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Logout,
-                            contentDescription = "Logout",
-                            tint = Color(0xFFFFB4BE)
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Navy900,
-                    titleContentColor = Color.White
-                )
+            AcademyDashboardHeader(
+                userName = displayName,
+                roleLabel = "SUB_ADMIN",
+                subtitle = "Student Onboarding Desk • Create Student Only",
+                onLogoutClick = { viewModel.logout() },
+                logoutTestTag = "subadmin_logout_button"
             )
         }
     ) { paddingValues ->
@@ -164,231 +122,287 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                 .fillMaxSize()
                 .padding(paddingValues)
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 20.dp),
+                .padding(horizontal = 16.dp, vertical = 18.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Card(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 560.dp),
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = Navy900)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
+                SectionHeader(
+                    title = "Student Portal Provisioning",
+                    subtitle = "Create new student login credentials securely"
+                )
+
+                Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                        .testTag("subadmin_create_student_card"),
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                 ) {
-                    Surface(
-                        modifier = Modifier.size(44.dp),
-                        shape = CircleShape,
-                        color = Color.White.copy(alpha = 0.14f)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(20.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Badge,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(24.dp)
-                            )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Box(
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(RoyalMaroonSoft),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.PersonAdd,
+                                    contentDescription = null,
+                                    tint = RoyalMaroon,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Create Student",
+                                    style = AcademyTextStyles.SectionHeading,
+                                    fontSize = 18.sp,
+                                    color = RoyalNavy
+                                )
+                                Text(
+                                    text = "Creates a new STUDENT portal account with a one-time temporary password.",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 12.sp,
+                                    color = MutedText
+                                )
+                            }
                         }
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = currentUser?.name?.ifBlank { "Sub-Admin" } ?: "Sub-Admin",
-                            fontSize = 17.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+
+                        HorizontalDivider(color = BorderGrey)
+
+                        OutlinedTextField(
+                            value = loginId,
+                            onValueChange = {
+                                loginId = it
+                                errorMessage = null
+                            },
+                            label = { Text("Student Login ID", fontFamily = InterFontFamily) },
+                            placeholder = { Text("e.g. student101", fontFamily = InterFontFamily) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Badge,
+                                    contentDescription = null,
+                                    tint = RoyalNavy
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !isCreating,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Next
+                            ),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = DarkText,
+                                unfocusedTextColor = DarkText,
+                                focusedBorderColor = RoyalNavy,
+                                unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                                focusedLabelColor = RoyalNavy,
+                                unfocusedLabelColor = DarkText,
+                                focusedPlaceholderColor = MutedText,
+                                unfocusedPlaceholderColor = MutedText,
+                                cursorColor = RoyalNavy
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("subadmin_student_login_id_input")
                         )
-                        Text(
-                            text = "Role: SUB_ADMIN • Create Student Only",
-                            fontSize = 12.sp,
-                            color = Color.White.copy(alpha = 0.8f)
+
+                        OutlinedTextField(
+                            value = studentName,
+                            onValueChange = {
+                                studentName = it
+                                errorMessage = null
+                            },
+                            label = { Text("Student Full Name", fontFamily = InterFontFamily) },
+                            placeholder = { Text("Enter student name", fontFamily = InterFontFamily) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Person,
+                                    contentDescription = null,
+                                    tint = RoyalNavy
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !isCreating,
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = DarkText,
+                                unfocusedTextColor = DarkText,
+                                focusedBorderColor = RoyalNavy,
+                                unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                                focusedLabelColor = RoyalNavy,
+                                unfocusedLabelColor = DarkText,
+                                focusedPlaceholderColor = MutedText,
+                                unfocusedPlaceholderColor = MutedText,
+                                cursorColor = RoyalNavy
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("subadmin_student_name_input")
                         )
-                    }
-                }
-            }
 
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 560.dp)
-                    .testTag("subadmin_create_student_card"),
-                shape = RoundedCornerShape(24.dp),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(22.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            imageVector = Icons.Default.PersonAdd,
-                            contentDescription = null,
-                            tint = RoyalDarkRed,
-                            modifier = Modifier.size(24.dp)
-                        )
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "Create Student",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = "Creates a new STUDENT portal account with a temporary password.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    OutlinedTextField(
-                        value = loginId,
-                        onValueChange = {
-                            loginId = it
-                            errorMessage = null
-                        },
-                        label = { Text("Student Login ID") },
-                        placeholder = { Text("e.g. student101") },
-                        singleLine = true,
-                        enabled = !isCreating,
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Ascii,
-                            imeAction = ImeAction.Next
-                        ),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("subadmin_student_login_id_input")
-                    )
-
-                    OutlinedTextField(
-                        value = studentName,
-                        onValueChange = {
-                            studentName = it
-                            errorMessage = null
-                        },
-                        label = { Text("Student Full Name") },
-                        placeholder = { Text("Enter student name") },
-                        singleLine = true,
-                        enabled = !isCreating,
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Next),
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("subadmin_student_name_input")
-                    )
-
-                    OutlinedTextField(
-                        value = tempPassword,
-                        onValueChange = {
-                            tempPassword = it
-                            errorMessage = null
-                        },
-                        label = { Text("Temporary Password") },
-                        supportingText = { Text("Min 8 characters with letters and numbers") },
-                        singleLine = true,
-                        enabled = !isCreating,
-                        visualTransformation = if (showTempPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        trailingIcon = {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                TextButton(
-                                    onClick = {
-                                        tempPassword = generateTemporaryPassword()
-                                        showTempPassword = true
-                                        errorMessage = null
-                                    },
-                                    enabled = !isCreating,
-                                    modifier = Modifier.testTag("subadmin_generate_password_button")
-                                ) {
-                                    Text("Generate", fontSize = 12.sp)
+                        OutlinedTextField(
+                            value = tempPassword,
+                            onValueChange = {
+                                tempPassword = it
+                                errorMessage = null
+                            },
+                            label = { Text("Temporary Password", fontFamily = InterFontFamily) },
+                            supportingText = {
+                                Text(
+                                    "Min 8 characters with letters and numbers",
+                                    fontFamily = InterFontFamily,
+                                    color = MutedText
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Key,
+                                    contentDescription = null,
+                                    tint = RoyalNavy
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !isCreating,
+                            visualTransformation = if (showTempPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                imeAction = ImeAction.Done
+                            ),
+                            trailingIcon = {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(
+                                        onClick = {
+                                            tempPassword = generateTemporaryPassword()
+                                            showTempPassword = true
+                                            errorMessage = null
+                                        },
+                                        enabled = !isCreating,
+                                        modifier = Modifier.testTag("subadmin_generate_password_button")
+                                    ) {
+                                        Text(
+                                            "Generate",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 12.sp,
+                                            color = RoyalMaroon
+                                        )
+                                    }
+                                    IconButton(onClick = { showTempPassword = !showTempPassword }) {
+                                        Icon(
+                                            imageVector = if (showTempPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showTempPassword) "Hide password" else "Show password",
+                                            tint = RoyalNavy
+                                        )
+                                    }
                                 }
-                                IconButton(onClick = { showTempPassword = !showTempPassword }) {
+                            },
+                            shape = RoundedCornerShape(14.dp),
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedTextColor = DarkText,
+                                unfocusedTextColor = DarkText,
+                                focusedBorderColor = RoyalNavy,
+                                unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                                focusedLabelColor = RoyalNavy,
+                                unfocusedLabelColor = DarkText,
+                                focusedPlaceholderColor = MutedText,
+                                unfocusedPlaceholderColor = MutedText,
+                                cursorColor = RoyalNavy
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("subadmin_student_password_input")
+                        )
+
+                        if (errorMessage != null) {
+                            Surface(
+                                color = RoyalMaroonSoft,
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("subadmin_create_student_error")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
                                     Icon(
-                                        imageVector = if (showTempPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                        contentDescription = if (showTempPassword) "Hide password" else "Show password"
+                                        imageVector = Icons.Default.ErrorOutline,
+                                        contentDescription = "Error",
+                                        tint = RoyalMaroon,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = errorMessage.orEmpty(),
+                                        color = RoyalMaroon,
+                                        fontFamily = InterFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp
                                     )
                                 }
                             }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("subadmin_student_password_input")
-                    )
+                        }
 
-                    if (errorMessage != null) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(12.dp),
+                        Button(
+                            onClick = { submitCreateStudent() },
+                            enabled = !isCreating,
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("subadmin_create_student_error")
+                                .height(52.dp)
+                                .testTag("subadmin_create_student_button"),
+                            shape = RoundedCornerShape(14.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = RoyalMaroon,
+                                contentColor = PureWhite
+                            )
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = "Error",
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
-                                    modifier = Modifier.size(18.dp)
+                            if (isCreating) {
+                                CircularProgressIndicator(
+                                    color = PureWhite,
+                                    modifier = Modifier.size(20.dp),
+                                    strokeWidth = 2.dp
                                 )
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = errorMessage.orEmpty(),
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
-                                    fontSize = 12.sp
+                                    text = "Creating Student...",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.PersonAdd,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Text(
+                                    text = "Create Student",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.Medium
                                 )
                             }
-                        }
-                    }
-
-                    Button(
-                        onClick = { submitCreateStudent() },
-                        enabled = !isCreating,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(52.dp)
-                            .testTag("subadmin_create_student_button"),
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = RoyalDarkRed)
-                    ) {
-                        if (isCreating) {
-                            CircularProgressIndicator(
-                                color = Color.White,
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Creating Student...",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.PersonAdd,
-                                contentDescription = null,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Create Student",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.Bold
-                            )
                         }
                     }
                 }

@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.util.Log
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -20,7 +23,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -32,11 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.GoogleAuthManager
-import android.util.Log
-import com.example.ui.theme.Navy900
-import com.example.ui.theme.PrimaryBlue
-import com.example.ui.theme.RoyalDarkRed
-import com.example.ui.theme.RoyalDarkRedDeep
+import com.example.ui.components.RoleBadge
+import com.example.ui.theme.*
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.launch
@@ -116,100 +116,149 @@ fun ForceChangePasswordScreen(
         }
     }
 
-    Box(
+    Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Navy900,
-                        PrimaryBlue,
-                        RoyalDarkRed,
-                        RoyalDarkRedDeep
-                    )
-                )
-            )
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .background(LightGreyBg)
+            .verticalScroll(rememberScrollState())
+            .navigationBarsPadding(),
+        horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        Column(
+        // Royal Navy curved header wrapping icon + white heading directly
+        Box(
             modifier = Modifier
-                .fillMaxSize()
-                .verticalScroll(rememberScrollState())
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(RoyalNavy, DeepNavy)))
         ) {
-            Surface(
-                modifier = Modifier
-                    .size(76.dp)
-                    .clip(CircleShape),
-                color = Color.White,
-                shadowElevation = 8.dp
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    Icon(
-                        imageVector = Icons.Default.LockReset,
-                        contentDescription = "Change Password Required",
-                        tint = RoyalDarkRed,
-                        modifier = Modifier.size(38.dp)
-                    )
+            Canvas(modifier = Modifier.matchParentSize()) {
+                val w = size.width
+                val h = size.height
+
+                val topAccent = Path().apply {
+                    moveTo(w * 0.65f, 0f)
+                    quadraticTo(w * 0.82f, h * 0.36f, w, h * 0.28f)
+                    lineTo(w, 0f)
+                    close()
                 }
+                drawPath(path = topAccent, color = RoyalMaroon.copy(alpha = 0.80f))
+
+                val maroonContour = Path().apply {
+                    moveTo(0f, h - 28.dp.toPx())
+                    quadraticTo(w * 0.50f, h + 10.dp.toPx(), w, h - 28.dp.toPx())
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(path = maroonContour, color = RoyalMaroon)
+
+                val lightCutout = Path().apply {
+                    moveTo(0f, h - 20.dp.toPx())
+                    quadraticTo(w * 0.50f, h + 16.dp.toPx(), w, h - 20.dp.toPx())
+                    lineTo(w, h)
+                    lineTo(0f, h)
+                    close()
+                }
+                drawPath(path = lightCutout, color = LightGreyBg)
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(start = 20.dp, end = 20.dp, top = 24.dp, bottom = 44.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Surface(
+                    modifier = Modifier
+                        .size(76.dp)
+                        .clip(CircleShape),
+                    color = PureWhite,
+                    border = BorderStroke(3.dp, RoyalMaroon),
+                    shadowElevation = 8.dp
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.LockReset,
+                            contentDescription = "Change Password Required",
+                            tint = RoyalNavy,
+                            modifier = Modifier.size(36.dp)
+                        )
+                    }
+                }
 
-            Text(
-                text = "Set Your New Password",
-                fontSize = 22.sp,
-                fontWeight = FontWeight.Bold,
-                color = Color.White,
-                textAlign = TextAlign.Center
-            )
+                Spacer(modifier = Modifier.height(14.dp))
 
-            Text(
-                text = "Signed in as ${member.displayName.ifBlank { member.portalUserId }} (${member.role})",
-                fontSize = 13.sp,
-                color = Color.White.copy(alpha = 0.85f),
-                textAlign = TextAlign.Center
-            )
+                Text(
+                    text = "Set Your New Password",
+                    fontFamily = PoppinsFontFamily,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = PureWhite,
+                    textAlign = TextAlign.Center
+                )
 
-            Spacer(modifier = Modifier.height(22.dp))
+                Spacer(modifier = Modifier.height(6.dp))
 
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = member.displayName.ifBlank { member.portalUserId },
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = PureWhite
+                    )
+                    RoleBadge(role = member.role, onDarkHeader = true)
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
                     .widthIn(max = 500.dp)
                     .testTag("force_change_password_card"),
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                elevation = CardDefaults.cardElevation(defaultElevation = 8.dp)
+                shape = RoundedCornerShape(22.dp),
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, BorderGrey),
+                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
             ) {
                 Column(
                     modifier = Modifier
-                        .padding(24.dp)
+                        .padding(22.dp)
                         .fillMaxWidth()
                 ) {
                     Text(
                         text = "Password Change Required",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 16.sp,
+                        color = RoyalNavy
                     )
 
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Text(
                         text = "You must create a personal password before accessing your account. Use at least 8 characters with both letters and numbers.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.sp,
+                        color = MutedText
                     )
 
                     if (errorMessage != null) {
                         Spacer(modifier = Modifier.height(14.dp))
                         Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
+                            color = RoyalMaroonSoft,
                             shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("force_change_password_error")
@@ -221,15 +270,16 @@ fun ForceChangePasswordScreen(
                                 Icon(
                                     imageVector = Icons.Default.ErrorOutline,
                                     contentDescription = "Error",
-                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    tint = RoyalMaroon,
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
                                 Text(
                                     text = errorMessage.orEmpty(),
-                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    color = RoyalMaroon,
+                                    fontFamily = InterFontFamily,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
@@ -237,13 +287,23 @@ fun ForceChangePasswordScreen(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
+                    val fieldColors = OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = DarkText,
+                        unfocusedTextColor = DarkText,
+                        focusedBorderColor = RoyalNavy,
+                        unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                        focusedLabelColor = RoyalNavy,
+                        unfocusedLabelColor = DarkText,
+                        cursorColor = RoyalNavy
+                    )
+
                     OutlinedTextField(
                         value = currentPassword,
                         onValueChange = {
                             currentPassword = it
                             errorMessage = null
                         },
-                        label = { Text("Current Temporary Password") },
+                        label = { Text("Current Temporary Password", fontFamily = InterFontFamily) },
                         singleLine = true,
                         enabled = !isUpdating,
                         visualTransformation = if (showCurrent) VisualTransformation.None else PasswordVisualTransformation(),
@@ -255,11 +315,13 @@ fun ForceChangePasswordScreen(
                             IconButton(onClick = { showCurrent = !showCurrent }) {
                                 Icon(
                                     imageVector = if (showCurrent) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showCurrent) "Hide current password" else "Show current password"
+                                    contentDescription = if (showCurrent) "Hide current password" else "Show current password",
+                                    tint = RoyalNavy
                                 )
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("force_current_password_input")
@@ -273,7 +335,7 @@ fun ForceChangePasswordScreen(
                             newPassword = it
                             errorMessage = null
                         },
-                        label = { Text("New Password") },
+                        label = { Text("New Password", fontFamily = InterFontFamily) },
                         singleLine = true,
                         enabled = !isUpdating,
                         visualTransformation = if (showNew) VisualTransformation.None else PasswordVisualTransformation(),
@@ -285,11 +347,13 @@ fun ForceChangePasswordScreen(
                             IconButton(onClick = { showNew = !showNew }) {
                                 Icon(
                                     imageVector = if (showNew) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showNew) "Hide new password" else "Show new password"
+                                    contentDescription = if (showNew) "Hide new password" else "Show new password",
+                                    tint = RoyalNavy
                                 )
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("force_new_password_input")
@@ -303,7 +367,7 @@ fun ForceChangePasswordScreen(
                             confirmPassword = it
                             errorMessage = null
                         },
-                        label = { Text("Confirm New Password") },
+                        label = { Text("Confirm New Password", fontFamily = InterFontFamily) },
                         singleLine = true,
                         enabled = !isUpdating,
                         visualTransformation = if (showConfirm) VisualTransformation.None else PasswordVisualTransformation(),
@@ -318,11 +382,13 @@ fun ForceChangePasswordScreen(
                             IconButton(onClick = { showConfirm = !showConfirm }) {
                                 Icon(
                                     imageVector = if (showConfirm) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showConfirm) "Hide confirm password" else "Show confirm password"
+                                    contentDescription = if (showConfirm) "Hide confirm password" else "Show confirm password",
+                                    tint = RoyalNavy
                                 )
                             }
                         },
                         shape = RoundedCornerShape(14.dp),
+                        colors = fieldColors,
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("force_confirm_password_input")
@@ -338,25 +404,30 @@ fun ForceChangePasswordScreen(
                             .height(52.dp)
                             .testTag("force_update_password_button"),
                         shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = PrimaryBlue)
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = RoyalMaroon,
+                            contentColor = PureWhite
+                        )
                     ) {
                         if (isUpdating) {
                             CircularProgressIndicator(
-                                color = Color.White,
+                                color = PureWhite,
                                 modifier = Modifier.size(20.dp),
                                 strokeWidth = 2.dp
                             )
                             Spacer(modifier = Modifier.width(10.dp))
                             Text(
                                 text = "Updating Password...",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         } else {
                             Text(
                                 text = "Update Password & Continue",
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Medium
                             )
                         }
                     }
@@ -370,18 +441,22 @@ fun ForceChangePasswordScreen(
                             .fillMaxWidth()
                             .height(48.dp)
                             .testTag("force_change_password_signout_button"),
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, BorderGrey),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy)
                     ) {
                         Icon(
                             imageVector = Icons.Default.Logout,
                             contentDescription = null,
+                            tint = RoyalNavy,
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
                             text = "Sign Out",
+                            fontFamily = PoppinsFontFamily,
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.Medium
                         )
                     }
                 }

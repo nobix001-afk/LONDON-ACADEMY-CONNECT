@@ -9,6 +9,7 @@ setGlobalOptions({
 export {
   createMember,
   deleteMember,
+  ensureOwnerAccount,
   resetMemberPassword,
   setMemberActive,
 } from "./memberManagement";

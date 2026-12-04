@@ -1,6 +1,6 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.Image
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -15,13 +15,10 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.R
 import com.example.data.model.FeePaymentEntity
 import com.example.data.model.OfficeSettingsEntity
 import com.example.ui.components.*
@@ -31,7 +28,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun StudentDashboardScreen(viewModel: EduViewModel) {
     var selectedStudentTab by remember { mutableIntStateOf(0) } // 0: Overview, 1: Attendance, 2: Fees, 3: Notices
@@ -49,8 +45,30 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
 
     val student = currentStudent
     if (student == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No student profile found for this user account.")
+        Scaffold(
+            containerColor = LightGreyBg,
+            topBar = {
+                AcademyDashboardHeader(
+                    userName = viewModel.authenticatedMember?.displayName?.ifBlank { "Student" } ?: "Student",
+                    roleLabel = "STUDENT",
+                    subtitle = "London Academy Student Portal",
+                    onLogoutClick = { viewModel.logout() },
+                    logoutTestTag = "student_logout_button"
+                )
+            }
+        ) { pad ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(pad)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyStateView(
+                    icon = Icons.Default.School,
+                    message = "No student profile found for this user account."
+                )
+            }
         }
         return
     }
@@ -82,112 +100,128 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
         100.0
     }
 
-    val tabs = listOf("Overview", "Attendance", "Fees", "Notices")
+    val navItems = listOf(
+        Triple(0, "Overview", Icons.Default.Dashboard),
+        Triple(1, "Attendance", Icons.Default.FactCheck),
+        Triple(2, "Fees", Icons.Default.Payments),
+        Triple(3, "Notices", Icons.Default.Notifications)
+    )
 
     Scaffold(
+        containerColor = LightGreyBg,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                            color = Color.White,
-                            shadowElevation = 2.dp
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_london_academy_logo),
-                                    contentDescription = "London Academy Logo",
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(student.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
-                            Text("Adm #${student.admissionNo} • London Academy", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { viewModel.logout() },
-                        modifier = Modifier.testTag("student_logout_button")
-                    ) {
-                        Icon(Icons.Default.Logout, contentDescription = "Logout", tint = Color(0xFFFFB4BE))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Navy900,
-                    titleContentColor = Color.White
-                )
+            AcademyDashboardHeader(
+                userName = student.name,
+                roleLabel = "STUDENT",
+                subtitle = "Adm #${student.admissionNo} • ${student.courseName}",
+                notificationCount = myNotices.size,
+                onNotificationsClick = { selectedStudentTab = 3 },
+                onLogoutClick = { viewModel.logout() },
+                logoutTestTag = "student_logout_button"
             )
+        },
+        bottomBar = {
+            Column {
+                HorizontalDivider(color = BorderGrey, thickness = 1.dp)
+                NavigationBar(
+                    containerColor = PureWhite,
+                    tonalElevation = 0.dp
+                ) {
+                    navItems.forEach { (idx, title, icon) ->
+                        NavigationBarItem(
+                            selected = selectedStudentTab == idx,
+                            onClick = { selectedStudentTab = idx },
+                            icon = { Icon(icon, contentDescription = title) },
+                            label = {
+                                Text(
+                                    text = title,
+                                    fontFamily = PoppinsFontFamily,
+                                    fontWeight = if (selectedStudentTab == idx) FontWeight.SemiBold else FontWeight.Medium,
+                                    fontSize = 11.sp
+                                )
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = RoyalMaroon,
+                                selectedTextColor = RoyalMaroon,
+                                unselectedIconColor = RoyalNavy,
+                                unselectedTextColor = MutedText,
+                                indicatorColor = RoyalMaroonSoft
+                            )
+                        )
+                    }
+                }
+            }
         }
     ) { paddingValues ->
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(paddingValues)
         ) {
-            TabRow(selectedTabIndex = selectedStudentTab) {
-                tabs.forEachIndexed { idx, title ->
-                    Tab(
-                        selected = selectedStudentTab == idx,
-                        onClick = { selectedStudentTab = idx },
-                        text = { Text(title, fontSize = 12.sp, fontWeight = if (selectedStudentTab == idx) FontWeight.Bold else FontWeight.Normal) }
-                    )
-                }
-            }
-
             when (selectedStudentTab) {
                 0 -> {
                     LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
                         // Profile Banner Card
                         item {
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(20.dp),
-                                colors = CardDefaults.cardColors(containerColor = PrimaryBlue.copy(alpha = 0.08f))
+                                shape = RoundedCornerShape(18.dp),
+                                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                border = BorderStroke(1.dp, BorderGrey),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(18.dp),
+                                    modifier = Modifier.padding(16.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .size(54.dp)
                                             .clip(CircleShape)
-                                            .background(PrimaryBlue),
+                                            .background(RoyalNavy),
                                         contentAlignment = Alignment.Center
                                     ) {
                                         Text(
-                                            student.name.take(1),
+                                            student.name.take(1).uppercase(),
+                                            fontFamily = PoppinsFontFamily,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 22.sp,
-                                            color = Color.White
+                                            color = PureWhite
                                         )
                                     }
                                     Spacer(modifier = Modifier.width(14.dp))
-                                    Column {
-                                        Text(student.name, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                        Text("Course: ${student.courseName}", fontSize = 12.sp, color = Navy700)
-                                        Text("Batch: ${student.batchName} (${student.courseDuration})", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("Trainer: ${student.assignedTeacherName}", fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            student.name,
+                                            fontFamily = PoppinsFontFamily,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 16.sp,
+                                            color = RoyalNavy
+                                        )
+                                        Text(
+                                            "Course: ${student.courseName}",
+                                            fontFamily = InterFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 12.sp,
+                                            color = DarkText
+                                        )
+                                        Text(
+                                            "Batch: ${student.batchName} (${student.courseDuration})",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 11.sp,
+                                            color = MutedText
+                                        )
+                                        Text(
+                                            "Trainer: ${student.assignedTeacherName}",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 11.sp,
+                                            color = RoyalMaroon,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
                                     }
                                 }
                             }
@@ -225,16 +259,18 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                     value = "₹${student.pendingFees.toInt()}",
                                     subtitle = if (student.pendingFees > 0) "Next due: ${student.nextDueDate.ifEmpty { "Pending" }}" else "Fully Paid",
                                     icon = Icons.Default.CurrencyRupee,
-                                    accentColor = if (student.pendingFees > 0) TertiaryAmber else SuccessGreen,
-                                    modifier = Modifier.weight(1f)
+                                    accentColor = if (student.pendingFees > 0) RoyalMaroon else SuccessGreen,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { selectedStudentTab = 2 }
                                 )
                                 StatCard(
                                     title = "Attendance",
                                     value = "${attendancePercentage.toInt()}%",
                                     subtitle = "$presentDays / $totalRecords Sessions",
                                     icon = Icons.Default.FactCheck,
-                                    accentColor = if (attendancePercentage >= 75) SuccessGreen else TertiaryAmber,
-                                    modifier = Modifier.weight(1f)
+                                    accentColor = if (attendancePercentage >= 75) SuccessGreen else RoyalMaroon,
+                                    modifier = Modifier.weight(1f),
+                                    onClick = { selectedStudentTab = 1 }
                                 )
                             }
                         }
@@ -244,32 +280,28 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                         }
 
                         item {
-                            Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp)) {
-                                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Admission Number:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(student.admissionNo, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Date of Joining:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(student.dateOfJoining, fontSize = 12.sp, fontWeight = FontWeight.Medium)
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Payment Plan:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(student.paymentPlan, fontSize = 12.sp, fontWeight = FontWeight.Bold, color = PrimaryBlue)
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Total Course Fee:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("₹${student.totalFees.toInt()}", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Amount Paid:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text("₹${student.paidFees.toInt()}", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = SuccessGreen)
-                                    }
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                                        Text("Contact Number:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Text(student.contactNo, fontSize = 12.sp)
-                                    }
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                border = BorderStroke(1.dp, BorderGrey),
+                                elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    StudentDetailRow("Admission Number", student.admissionNo, isImportant = true)
+                                    HorizontalDivider(color = BorderGrey.copy(alpha = 0.6f))
+                                    StudentDetailRow("Date of Joining", student.dateOfJoining)
+                                    HorizontalDivider(color = BorderGrey.copy(alpha = 0.6f))
+                                    StudentDetailRow("Payment Plan", student.paymentPlan, valueColor = RoyalNavy, isImportant = true)
+                                    HorizontalDivider(color = BorderGrey.copy(alpha = 0.6f))
+                                    StudentDetailRow("Total Course Fee", "₹${student.totalFees.toInt()}", isNumeric = true)
+                                    HorizontalDivider(color = BorderGrey.copy(alpha = 0.6f))
+                                    StudentDetailRow("Amount Paid", "₹${student.paidFees.toInt()}", valueColor = SuccessGreen, isNumeric = true)
+                                    HorizontalDivider(color = BorderGrey.copy(alpha = 0.6f))
+                                    StudentDetailRow("Contact Number", student.contactNo)
                                 }
                             }
                         }
@@ -297,18 +329,44 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                         }
 
                         item {
-                            SectionHeader(title = "Recent Notices")
+                            SectionHeader(
+                                title = "Recent Notices",
+                                actionText = if (myNotices.size > 2) "View All" else null,
+                                onAction = if (myNotices.size > 2) { { selectedStudentTab = 3 } } else null
+                            )
                         }
                         if (myNotices.isEmpty()) {
                             item { EmptyStateView(message = "No notices for your batch at this time") }
                         } else {
                             items(myNotices.take(2)) { n ->
-                                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    border = BorderStroke(1.dp, BorderGrey)
+                                ) {
                                     Column(modifier = Modifier.padding(14.dp)) {
-                                        Text(n.title, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                        Text(n.message, fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            n.title,
+                                            fontFamily = PoppinsFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            color = RoyalNavy
+                                        )
                                         Spacer(modifier = Modifier.height(4.dp))
-                                        Text("${n.date} • By ${n.sentBy}", fontSize = 10.sp, color = Navy700)
+                                        Text(
+                                            n.message,
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 12.sp,
+                                            color = DarkText
+                                        )
+                                        Spacer(modifier = Modifier.height(6.dp))
+                                        Text(
+                                            "${n.date} • By ${n.sentBy}",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 10.sp,
+                                            color = MutedText
+                                        )
                                     }
                                 }
                             }
@@ -319,10 +377,9 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                 1 -> {
                     val stuReport = viewModel.getStudentWorkReport(student, "ALL")
                     LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item {
                             DailyGpsPhotoAttendanceCard(
@@ -359,7 +416,7 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                     value = "${stuReport.leaveDays} L / ${stuReport.absentDays} A",
                                     subtitle = "${stuReport.absentDays} Absent Days",
                                     icon = Icons.Default.EventBusy,
-                                    accentColor = ErrorRed,
+                                    accentColor = RoyalMaroon,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -374,7 +431,12 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                             item { EmptyStateView(message = "No attendance sessions logged yet") }
                         } else {
                             items(myAttendance) { att ->
-                                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    border = BorderStroke(1.dp, BorderGrey)
+                                ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -390,27 +452,46 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                             Spacer(modifier = Modifier.width(10.dp))
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(att.date, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                                            Text("${att.courseName} • ${att.batchName}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                att.date,
+                                                fontFamily = InterFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 14.sp,
+                                                color = RoyalNavy
+                                            )
+                                            Text(
+                                                "${att.courseName} • ${att.batchName}",
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 11.sp,
+                                                color = MutedText
+                                            )
                                             if (att.checkInTime.isNotBlank()) {
                                                 Text(
                                                     text = "Login: ${att.checkInTime.take(5)}${if (att.checkOutTime.isNotBlank()) " • Log Out: ${att.checkOutTime.take(5)}" else ""}${if (att.latitude != 0.0 || att.longitude != 0.0) " • GPS ${att.distanceMeters.toInt()}m" else ""}",
+                                                    fontFamily = InterFontFamily,
                                                     fontSize = 10.sp,
-                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    color = MutedText
                                                 )
                                             }
                                             if (att.workedMinutes > 0) {
                                                 Text(
-                                                    text = "⏱ Study: ${viewModel.formatMinutes(att.workedMinutes)}",
+                                                    text = "Study: ${viewModel.formatMinutes(att.workedMinutes)}",
+                                                    fontFamily = InterFontFamily,
                                                     fontSize = 11.sp,
-                                                    color = PrimaryBlue,
-                                                    fontWeight = FontWeight.Medium
+                                                    color = RoyalNavy,
+                                                    fontWeight = FontWeight.SemiBold
                                                 )
                                             }
                                             if (att.selfieUri.isNotBlank()) {
-                                                Text("Photo + Google GPS Verified", fontSize = 10.sp, color = SuccessGreen, fontWeight = FontWeight.SemiBold)
+                                                Text(
+                                                    "Photo + Google GPS Verified",
+                                                    fontFamily = InterFontFamily,
+                                                    fontSize = 10.sp,
+                                                    color = SuccessGreen,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
                                             } else if (att.notes.isNotBlank()) {
-                                                Text(att.notes, fontSize = 10.sp, color = Navy700)
+                                                Text(att.notes, fontFamily = InterFontFamily, fontSize = 10.sp, color = DeepNavy)
                                             }
                                         }
                                         StatusPill(att.status)
@@ -423,10 +504,9 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
 
                 2 -> {
                     LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item {
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -443,7 +523,7 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                     value = "₹${student.pendingFees.toInt()}",
                                     subtitle = student.nextDueDate.ifEmpty { "No pending dues" },
                                     icon = Icons.Default.Pending,
-                                    accentColor = if (student.pendingFees > 0) ErrorRed else SuccessGreen,
+                                    accentColor = if (student.pendingFees > 0) RoyalMaroon else SuccessGreen,
                                     modifier = Modifier.weight(1f)
                                 )
                             }
@@ -456,9 +536,9 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                             items(myInstallments) { inst ->
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    border = BorderStroke(1.dp, BorderGrey)
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -468,18 +548,36 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column {
-                                            Text(inst.monthName, fontWeight = FontWeight.Bold, fontSize = 13.sp)
-                                            Text("Due: ${inst.dueDate}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text("Installment: ₹${inst.installmentAmount.toInt()}", fontSize = 11.sp)
+                                            Text(
+                                                inst.monthName,
+                                                fontFamily = PoppinsFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                color = RoyalNavy
+                                            )
+                                            Text(
+                                                "Due: ${inst.dueDate}",
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 11.sp,
+                                                color = MutedText
+                                            )
+                                            Text(
+                                                "Installment: ₹${inst.installmentAmount.toInt()}",
+                                                fontFamily = InterFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp,
+                                                color = DarkText
+                                            )
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
                                             StatusPill(inst.status)
                                             Spacer(modifier = Modifier.height(4.dp))
                                             Text(
                                                 if (inst.remainingAmount > 0) "Left: ₹${inst.remainingAmount.toInt()}" else "Fully Paid",
-                                                fontSize = 11.sp,
-                                                fontWeight = FontWeight.SemiBold,
-                                                color = if (inst.remainingAmount > 0) TertiaryAmber else SuccessGreen
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (inst.remainingAmount > 0) RoyalMaroon else SuccessGreen
                                             )
                                         }
                                     }
@@ -498,7 +596,9 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clickable { viewingReceipt = p },
-                                    shape = RoundedCornerShape(12.dp)
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    border = BorderStroke(1.dp, BorderGrey)
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -508,14 +608,40 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Column {
-                                            Text(p.receiptNo, fontWeight = FontWeight.Bold, fontSize = 13.sp, color = PrimaryBlue)
-                                            Text("${p.installmentMonth} • ${p.paymentDate}", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                            Text("Mode: ${p.paymentMode}", fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                            Text(
+                                                p.receiptNo,
+                                                fontFamily = PoppinsFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 13.sp,
+                                                color = RoyalNavy
+                                            )
+                                            Text(
+                                                "${p.installmentMonth} • ${p.paymentDate}",
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 11.sp,
+                                                color = MutedText
+                                            )
+                                            Text(
+                                                "Mode: ${p.paymentMode}",
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 10.sp,
+                                                color = MutedText
+                                            )
                                         }
                                         Column(horizontalAlignment = Alignment.End) {
-                                            Text("₹${p.amount.toInt()}", fontWeight = FontWeight.Black, fontSize = 15.sp, color = SuccessGreen)
+                                            Text(
+                                                "₹${p.amount.toInt()}",
+                                                style = AcademyTextStyles.NumericCompact,
+                                                color = SuccessGreen
+                                            )
                                             Spacer(modifier = Modifier.height(4.dp))
-                                            Text("View Receipt >", fontSize = 10.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
+                                            Text(
+                                                "View Receipt →",
+                                                fontFamily = PoppinsFontFamily,
+                                                fontSize = 11.sp,
+                                                color = RoyalMaroon,
+                                                fontWeight = FontWeight.Medium
+                                            )
                                         }
                                     }
                                 }
@@ -526,10 +652,9 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
 
                 3 -> {
                     LazyColumn(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.fillMaxSize(),
+                        contentPadding = PaddingValues(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         item {
                             SectionHeader(
@@ -541,30 +666,55 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
                             item { EmptyStateView(message = "No announcements at this time") }
                         } else {
                             items(myNotices) { n ->
-                                Card(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(14.dp)) {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                    border = BorderStroke(1.dp, BorderGrey)
+                                ) {
                                     Column(modifier = Modifier.padding(16.dp)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(n.title, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                            Text(
+                                                n.title,
+                                                fontFamily = PoppinsFontFamily,
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 14.sp,
+                                                color = RoyalNavy,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
                                             Surface(
-                                                color = PrimaryBlue.copy(alpha = 0.12f),
+                                                color = NavyTintSurface,
                                                 shape = RoundedCornerShape(6.dp)
                                             ) {
                                                 Text(
                                                     n.category,
-                                                    color = PrimaryBlue,
+                                                    color = RoyalNavy,
+                                                    fontFamily = PoppinsFontFamily,
                                                     fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                                 )
                                             }
                                         }
                                         Spacer(modifier = Modifier.height(6.dp))
-                                        Text(n.message, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(
+                                            n.message,
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 12.sp,
+                                            color = DarkText
+                                        )
                                         Spacer(modifier = Modifier.height(8.dp))
-                                        Text("${n.date} at ${n.time} • Sent by ${n.sentBy}", fontSize = 10.sp, color = Navy700)
+                                        Text(
+                                            "${n.date} at ${n.time} • Sent by ${n.sentBy}",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 10.sp,
+                                            color = MutedText
+                                        )
                                     }
                                 }
                             }
@@ -587,6 +737,39 @@ fun StudentDashboardScreen(viewModel: EduViewModel) {
             payment = receipt,
             student = student,
             onDismiss = { viewingReceipt = null }
+        )
+    }
+}
+
+@Composable
+private fun StudentDetailRow(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color = DarkText,
+    isImportant: Boolean = false,
+    isNumeric: Boolean = false
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            fontFamily = InterFontFamily,
+            fontSize = 12.sp,
+            color = MutedText
+        )
+        Text(
+            text = value,
+            fontFamily = InterFontFamily,
+            fontSize = 13.sp,
+            fontWeight = when {
+                isNumeric -> FontWeight.Bold
+                isImportant -> FontWeight.SemiBold
+                else -> FontWeight.Medium
+            },
+            color = valueColor
         )
     }
 }

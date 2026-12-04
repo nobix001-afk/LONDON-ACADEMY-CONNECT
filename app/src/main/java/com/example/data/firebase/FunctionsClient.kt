@@ -61,8 +61,14 @@ object FunctionsClient {
         permissions: Map<String, Boolean>? = null
     ): FunctionsCallResult<CreatedMemberResponse> {
         val cleanRole = role.trim().uppercase()
-        val cleanId = portalUserId.trim()
+        val cleanId = normalizeUsername(portalUserId)
         val cleanName = displayName.trim()
+
+        if (cleanRole == "OWNER" || isPermanentOwnerIdentifier(cleanId)) {
+            return FunctionsCallResult.Error(
+                "The permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL) is reserved and cannot be created or modified."
+            )
+        }
 
         val payload = buildMap<String, Any> {
             put("role", cleanRole)
@@ -137,6 +143,16 @@ object FunctionsClient {
                 deleted = (data["deleted"] as? Boolean) ?: true
             )
         }
+    }
+
+    /**
+     * Idempotently ensures the permanent OWNER Firebase Auth account (nobix001@gmail.com)
+     * and Firestore member record (ownerla000 / OWNER) exist without ever setting or
+     * hardcoding a password. The OWNER sets their password privately via Firebase Auth's
+     * email-based password reset link sent to nobix001@gmail.com or via Google Sign-In.
+     */
+    suspend fun ensureOwnerAccount(): FunctionsCallResult<Unit> {
+        return callFunction("ensureOwnerAccount", emptyMap()) { Unit }
     }
 
     private suspend fun <T> callFunction(

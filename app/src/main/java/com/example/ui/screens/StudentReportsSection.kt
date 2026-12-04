@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -117,10 +118,23 @@ fun StudentWorkReportsSection(
                 FilterChip(
                     selected = selectedMonth == key,
                     onClick = { onMonthChange(key) },
-                    label = { Text(label, fontSize = 12.sp) },
+                    label = { Text(label, fontFamily = PoppinsFontFamily, fontSize = 12.sp) },
                     leadingIcon = if (selectedMonth == key) {
                         { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp)) }
-                    } else null
+                    } else null,
+                    colors = FilterChipDefaults.filterChipColors(
+                        selectedContainerColor = RoyalMaroon,
+                        selectedLabelColor = PureWhite,
+                        selectedLeadingIconColor = PureWhite,
+                        containerColor = PureWhite,
+                        labelColor = RoyalNavy
+                    ),
+                    border = FilterChipDefaults.filterChipBorder(
+                        enabled = true,
+                        selected = selectedMonth == key,
+                        borderColor = BorderGrey,
+                        selectedBorderColor = RoyalMaroon
+                    )
                 )
             }
         }
@@ -135,7 +149,19 @@ fun StudentWorkReportsSection(
                     FilterChip(
                         selected = selectedBatchFilter == batch,
                         onClick = { selectedBatchFilter = batch },
-                        label = { Text(if (batch == "ALL") "All Batches" else batch, fontSize = 11.sp) },
+                        label = { Text(if (batch == "ALL") "All Batches" else batch, fontFamily = PoppinsFontFamily, fontSize = 11.sp) },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = RoyalMaroon,
+                            selectedLabelColor = PureWhite,
+                            containerColor = PureWhite,
+                            labelColor = RoyalNavy
+                        ),
+                        border = FilterChipDefaults.filterChipBorder(
+                            enabled = true,
+                            selected = selectedBatchFilter == batch,
+                            borderColor = BorderGrey,
+                            selectedBorderColor = RoyalMaroon
+                        ),
                         modifier = Modifier.testTag("report_batch_filter_${batch.lowercase().replace(" ", "_")}")
                     )
                 }
@@ -146,9 +172,21 @@ fun StudentWorkReportsSection(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            label = { Text("Search student by name, admission #, batch, or course") },
-            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+            label = { Text("Search student by name, admission #, batch, or course", fontFamily = InterFontFamily) },
+            leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = RoyalNavy) },
             singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = DarkText,
+                unfocusedTextColor = DarkText,
+                focusedContainerColor = PureWhite,
+                unfocusedContainerColor = PureWhite,
+                focusedBorderColor = RoyalNavy,
+                unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                focusedLabelColor = RoyalNavy,
+                unfocusedLabelColor = DarkText,
+                cursorColor = RoyalNavy
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag("search_student_reports")
@@ -158,7 +196,9 @@ fun StudentWorkReportsSection(
         Card(
             modifier = Modifier.fillMaxWidth(),
             shape = RoundedCornerShape(18.dp),
-            colors = CardDefaults.cardColors(containerColor = SecondaryTeal.copy(alpha = 0.08f))
+            colors = CardDefaults.cardColors(containerColor = PureWhite),
+            border = BorderStroke(1.dp, BorderGrey),
+            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
         ) {
             Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
@@ -168,18 +208,20 @@ fun StudentWorkReportsSection(
                 ) {
                     Text(
                         text = "Cohort Summary (${reports.size} Students)",
-                        fontWeight = FontWeight.Bold,
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 14.sp,
-                        color = SecondaryTeal
+                        color = RoyalNavy
                     )
                     if (!hideFees) {
                         Surface(
-                            color = SuccessGreen.copy(alpha = 0.14f),
+                            color = SuccessGreenTint,
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
                                 text = "$totalPaymentsCount Payments (₹${totalPeriodPaid.toInt()})",
                                 color = SuccessGreen,
+                                fontFamily = InterFontFamily,
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -202,14 +244,14 @@ fun StudentWorkReportsSection(
                         label = "Hours Met",
                         value = "$totalFullHoursDays d",
                         sub = "${stdDailyHrs}h+ study",
-                        color = PrimaryBlue,
+                        color = RoyalNavy,
                         modifier = Modifier.weight(1f)
                     )
                     ReportMiniStat(
                         label = "Leaves/Abs",
                         value = "$totalLeaves / $totalAbsent",
                         sub = "Chhuti / Abs",
-                        color = ErrorRed,
+                        color = RoyalMaroon,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -231,12 +273,18 @@ fun StudentWorkReportsSection(
                 )
             },
             modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("export_student_summary_excel_btn"),
-            shape = RoundedCornerShape(12.dp)
+            shape = RoundedCornerShape(12.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = RoyalMaroon,
+                contentColor = PureWhite
+            )
         ) {
             Icon(Icons.Default.TableView, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 if (hideFees) "Export Student Attendance Excel (.xlsx)" else "Export Student Complete Excel (.xlsx)",
+                fontFamily = PoppinsFontFamily,
+                fontWeight = FontWeight.Medium,
                 fontSize = 12.sp
             )
         }

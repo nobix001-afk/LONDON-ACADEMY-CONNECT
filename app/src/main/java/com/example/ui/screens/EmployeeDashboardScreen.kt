@@ -1,15 +1,13 @@
 package com.example.ui.screens
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -18,16 +16,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.R
 import com.example.data.model.OfficeSettingsEntity
 import com.example.data.model.StudentEntity
 import com.example.ui.components.*
@@ -36,7 +30,6 @@ import com.example.ui.viewmodel.EduViewModel
 import java.text.SimpleDateFormat
 import java.util.*
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EmployeeDashboardScreen(viewModel: EduViewModel) {
     val currentEmp by viewModel.currentEmployee.collectAsState()
@@ -57,8 +50,30 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
 
     val emp = currentEmp
     if (emp == null) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Text("No employee record found. Please login again.")
+        Scaffold(
+            containerColor = LightGreyBg,
+            topBar = {
+                AcademyDashboardHeader(
+                    userName = viewModel.authenticatedMember?.displayName?.ifBlank { "Staff Member" } ?: "Staff Member",
+                    roleLabel = viewModel.authenticatedMember?.role ?: "STAFF",
+                    subtitle = "London Academy Portal",
+                    onLogoutClick = { viewModel.logout() },
+                    logoutTestTag = "employee_logout_button"
+                )
+            }
+        ) { pad ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(pad)
+                    .padding(24.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                EmptyStateView(
+                    icon = Icons.Default.Badge,
+                    message = "No employee record found. Please login again."
+                )
+            }
         }
         return
     }
@@ -90,62 +105,26 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
         else assignedStudents.filter { it.batchName.ifBlank { "General Batch" } == selectedBatchFilter }
     }
     val canManage = emp.canManageStudents
+    val resolvedRole = viewModel.authenticatedMember?.role?.takeIf { it.isNotBlank() }
+        ?: if (canManage) "TEACHER" else "STAFF"
 
     Scaffold(
+        containerColor = LightGreyBg,
         topBar = {
-            TopAppBar(
-                title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 2.dp)
-                    ) {
-                        Surface(
-                            modifier = Modifier
-                                .size(36.dp)
-                                .clip(RoundedCornerShape(8.dp)),
-                            color = Color.White,
-                            shadowElevation = 2.dp
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(2.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Image(
-                                    painter = painterResource(id = R.drawable.ic_london_academy_logo),
-                                    contentDescription = "London Academy Logo",
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(emp.name, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = Color.White)
-                            Text("${emp.department} • London Academy", fontSize = 11.sp, color = Color.White.copy(alpha = 0.8f))
-                        }
-                    }
-                },
-                actions = {
-                    IconButton(
-                        onClick = { viewModel.logout() },
-                        modifier = Modifier.testTag("employee_logout_button")
-                    ) {
-                        Icon(Icons.Default.Logout, contentDescription = "Logout", tint = Color(0xFFFFB4BE))
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = Navy900,
-                    titleContentColor = Color.White
-                )
+            AcademyDashboardHeader(
+                userName = emp.name,
+                roleLabel = resolvedRole,
+                subtitle = "${emp.department} • ID: ${emp.employeeId}",
+                onLogoutClick = { viewModel.logout() },
+                logoutTestTag = "employee_logout_button"
             )
         }
     ) { paddingValues ->
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(paddingValues)
-                .padding(16.dp),
+                .padding(paddingValues),
+            contentPadding = PaddingValues(16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             // Hero Attendance Action Card (Teachers, Office Boy, Cleaning Staff, etc.)
@@ -185,7 +164,7 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                         value = "$workingDays",
                         subtitle = "From DOJ (${emp.dateOfJoining})",
                         icon = Icons.Default.CalendarMonth,
-                        accentColor = PrimaryBlue,
+                        accentColor = RoyalNavy,
                         modifier = Modifier.weight(1f)
                     )
                     StatCard(
@@ -193,7 +172,7 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                         value = "${percentage.toInt()}%",
                         subtitle = "Score for this month",
                         icon = Icons.Default.TrendingUp,
-                        accentColor = if (percentage >= 75) SuccessGreen else TertiaryAmber,
+                        accentColor = if (percentage >= 75) SuccessGreen else RoyalMaroon,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -214,7 +193,7 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                         value = "$leaveDays L / $absentDays A",
                         subtitle = "Chhuti & absent days",
                         icon = Icons.Default.EventBusy,
-                        accentColor = ErrorRed,
+                        accentColor = RoyalMaroon,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -230,34 +209,49 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                 }
 
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Button(
                             onClick = { showMarkStudentDialog = true },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(48.dp)
+                                .height(50.dp)
                                 .testTag("teacher_batch_attendance_button"),
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(
-                                containerColor = RoyalDarkRed,
-                                contentColor = Color.White
+                                containerColor = RoyalMaroon,
+                                contentColor = PureWhite
                             )
                         ) {
                             Icon(Icons.Default.FactCheck, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("Mark Batch-Wise Student Attendance", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "Mark Batch-Wise Student Attendance",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
-                        FilledTonalButton(
+                        OutlinedButton(
                             onClick = { showStudentReportsDialog = true },
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(48.dp)
                                 .testTag("teacher_student_reports_button"),
-                            shape = RoundedCornerShape(12.dp)
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, RoyalNavy),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                containerColor = PureWhite,
+                                contentColor = RoyalNavy
+                            )
                         ) {
                             Icon(Icons.Default.Analytics, contentDescription = null, modifier = Modifier.size(18.dp))
                             Spacer(modifier = Modifier.width(8.dp))
-                            Text("View Student Attendance Reports", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                            Text(
+                                "View Student Attendance Reports",
+                                fontFamily = PoppinsFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
                     }
                 }
@@ -275,9 +269,22 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                                     label = {
                                         Text(
                                             text = if (batch == "ALL") "All Batches (${assignedStudents.size})" else batch,
+                                            fontFamily = PoppinsFontFamily,
                                             fontSize = 11.sp
                                         )
                                     },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = RoyalMaroon,
+                                        selectedLabelColor = PureWhite,
+                                        containerColor = PureWhite,
+                                        labelColor = RoyalNavy
+                                    ),
+                                    border = FilterChipDefaults.filterChipBorder(
+                                        enabled = true,
+                                        selected = selectedBatchFilter == batch,
+                                        borderColor = BorderGrey,
+                                        selectedBorderColor = RoyalMaroon
+                                    ),
                                     modifier = Modifier.testTag("teacher_batch_filter_${batch.lowercase().replace(" ", "_")}")
                                 )
                             }
@@ -302,7 +309,10 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                                 .fillMaxWidth()
                                 .testTag("teacher_student_card_${student.admissionNo}")
                                 .clickable { inspectingStudent = student },
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(16.dp),
+                            colors = CardDefaults.cardColors(containerColor = PureWhite),
+                            border = BorderStroke(1.dp, BorderGrey),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                         ) {
                             Column(modifier = Modifier.padding(14.dp)) {
                                 Row(
@@ -311,58 +321,81 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Column(modifier = Modifier.weight(1f)) {
-                                        Text(student.name, fontWeight = FontWeight.Bold, fontSize = 14.sp)
+                                        Text(
+                                            student.name,
+                                            fontFamily = PoppinsFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            color = RoyalNavy
+                                        )
                                         Text(
                                             text = buildString {
                                                 append("${student.courseName} • ${student.batchName}")
                                                 if (student.batchTiming.isNotBlank()) append(" (${student.batchTiming})")
                                             },
+                                            fontFamily = InterFontFamily,
                                             fontSize = 11.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = MutedText
                                         )
                                         Text(
                                             text = "Branch: ${student.branchName}",
-                                            fontSize = 10.sp,
-                                            color = SecondaryTeal,
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 11.sp,
+                                            color = DeepNavy,
                                             fontWeight = FontWeight.Medium
                                         )
                                     }
                                     StatusPill(student.status)
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Surface(
-                                    color = PrimaryBlue.copy(alpha = 0.08f),
-                                    shape = RoundedCornerShape(8.dp),
+                                    color = LightGreyBg,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, BorderGrey),
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                                            .padding(horizontal = 10.dp, vertical = 7.dp),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
                                             text = "Attendance: ${stuReport.attendancePercentage.toInt()}% (${stuReport.daysAttended}/${stuReport.totalClassDays} d)",
+                                            fontFamily = InterFontFamily,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
-                                            color = PrimaryBlue
+                                            color = RoyalNavy
                                         )
                                         Text(
                                             text = "${stuReport.leaveDays}L • ${stuReport.absentDays}A",
+                                            fontFamily = InterFontFamily,
                                             fontSize = 11.sp,
-                                            color = if (stuReport.absentDays > 0) ErrorRed else SuccessGreen,
+                                            color = if (stuReport.absentDays > 0) RoyalMaroon else SuccessGreen,
                                             fontWeight = FontWeight.SemiBold
                                         )
                                     }
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
+                                Spacer(modifier = Modifier.height(8.dp))
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Text("Adm #: ${student.admissionNo}", fontSize = 11.sp, color = PrimaryBlue, fontWeight = FontWeight.SemiBold)
-                                    Text("Attendance Report →", fontSize = 11.sp, color = RoyalDarkRed, fontWeight = FontWeight.Bold)
+                                    Text(
+                                        "Adm #: ${student.admissionNo}",
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 11.sp,
+                                        color = RoyalNavy,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        "Attendance Report →",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontSize = 11.sp,
+                                        color = RoyalMaroon,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 }
                             }
                         }
@@ -386,7 +419,9 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                 items(myAttendanceHistory) { record ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(12.dp)
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = PureWhite),
+                        border = BorderStroke(1.dp, BorderGrey)
                     ) {
                         Row(
                             modifier = Modifier
@@ -403,22 +438,36 @@ fun EmployeeDashboardScreen(viewModel: EduViewModel) {
                                 Spacer(modifier = Modifier.width(10.dp))
                             }
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(record.date, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                                Text(
+                                    record.date,
+                                    fontFamily = InterFontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = RoyalNavy
+                                )
                                 Text(
                                     text = "Login: ${record.time.take(5)}${if (record.checkOutTime.isNotEmpty()) " • Log Out: ${record.checkOutTime.take(5)}" else ""} • GPS ${record.distanceMeters.toInt()}m",
+                                    fontFamily = InterFontFamily,
                                     fontSize = 11.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MutedText
                                 )
                                 if (record.workedMinutes > 0) {
                                     Text(
-                                        text = "⏱ Worked: ${viewModel.formatMinutes(record.workedMinutes)}",
-                                        fontSize = 10.sp,
-                                        color = PrimaryBlue,
+                                        text = "Worked: ${viewModel.formatMinutes(record.workedMinutes)}",
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 11.sp,
+                                        color = RoyalNavy,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                 }
                                 if (record.selfieUri.isNotEmpty()) {
-                                    Text("Photo + Google GPS Verified", fontSize = 10.sp, color = SuccessGreen, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        "Photo + Google GPS Verified",
+                                        fontFamily = InterFontFamily,
+                                        fontSize = 10.sp,
+                                        color = SuccessGreen,
+                                        fontWeight = FontWeight.Medium
+                                    )
                                 }
                             }
                             StatusPill(record.status)
@@ -488,14 +537,14 @@ fun TeacherStudentAttendanceReportsDialog(
                 .fillMaxSize()
                 .padding(10.dp)
                 .testTag("teacher_student_reports_dialog"),
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.background,
+            shape = RoundedCornerShape(22.dp),
+            color = LightGreyBg,
             tonalElevation = 4.dp
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
                 Surface(
-                    color = Navy900,
-                    contentColor = Color.White
+                    color = RoyalNavy,
+                    contentColor = PureWhite
                 ) {
                     Row(
                         modifier = Modifier
@@ -507,21 +556,23 @@ fun TeacherStudentAttendanceReportsDialog(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "Student Attendance Reports",
+                                fontFamily = PoppinsFontFamily,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 17.sp,
-                                color = Color.White
+                                color = PureWhite
                             )
                             Text(
                                 text = "Batch-wise attendance, study hours & daily logs",
+                                fontFamily = InterFontFamily,
                                 fontSize = 11.sp,
-                                color = Color.White.copy(alpha = 0.8f)
+                                color = PureWhite.copy(alpha = 0.8f)
                             )
                         }
                         IconButton(
                             onClick = onDismiss,
                             modifier = Modifier.testTag("close_teacher_student_reports")
                         ) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                            Icon(Icons.Default.Close, contentDescription = "Close", tint = PureWhite)
                         }
                     }
                 }
@@ -540,13 +591,37 @@ fun TeacherStudentAttendanceReportsDialog(
                         FilterChip(
                             selected = onlyAssigned,
                             onClick = { onlyAssigned = true },
-                            label = { Text("My Students (${assignedStudents.size})", fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    "My Students (${assignedStudents.size})",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.sp
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RoyalMaroon,
+                                selectedLabelColor = PureWhite,
+                                containerColor = PureWhite,
+                                labelColor = RoyalNavy
+                            ),
                             modifier = Modifier.testTag("teacher_report_scope_mine")
                         )
                         FilterChip(
                             selected = !onlyAssigned,
                             onClick = { onlyAssigned = false },
-                            label = { Text("All Campus (${allStudents.size})", fontSize = 11.sp) },
+                            label = {
+                                Text(
+                                    "All Campus (${allStudents.size})",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontSize = 11.sp
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = RoyalMaroon,
+                                selectedLabelColor = PureWhite,
+                                containerColor = PureWhite,
+                                labelColor = RoyalNavy
+                            ),
                             modifier = Modifier.testTag("teacher_report_scope_all")
                         )
                     }
