@@ -130,9 +130,13 @@ private fun createAcademyFirestore(appContext: Context): FirebaseFirestore {
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
-        setContent {
+    super.onCreate(savedInstanceState)
+
+    CrashLogger.install(this)
+    CrashLogger.showIfAny(this)
+
+    enableEdgeToEdge()
+    setContent {
             MyApplicationTheme(dynamicColor = false) {
                 val context = LocalContext.current
                 val coroutineScope = rememberCoroutineScope()
