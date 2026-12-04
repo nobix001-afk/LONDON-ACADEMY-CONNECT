@@ -128,12 +128,10 @@ jobs:
         env:
           JAVA_TOOL_OPTIONS: -Djava.awt.headless=true
           GRADLE_OPTS: -Djava.awt.headless=true -Dorg.gradle.daemon=false
-          GDRIVE_APK_URL: ${{ vars.GDRIVE_APK_URL }}
           APK_VERSION_INFO_URL: ${{ format('https://github.com/{0}/releases/download/apk-latest/version.json', github.repository) }}
         run: |
           set -e
-          DEFAULT_APK_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/apk-latest/${APK_ASSET_NAME}"
-          export APK_UPDATE_URL="${GDRIVE_APK_URL:-$DEFAULT_APK_URL}"
+          export APK_UPDATE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/apk-latest/${APK_ASSET_NAME}"
           echo "RESOLVED_APK_UPDATE_URL=${APK_UPDATE_URL}" >> "$GITHUB_ENV"
           echo "Building Debug APK with existing signing key..."
           gradle :app:assembleDebug --no-daemon --stacktrace

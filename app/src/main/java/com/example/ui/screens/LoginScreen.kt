@@ -148,6 +148,7 @@ fun LoginScreen(
     var ownerResetSentOnce by remember { mutableStateOf(false) }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
+    var updateStatusIsError by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
 
     val isBusy = isGoogleSigningIn || isBrowserSigningIn || isPasswordSigningIn
@@ -862,16 +863,20 @@ fun LoginScreen(
                         if (isCheckingUpdate) return@OutlinedButton
                         isCheckingUpdate = true
                         updateStatusText = null
+                        updateStatusIsError = false
                         coroutineScope.launch {
                             when (val res = AppUpdateChecker.checkForUpdate()) {
                                 is AppUpdateCheckResult.UpdateAvailable -> {
+                                    updateStatusIsError = false
                                     availableUpdate = res.info
                                 }
                                 is AppUpdateCheckResult.UpToDate -> {
+                                    updateStatusIsError = false
                                     updateStatusText = "You are on the latest version (v${res.currentVersionName})."
                                 }
                                 is AppUpdateCheckResult.Error -> {
-                                    AppUpdateChecker.openUpdateLink(context)
+                                    updateStatusIsError = true
+                                    updateStatusText = res.message
                                 }
                             }
                             isCheckingUpdate = false
@@ -901,9 +906,10 @@ fun LoginScreen(
                         text = updateStatusText.orEmpty(),
                         fontFamily = InterFontFamily,
                         fontSize = 11.sp,
-                        color = SuccessGreen,
+                        color = if (updateStatusIsError) RoyalMaroon else SuccessGreen,
                         fontWeight = FontWeight.SemiBold,
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.testTag("login_update_status_text")
                     )
                 }
 
@@ -964,7 +970,11 @@ fun LoginScreen(
         AppUpdateDialog(
             updateInfo = updateInfo,
             onUpdateNow = {
-                AppUpdateChecker.openUpdateLink(context, updateInfo.downloadUrl)
+                val opened = AppUpdateChecker.openUpdateLink(context, updateInfo.downloadUrl)
+                if (!opened) {
+                    updateStatusIsError = true
+                    updateStatusText = "Unable to start APK download. Please check your browser and try again."
+                }
                 availableUpdate = null
             },
             onDismiss = { availableUpdate = null }

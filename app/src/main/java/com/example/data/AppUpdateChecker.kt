@@ -10,6 +10,7 @@ import okhttp3.CacheControl
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
+import java.net.URI
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -30,6 +31,11 @@ sealed interface AppUpdateCheckResult {
 }
 
 object AppUpdateChecker {
+
+    const val VERIFIED_APK_ASSET_URL =
+        "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/app-debug.apk"
+    const val VERIFIED_VERSION_INFO_URL =
+        "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/version.json"
 
     private val httpClient: OkHttpClient by lazy {
         OkHttpClient.Builder()
@@ -70,7 +76,7 @@ object AppUpdateChecker {
             httpClient.newCall(request).execute().use { response ->
                 if (!response.isSuccessful) {
                     return@withContext AppUpdateCheckResult.Error(
-                        "Unable to reach update server (HTTP ${response.code})."
+                        "Unable to fetch update info (HTTP ${response.code}). Please try again later."
                     )
                 }
                 val body = response.body?.string().orEmpty()
@@ -82,12 +88,25 @@ object AppUpdateChecker {
                 )
             }
         } catch (e: Exception) {
-            AppUpdateCheckResult.Error(e.localizedMessage ?: "Network error checking for updates.")
+            val detail = e.localizedMessage?.trim().orEmpty()
+            val message = if (detail.isNotEmpty()) {
+                "Unable to fetch update info: $detail"
+            } else {
+                "Unable to fetch update info. Please check your internet connection and try again."
+            }
+            AppUpdateCheckResult.Error(message)
         }
     }
 
     fun isSecureHttpsUrl(url: String): Boolean =
         url.trim().startsWith("https://", ignoreCase = true)
+
+    fun isDirectApkHttpsUrl(url: String): Boolean {
+        val trimmed = url.trim()
+        if (!isSecureHttpsUrl(trimmed)) return false
+        val path = runCatching { URI(trimmed).path.orEmpty() }.getOrDefault("")
+        return path.endsWith(".apk", ignoreCase = true)
+    }
 
     fun computeSha256(bytes: ByteArray): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
@@ -161,8 +180,15 @@ object AppUpdateChecker {
             val versionCode = json.optInt("versionCode", -1)
             if (versionCode <= 0) return null
             val versionName = json.optString("versionName", "").trim().ifBlank { "1.0.$versionCode" }
-            val rawDownloadUrl = json.optString("downloadUrl", "").trim().ifBlank { fallbackDownloadUrl.trim() }
-            if (rawDownloadUrl.isNotBlank() && !isSecureHttpsUrl(rawDownloadUrl)) return null
+            val remoteDownloadUrl = json.optString("downloadUrl", "").trim()
+            if (remoteDownloadUrl.isNotBlank() && !isSecureHttpsUrl(remoteDownloadUrl)) return null
+            val trimmedFallback = fallbackDownloadUrl.trim()
+            val resolvedDownloadUrl = when {
+                isDirectApkHttpsUrl(remoteDownloadUrl) -> remoteDownloadUrl
+                isDirectApkHttpsUrl(trimmedFallback) -> trimmedFallback
+                trimmedFallback.isNotBlank() && isSecureHttpsUrl(trimmedFallback) -> trimmedFallback
+                else -> VERIFIED_APK_ASSET_URL
+            }
             val releaseNotes = json.optString("releaseNotes", "").trim()
                 .ifBlank { "New features, improvements, and bug fixes are ready." }
             val publishedAt = json.optString("publishedAt", "").trim()
@@ -171,7 +197,7 @@ object AppUpdateChecker {
             AppUpdateInfo(
                 versionCode = versionCode,
                 versionName = versionName,
-                downloadUrl = rawDownloadUrl,
+                downloadUrl = resolvedDownloadUrl,
                 releaseNotes = releaseNotes,
                 publishedAt = publishedAt,
                 apkSha256 = apkSha256,
@@ -181,8 +207,13 @@ object AppUpdateChecker {
     }
 
     fun openUpdateLink(context: Context, url: String = BuildConfig.APK_UPDATE_URL): Boolean {
-        val target = url.trim().ifBlank { BuildConfig.APK_UPDATE_URL.trim() }
-        if (target.isBlank() || !isSecureHttpsUrl(target)) return false
+        val candidate = url.trim()
+        val fallback = BuildConfig.APK_UPDATE_URL.trim()
+        val target = when {
+            isDirectApkHttpsUrl(candidate) -> candidate
+            isDirectApkHttpsUrl(fallback) -> fallback
+            else -> VERIFIED_APK_ASSET_URL
+        }
         return runCatching {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(target)).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

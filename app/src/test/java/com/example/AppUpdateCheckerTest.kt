@@ -114,4 +114,37 @@ class AppUpdateCheckerTest {
         val insecureResult = AppUpdateChecker.evaluateVersionJson(insecureJson, "", 200, "2.0.0")
         assertTrue(insecureResult is AppUpdateCheckResult.Error)
     }
+
+    @Test
+    fun `verified BuildConfig URLs point to apk-latest assets and non-APK URLs fall back cleanly`() {
+        assertEquals(
+            AppUpdateChecker.VERIFIED_APK_ASSET_URL,
+            BuildConfig.APK_UPDATE_URL
+        )
+        assertEquals(
+            AppUpdateChecker.VERIFIED_VERSION_INFO_URL,
+            BuildConfig.APK_VERSION_INFO_URL
+        )
+
+        val staleDriveJson = """
+            {
+              "versionCode": 250,
+              "versionName": "2.0.50",
+              "downloadUrl": "https://drive.google.com/file/d/stale-id/view"
+            }
+        """.trimIndent()
+
+        val result = AppUpdateChecker.evaluateVersionJson(
+            jsonBody = staleDriveJson,
+            fallbackDownloadUrl = BuildConfig.APK_UPDATE_URL,
+            currentVersionCode = 200,
+            currentVersionName = "2.0"
+        )
+
+        assertTrue(result is AppUpdateCheckResult.UpdateAvailable)
+        assertEquals(
+            AppUpdateChecker.VERIFIED_APK_ASSET_URL,
+            (result as AppUpdateCheckResult.UpdateAvailable).info.downloadUrl
+        )
+    }
 }

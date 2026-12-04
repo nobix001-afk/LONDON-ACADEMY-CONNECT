@@ -161,7 +161,7 @@ class MainActivity : ComponentActivity() {
                 var accessDeniedMessage by remember { mutableStateOf<String?>(null) }
 
                 LaunchedEffect(Unit) {
-                    if (!BuildConfig.DEBUG) {
+                    if (BuildConfig.APK_VERSION_INFO_URL.isNotBlank()) {
                         val result = AppUpdateChecker.checkForUpdate()
                         if (result is AppUpdateCheckResult.UpdateAvailable) {
                             pendingUpdate = result.info
