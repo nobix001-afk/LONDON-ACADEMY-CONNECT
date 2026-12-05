@@ -18,6 +18,7 @@ import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.example.BuildConfig
 import com.example.R
+import com.example.data.LoginSessionPreferences
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -33,8 +34,12 @@ import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
 import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -883,15 +888,54 @@ object GoogleAuthManager {
         return sanitized
     }
 
+    private val exitCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /**
+     * Synchronously signs out of Firebase Authentication so app-exit paths
+     * (Back button exit, Recent Apps removal, Activity finish, cold-start fallback)
+     * immediately clear local auth persistence without touching Firestore data or accounts.
+     */
+    fun signOutFirebaseImmediately() {
+        runCatching { Firebase.auth.signOut() }
+            .onFailure { Log.w(TAG, "Failed to sign out Firebase Auth immediately", it) }
+    }
+
+    /**
+     * Best-effort asynchronous Credential Manager state clear for app-exit paths
+     * after Firebase Auth has already been signed out synchronously.
+     */
+    fun clearCredentialStateBestEffort(context: Context) {
+        val appContext = context.applicationContext
+        exitCleanupScope.launch {
+            runCatching {
+                val credentialManager = CredentialManager.create(appContext)
+                credentialManager.clearCredentialState(ClearCredentialStateRequest())
+            }.onFailure { e ->
+                Log.w(TAG, "Best-effort clearCredentialState on exit skipped", e)
+            }
+        }
+    }
+
+    /**
+     * Performs synchronous Firebase sign-out for app exit (Back button / Recent Apps removal),
+     * preserving the remembered username ONLY when Remember Me is enabled.
+     * Never deletes accounts or clears Firestore data.
+     */
+    fun signOutForAppExit(context: Context) {
+        val appContext = context.applicationContext
+        LoginSessionPreferences.onSessionEnded(appContext)
+        signOutFirebaseImmediately()
+        clearCredentialStateBestEffort(appContext)
+    }
+
     suspend fun signOut(context: Context) {
         withContext(NonCancellable) {
+            signOutFirebaseImmediately()
             try {
-                val credentialManager = CredentialManager.create(context)
+                val credentialManager = CredentialManager.create(context.applicationContext)
                 credentialManager.clearCredentialState(ClearCredentialStateRequest())
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to clear credential state on sign-out", e)
-            } finally {
-                Firebase.auth.signOut()
             }
         }
     }

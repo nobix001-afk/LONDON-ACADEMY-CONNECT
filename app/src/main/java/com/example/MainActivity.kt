@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Arrangement
@@ -41,6 +42,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -55,6 +57,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.viewmodel.initializer
@@ -69,8 +74,9 @@ import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.GoogleAuthManager
 import com.example.data.firebase.MemberVerificationOutcome
+import com.example.data.firebase.SessionCleanupService
 import com.example.data.firebase.authStateFlow
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import com.example.data.repository.EduRepository
 import com.example.ui.components.AppUpdateDialog
 import androidx.compose.foundation.BorderStroke
@@ -146,22 +152,83 @@ private fun createAcademyFirestore(appContext: Context): FirebaseFirestore {
 }
 
 internal object ColdStartSessionGate {
-    private val coldStartChecked = AtomicBoolean(false)
+    private val activeActivityCount = AtomicInteger(0)
 
     /**
-     * Enforces Remember Me session persistence once per cold process start.
-     * - If Remember Me was enabled (or Google Sign-In was used), Firebase Auth's built-in
-     *   secure session persistence restores the user automatically.
-     * - If Remember Me was unchecked on the previous session, clears the Firebase session
-     *   on a fresh app restart so the user returns to the login screen cleanly.
+     * Enforces session logout on every fresh app launch (cold start or relaunch after exit/task removal).
+     *
+     * Why this fallback is required alongside SessionCleanupService.onTaskRemoved():
+     * Android cannot guarantee onTaskRemoved() delivery in every case (for example, once a
+     * non-foreground service is stopped after the background window expires, under aggressive OEM
+     * task killers, force-stop, or device reboot). Signing out any leftover Firebase session when a
+     * fresh launch begins guarantees no prior authenticated session is restored, while keeping the
+     * user signed in across Home/app-switch, configuration changes, and OS-restored backgrounded tasks.
      */
-    fun enforceOnce(
+    fun onActivityCreated(
         appContext: Context,
+        isRestoringSavedInstanceState: Boolean,
         hasActiveUser: () -> Boolean,
         signOutNow: () -> Unit
     ): Boolean {
-        if (!coldStartChecked.compareAndSet(false, true)) return false
+        val previousCount = activeActivityCount.getAndIncrement()
+        if (isRestoringSavedInstanceState || previousCount > 0) {
+            return false
+        }
         return enforceImmediate(appContext, hasActiveUser, signOutNow)
+    }
+
+    fun onActivityDestroyed() {
+        activeActivityCount.updateAndGet { current -> (current - 1).coerceAtLeast(0) }
+    }
+
+    /**
+     * Handles Back-button exit from an authenticated root screen:
+     * preserves remembered username only if Remember Me is enabled, stops the task cleanup service,
+     * marks the session ended, signs out synchronously from Firebase Auth, and finishes the Activity.
+     */
+    fun handleBackExit(
+        appContext: Context,
+        hasActiveUser: () -> Boolean,
+        signOutNow: () -> Unit,
+        stopCleanupService: () -> Unit,
+        markSessionEnded: () -> Unit,
+        finishActivity: () -> Unit
+    ): Boolean {
+        LoginSessionPreferences.onSessionEnded(appContext)
+        stopCleanupService()
+        markSessionEnded()
+        val signedOut = if (hasActiveUser()) {
+            runCatching { signOutNow() }
+            true
+        } else {
+            false
+        }
+        finishActivity()
+        return signedOut
+    }
+
+    /**
+     * Secondary safety net during Activity.onDestroy(): only signs out when the Activity is
+     * genuinely finishing (never on configuration changes, and never when backgrounded via Home).
+     */
+    fun onActivityFinishingDestroy(
+        appContext: Context,
+        isFinishing: Boolean,
+        isChangingConfigurations: Boolean,
+        hasActiveUser: () -> Boolean,
+        signOutNow: () -> Unit,
+        stopCleanupService: () -> Unit
+    ): Boolean {
+        if (!isFinishing || isChangingConfigurations) {
+            return false
+        }
+        stopCleanupService()
+        LoginSessionPreferences.onSessionEnded(appContext)
+        if (hasActiveUser()) {
+            runCatching { signOutNow() }
+            return true
+        }
+        return false
     }
 
     internal fun enforceImmediate(
@@ -169,18 +236,16 @@ internal object ColdStartSessionGate {
         hasActiveUser: () -> Boolean,
         signOutNow: () -> Unit
     ): Boolean {
-        if (!LoginSessionPreferences.shouldPersistSessionAcrossRestarts(appContext)) {
-            if (hasActiveUser()) {
-                runCatching { signOutNow() }
-            }
-            LoginSessionPreferences.onUnrememberedColdStartCleared(appContext)
+        LoginSessionPreferences.onSessionEnded(appContext)
+        if (hasActiveUser()) {
+            runCatching { signOutNow() }
             return true
         }
         return false
     }
 
     internal fun resetForTesting() {
-        coldStartChecked.set(false)
+        activeActivityCount.set(0)
     }
 }
 
@@ -192,16 +257,16 @@ class MainActivity : ComponentActivity() {
         CrashLogger.install(this)
         CrashLogger.showIfAny(this)
 
-        // Enforce Remember Me session policy once on cold process launch before rendering UI.
+        // Never restore a prior Firebase Auth session on a fresh/cold app launch.
+        // Preserves active sessions during configuration changes or OS restoration of backgrounded tasks.
         val firebaseInitialized = FirebaseApp.getApps(applicationContext).isNotEmpty() ||
             runCatching { FirebaseApp.initializeApp(applicationContext) != null }.getOrDefault(false)
-        if (firebaseInitialized) {
-            ColdStartSessionGate.enforceOnce(
-                appContext = applicationContext,
-                hasActiveUser = { Firebase.auth.currentUser != null },
-                signOutNow = { Firebase.auth.signOut() }
-            )
-        }
+        ColdStartSessionGate.onActivityCreated(
+            appContext = applicationContext,
+            isRestoringSavedInstanceState = savedInstanceState != null,
+            hasActiveUser = { firebaseInitialized && Firebase.auth.currentUser != null },
+            signOutNow = { GoogleAuthManager.signOutForAppExit(applicationContext) }
+        )
 
         enableEdgeToEdge()
         setContent {
@@ -279,29 +344,65 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
+                    val lifecycleOwner = LocalLifecycleOwner.current
+                    DisposableEffect(lifecycleOwner, activeUser?.uid) {
+                        if (activeUser != null) {
+                            SessionCleanupService.startIfAllowed(context)
+                        } else {
+                            SessionCleanupService.stop(context)
+                        }
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_START && activeUser != null) {
+                                SessionCleanupService.startIfAllowed(context)
+                            }
+                        }
+                        lifecycleOwner.lifecycle.addObserver(observer)
+                        onDispose {
+                            lifecycleOwner.lifecycle.removeObserver(observer)
+                        }
+                    }
+
                     if (activeUser == null) {
                         LoginScreen(
                             externalErrorMessage = accessDeniedMessage,
                             onClearExternalError = { accessDeniedMessage = null }
                         )
                     } else {
+                        // Exiting the app with Back from an authenticated root screen automatically
+                        // signs out from Firebase Auth while preserving remembered username if checked.
+                        // Inner dialogs and sub-screen BackHandlers compose deeper and run first.
+                        BackHandler(enabled = true) {
+                            accessDeniedMessage = null
+                            ColdStartSessionGate.handleBackExit(
+                                appContext = context.applicationContext,
+                                hasActiveUser = { Firebase.auth.currentUser != null },
+                                signOutNow = { GoogleAuthManager.signOutForAppExit(context.applicationContext) },
+                                stopCleanupService = { SessionCleanupService.stop(context.applicationContext) },
+                                markSessionEnded = ::markSessionEnded,
+                                finishActivity = { finish() }
+                            )
+                        }
+
                         MemberVerifiedHost(
                             firebaseUser = activeUser,
                             sessionNonce = loginSessionNonce,
                             onAccessDenied = { message ->
                                 accessDeniedMessage = message
+                                SessionCleanupService.stop(context)
+                                LoginSessionPreferences.onSessionEnded(context)
                                 markSessionEnded()
                                 coroutineScope.launch {
                                     try {
                                         GoogleAuthManager.signOut(context)
                                     } catch (t: Throwable) {
                                         Log.e(TAG_ACCESS_VERIFY, "Error during access-denied sign out", t)
-                                        runCatching { Firebase.auth.signOut() }
+                                        GoogleAuthManager.signOutFirebaseImmediately()
                                     }
                                 }
                             },
                             onSignOut = {
                                 accessDeniedMessage = null
+                                SessionCleanupService.stop(context)
                                 LoginSessionPreferences.onExplicitLogout(context)
                                 markSessionEnded()
                                 coroutineScope.launch {
@@ -309,7 +410,7 @@ class MainActivity : ComponentActivity() {
                                         GoogleAuthManager.signOut(context)
                                     } catch (t: Throwable) {
                                         Log.e(TAG_ACCESS_VERIFY, "Error during sign out", t)
-                                        runCatching { Firebase.auth.signOut() }
+                                        GoogleAuthManager.signOutFirebaseImmediately()
                                     }
                                 }
                             }
@@ -329,6 +430,20 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        val firebaseInitialized = FirebaseApp.getApps(applicationContext).isNotEmpty()
+        ColdStartSessionGate.onActivityFinishingDestroy(
+            appContext = applicationContext,
+            isFinishing = isFinishing,
+            isChangingConfigurations = isChangingConfigurations,
+            hasActiveUser = { firebaseInitialized && Firebase.auth.currentUser != null },
+            signOutNow = { GoogleAuthManager.signOutForAppExit(applicationContext) },
+            stopCleanupService = { SessionCleanupService.stop(applicationContext) }
+        )
+        ColdStartSessionGate.onActivityDestroyed()
+        super.onDestroy()
     }
 }
 

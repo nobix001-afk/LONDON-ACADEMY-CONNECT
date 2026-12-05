@@ -808,13 +808,21 @@ fun LoginScreen(
                             )
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = "Remember Me",
-                            fontFamily = InterFontFamily,
-                            fontSize = 13.sp,
-                            fontWeight = FontWeight.Medium,
-                            color = DarkText
-                        )
+                        Column {
+                            Text(
+                                text = "Remember Me",
+                                fontFamily = InterFontFamily,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = DarkText
+                            )
+                            Text(
+                                text = "Remembers username only • signs out on app exit",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                color = MutedText
+                            )
+                        }
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
