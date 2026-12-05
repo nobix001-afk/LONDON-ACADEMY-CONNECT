@@ -11,7 +11,10 @@ import java.util.concurrent.TimeUnit
 
 sealed interface FunctionsCallResult<out T> {
     data class Success<T>(val data: T) : FunctionsCallResult<T>
-    data class Error(val message: String) : FunctionsCallResult<Nothing>
+    data class Error(
+        val message: String,
+        val errorCode: FirebaseFunctionsException.Code? = null
+    ) : FunctionsCallResult<Nothing>
 }
 
 data class CreatedMemberResponse(
@@ -203,13 +206,20 @@ object FunctionsClient {
             FunctionsCallResult.Success(parser(map))
         } catch (e: TimeoutCancellationException) {
             Log.e(TAG, "Callable '$functionName' timed out after 15 seconds", e)
-            FunctionsCallResult.Error("Request timed out after 15 seconds. Please check your internet connection and try again.")
+            FunctionsCallResult.Error(
+                message = "Request timed out after 15 seconds. Please check your internet connection and try again.",
+                errorCode = FirebaseFunctionsException.Code.DEADLINE_EXCEEDED
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
+            val fnCode = generateSequence(t) { it.cause }
+                .filterIsInstance<FirebaseFunctionsException>()
+                .firstOrNull()
+                ?.code
             val formatted = formatFunctionsError(functionName, t)
             Log.e(TAG, "Callable '$functionName' failed: $formatted", t)
-            FunctionsCallResult.Error(formatted)
+            FunctionsCallResult.Error(message = formatted, errorCode = fnCode)
         }
     }
 

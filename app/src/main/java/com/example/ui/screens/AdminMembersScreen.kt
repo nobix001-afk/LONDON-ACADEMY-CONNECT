@@ -230,13 +230,17 @@ fun AdminMembersSection(
     var actionError by remember { mutableStateOf<String?>(null) }
     var actionStatus by remember { mutableStateOf<String?>(null) }
     var busyMemberUid by remember { mutableStateOf<String?>(null) }
-    var ownerResetCooldownSeconds by remember { mutableIntStateOf(0) }
-    var ownerResetSentOnce by remember { mutableStateOf(false) }
+    var ownerResetCooldownSeconds by remember {
+        mutableIntStateOf(GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds())
+    }
+    var ownerResetSentOnce by remember {
+        mutableStateOf(GoogleAuthManager.hasSentOwnerPasswordReset())
+    }
 
     LaunchedEffect(ownerResetCooldownSeconds) {
         if (ownerResetCooldownSeconds > 0) {
             delay(1_000L)
-            ownerResetCooldownSeconds = (ownerResetCooldownSeconds - 1).coerceAtLeast(0)
+            ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
         }
     }
 
@@ -269,6 +273,7 @@ fun AdminMembersSection(
     var oneTimeCredentials by remember { mutableStateOf<OneTimeCredentialsPayload?>(null) }
     var resetTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
     var deleteTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
+    var showOwnerCodeResetDialog by remember { mutableStateOf(false) }
 
     fun createRepo(): FirestoreAcademyRepository {
         val dbId = runCatching { appContext.getString(R.string.firestore_database_id).trim() }.getOrDefault("")
@@ -912,12 +917,16 @@ fun AdminMembersSection(
                                         actionStatus = null
                                         busyMemberUid = member.uid
                                         coroutineScope.launch {
-                                            val resetResult = GoogleAuthManager.sendOwnerPasswordResetEmail(PERMANENT_OWNER_USERNAME)
+                                            val resetResult = GoogleAuthManager.sendOwnerPasswordResetEmail(
+                                                enteredIdentifier = PERMANENT_OWNER_USERNAME,
+                                                allowBypassCooldown = false
+                                            )
                                             resetResult.onSuccess { msg ->
                                                 ownerResetSentOnce = true
-                                                ownerResetCooldownSeconds = 30
+                                                ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
                                                 actionStatus = msg
                                             }.onFailure { err ->
+                                                ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
                                                 actionError = err.message ?: "Unable to send Owner password reset email."
                                             }
                                             busyMemberUid = null
@@ -950,8 +959,73 @@ fun AdminMembersSection(
                                         fontSize = 12.sp
                                     )
                                 }
+                                if (ownerResetSentOnce && ownerResetCooldownSeconds > 0) {
+                                    TextButton(
+                                        onClick = {
+                                            if (isRowBusy) return@TextButton
+                                            actionError = null
+                                            actionStatus = null
+                                            busyMemberUid = member.uid
+                                            coroutineScope.launch {
+                                                val resetResult = GoogleAuthManager.sendOwnerPasswordResetEmail(
+                                                    enteredIdentifier = PERMANENT_OWNER_USERNAME,
+                                                    allowBypassCooldown = true
+                                                )
+                                                resetResult.onSuccess { msg ->
+                                                    ownerResetSentOnce = true
+                                                    ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
+                                                    actionStatus = msg
+                                                }.onFailure { err ->
+                                                    ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
+                                                    actionError = err.message ?: "Unable to send Owner password reset email."
+                                                }
+                                                busyMemberUid = null
+                                            }
+                                        },
+                                        enabled = !isRowBusy,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("owner_expired_link_request_fresh_button")
+                                    ) {
+                                        Text(
+                                            text = "Link Expired or Already Used? Request Fresh Link",
+                                            fontFamily = PoppinsFontFamily,
+                                            fontWeight = FontWeight.Medium,
+                                            fontSize = 12.sp,
+                                            color = RoyalMaroon
+                                        )
+                                    }
+                                }
+                                TextButton(
+                                    onClick = {
+                                        actionError = null
+                                        actionStatus = null
+                                        showOwnerCodeResetDialog = true
+                                    },
+                                    enabled = !isRowBusy,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .heightIn(min = 48.dp)
+                                        .testTag("owner_complete_reset_in_app_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.LockReset,
+                                        contentDescription = "Complete Reset With Link",
+                                        tint = RoyalNavy,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Have the Newest Reset Link? Set Password In App",
+                                        fontFamily = PoppinsFontFamily,
+                                        fontWeight = FontWeight.Medium,
+                                        fontSize = 12.sp,
+                                        color = RoyalNavy
+                                    )
+                                }
                                 Text(
-                                    text = "Links sent to $PERMANENT_OWNER_EMAIL are single-use and expire after ~1 hour. Each new request invalidates older links—always open only the newest email in your browser.",
+                                    text = "Links sent to $PERMANENT_OWNER_EMAIL are single-use and expire after ~1 hour. Each new request invalidates older links—expand the Gmail thread and open ONLY the newest email at the bottom in your browser.",
                                     fontFamily = InterFontFamily,
                                     fontSize = 11.sp,
                                     lineHeight = 15.sp,
@@ -1147,6 +1221,163 @@ fun AdminMembersSection(
                     enabled = !isDeleting
                 ) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showOwnerCodeResetDialog) {
+        var resetLinkInput by remember { mutableStateOf("") }
+        var newPasswordInput by remember { mutableStateOf("") }
+        var confirmPasswordInput by remember { mutableStateOf("") }
+        var showPassword by remember { mutableStateOf(false) }
+        var isConfirming by remember { mutableStateOf(false) }
+        var dialogError by remember { mutableStateOf<String?>(null) }
+
+        AlertDialog(
+            onDismissRequest = { if (!isConfirming) showOwnerCodeResetDialog = false },
+            containerColor = PureWhite,
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.LockReset,
+                    contentDescription = "Complete Owner Password Reset",
+                    tint = RoyalNavy,
+                    modifier = Modifier.size(30.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Set Owner Password With Link",
+                    fontFamily = PoppinsFontFamily,
+                    fontWeight = FontWeight.Bold,
+                    color = RoyalNavy
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Paste the reset link from the newest email sent to $PERMANENT_OWNER_EMAIL and choose your new password. The link is verified strictly for $PERMANENT_OWNER_EMAIL and is only consumed when you tap Confirm.",
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        color = DarkText
+                    )
+                    OutlinedTextField(
+                        value = resetLinkInput,
+                        onValueChange = {
+                            resetLinkInput = it
+                            dialogError = null
+                        },
+                        label = { Text("Reset Link or oobCode") },
+                        singleLine = true,
+                        enabled = !isConfirming,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_owner_reset_link_input")
+                    )
+                    OutlinedTextField(
+                        value = newPasswordInput,
+                        onValueChange = {
+                            newPasswordInput = it
+                            dialogError = null
+                        },
+                        label = { Text("New Password") },
+                        supportingText = { Text("Min 8 characters with letters and numbers") },
+                        singleLine = true,
+                        enabled = !isConfirming,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        trailingIcon = {
+                            IconButton(onClick = { showPassword = !showPassword }) {
+                                Icon(
+                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                    contentDescription = if (showPassword) "Hide password" else "Show password"
+                                )
+                            }
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_owner_new_password_input")
+                    )
+                    OutlinedTextField(
+                        value = confirmPasswordInput,
+                        onValueChange = {
+                            confirmPasswordInput = it
+                            dialogError = null
+                        },
+                        label = { Text("Confirm New Password") },
+                        singleLine = true,
+                        enabled = !isConfirming,
+                        visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_owner_confirm_password_input")
+                    )
+                    if (dialogError != null) {
+                        Text(
+                            text = dialogError.orEmpty(),
+                            fontFamily = InterFontFamily,
+                            fontWeight = FontWeight.SemiBold,
+                            color = RoyalMaroon,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (isConfirming) return@Button
+                        if (resetLinkInput.isBlank()) {
+                            dialogError = "Paste the reset link or code from the newest email sent to $PERMANENT_OWNER_EMAIL."
+                            return@Button
+                        }
+                        if (newPasswordInput != confirmPasswordInput) {
+                            dialogError = "New password and confirmation do not match."
+                            return@Button
+                        }
+                        isConfirming = true
+                        dialogError = null
+                        coroutineScope.launch {
+                            val result = GoogleAuthManager.confirmOwnerPasswordReset(
+                                resetLinkOrCode = resetLinkInput,
+                                newPassword = newPasswordInput
+                            )
+                            result.onSuccess { msg ->
+                                actionStatus = msg
+                                actionError = null
+                                ownerResetCooldownSeconds = 0
+                                showOwnerCodeResetDialog = false
+                            }.onFailure { err ->
+                                ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
+                                dialogError = err.message ?: "Unable to complete password reset."
+                            }
+                            isConfirming = false
+                        }
+                    },
+                    enabled = !isConfirming,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = RoyalMaroon,
+                        contentColor = PureWhite
+                    ),
+                    modifier = Modifier.testTag("admin_owner_confirm_reset_button")
+                ) {
+                    Text(
+                        text = if (isConfirming) "Updating..." else "Confirm New Password",
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showOwnerCodeResetDialog = false },
+                    enabled = !isConfirming
+                ) {
+                    Text("Cancel", color = RoyalNavy, fontFamily = PoppinsFontFamily)
                 }
             }
         )

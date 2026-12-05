@@ -144,8 +144,12 @@ fun LoginScreen(
 
     var showPrivacyPolicy by remember { mutableStateOf(false) }
     var showOwnerRecoveryDialog by remember { mutableStateOf(false) }
-    var ownerRecoveryCooldownSeconds by remember { mutableIntStateOf(0) }
-    var ownerResetSentOnce by remember { mutableStateOf(false) }
+    var ownerRecoveryCooldownSeconds by remember {
+        mutableIntStateOf(GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds())
+    }
+    var ownerResetSentOnce by remember {
+        mutableStateOf(GoogleAuthManager.hasSentOwnerPasswordReset())
+    }
     var isCheckingUpdate by remember { mutableStateOf(false) }
     var updateStatusText by remember { mutableStateOf<String?>(null) }
     var updateStatusIsError by remember { mutableStateOf(false) }
@@ -154,10 +158,14 @@ fun LoginScreen(
     val isBusy = isGoogleSigningIn || isBrowserSigningIn || isPasswordSigningIn
     val isLockedOut = lockoutRemainingSeconds > 0
 
-    LaunchedEffect(ownerRecoveryCooldownSeconds) {
+    LaunchedEffect(ownerRecoveryCooldownSeconds, showOwnerRecoveryDialog) {
+        val actualRemaining = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
+        if (actualRemaining != ownerRecoveryCooldownSeconds) {
+            ownerRecoveryCooldownSeconds = actualRemaining
+        }
         if (ownerRecoveryCooldownSeconds > 0) {
             delay(1_000L)
-            ownerRecoveryCooldownSeconds = (ownerRecoveryCooldownSeconds - 1).coerceAtLeast(0)
+            ownerRecoveryCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
         }
     }
 
@@ -956,7 +964,16 @@ fun LoginScreen(
             hasSentResetBefore = ownerResetSentOnce,
             onResetSent = {
                 ownerResetSentOnce = true
-                ownerRecoveryCooldownSeconds = 30
+                ownerRecoveryCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
+            },
+            onCooldownCleared = {
+                ownerRecoveryCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
+            },
+            onPasswordChanged = {
+                portalUserId = PERMANENT_OWNER_USERNAME
+                portalPassword = ""
+                localErrorMessage = null
+                ownerRecoveryCooldownSeconds = 0
             },
             onDismiss = { showOwnerRecoveryDialog = false }
         )
@@ -988,16 +1005,54 @@ private fun OwnerPasswordRecoveryDialog(
     cooldownSeconds: Int,
     hasSentResetBefore: Boolean,
     onResetSent: () -> Unit,
+    onCooldownCleared: () -> Unit,
+    onPasswordChanged: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
     var identifierInput by remember { mutableStateOf(initialIdentifier) }
     var isSending by remember { mutableStateOf(false) }
+    var isConfirmingReset by remember { mutableStateOf(false) }
+    var showCodeResetSection by remember { mutableStateOf(false) }
+    var resetLinkInput by remember { mutableStateOf("") }
+    var newPasswordInput by remember { mutableStateOf("") }
+    var confirmPasswordInput by remember { mutableStateOf("") }
+    var showNewPassword by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var successMessage by remember { mutableStateOf<String?>(null) }
 
+    val isDialogBusy = isSending || isConfirmingReset
+
+    fun triggerResetRequest(allowBypassCooldown: Boolean) {
+        if (isDialogBusy) return
+        if (!allowBypassCooldown && cooldownSeconds > 0) return
+        val normalized = normalizeUsername(identifierInput)
+        if (!isPermanentOwnerIdentifier(normalized)) {
+            errorMessage = "Enter $PERMANENT_OWNER_USERNAME or $PERMANENT_OWNER_EMAIL. Other accounts must contact an Admin."
+            return
+        }
+        errorMessage = null
+        successMessage = null
+        isSending = true
+        coroutineScope.launch {
+            val result = GoogleAuthManager.sendOwnerPasswordResetEmail(
+                enteredIdentifier = normalized,
+                allowBypassCooldown = allowBypassCooldown
+            )
+            result.onSuccess { msg ->
+                successMessage = msg
+                resetLinkInput = ""
+                onResetSent()
+            }.onFailure { err ->
+                errorMessage = err.message ?: "Unable to send password reset email."
+                onCooldownCleared()
+            }
+            isSending = false
+        }
+    }
+
     AlertDialog(
-        onDismissRequest = { if (!isSending) onDismiss() },
+        onDismissRequest = { if (!isDialogBusy) onDismiss() },
         containerColor = PureWhite,
         icon = {
             Icon(
@@ -1017,7 +1072,12 @@ private fun OwnerPasswordRecoveryDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = "Enter the permanent Owner username ($PERMANENT_OWNER_USERNAME, case-insensitive) or registered email to send a fresh Firebase Authentication reset link to $PERMANENT_OWNER_EMAIL.",
                     fontFamily = InterFontFamily,
@@ -1033,8 +1093,8 @@ private fun OwnerPasswordRecoveryDialog(
                 ) {
                     Text(
                         text = "• Reset links are single-use and expire after about 1 hour.\n" +
-                            "• Requesting a new link immediately invalidates earlier reset emails—always open only the newest email in $PERMANENT_OWNER_EMAIL directly in your browser.\n" +
-                            "• If a link says expired or already used, request a fresh link below (never reuse an old link).",
+                            "• Requesting a new link immediately invalidates all earlier reset emails. In Gmail, expand the thread and open ONLY the newest email at the bottom.\n" +
+                            "• If the browser shows 'expired or already used', tap 'Link Expired? Request Fresh Link' below or paste the newest link into the in-app section.",
                         fontFamily = InterFontFamily,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
@@ -1052,7 +1112,7 @@ private fun OwnerPasswordRecoveryDialog(
                     label = { Text("Owner Username or Email", fontFamily = InterFontFamily) },
                     placeholder = { Text(PERMANENT_OWNER_USERNAME, fontFamily = InterFontFamily) },
                     singleLine = true,
-                    enabled = !isSending,
+                    enabled = !isDialogBusy,
                     shape = RoundedCornerShape(12.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = DarkText,
@@ -1070,12 +1130,234 @@ private fun OwnerPasswordRecoveryDialog(
                         .testTag("owner_recovery_identifier_input")
                 )
 
+                if (hasSentResetBefore && cooldownSeconds > 0) {
+                    OutlinedButton(
+                        onClick = { triggerResetRequest(allowBypassCooldown = true) },
+                        enabled = !isDialogBusy,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, RoyalMaroon),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalMaroon),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("owner_recovery_expired_request_fresh_button")
+                    ) {
+                        Text(
+                            text = "Link Expired or Already Used? Request Fresh Link",
+                            fontFamily = PoppinsFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 12.sp,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+
+                HorizontalDivider(color = BorderGrey)
+
+                TextButton(
+                    onClick = {
+                        showCodeResetSection = !showCodeResetSection
+                        errorMessage = null
+                    },
+                    enabled = !isDialogBusy,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("owner_recovery_toggle_code_section_button")
+                ) {
+                    Text(
+                        text = if (showCodeResetSection) {
+                            "Hide In-App Reset Link / Code Form"
+                        } else {
+                            "Have the Newest Reset Link? Set Password In App"
+                        },
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 12.sp,
+                        color = RoyalNavy,
+                        textAlign = TextAlign.Center
+                    )
+                }
+
+                if (showCodeResetSection) {
+                    Surface(
+                        color = LightGreyBg,
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, BorderGrey),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Text(
+                                text = "Copy the reset link from the newest email in $PERMANENT_OWNER_EMAIL and paste it below. The code is never used until you tap Confirm New Password.",
+                                fontFamily = InterFontFamily,
+                                fontSize = 11.sp,
+                                lineHeight = 15.sp,
+                                color = DarkText
+                            )
+
+                            OutlinedTextField(
+                                value = resetLinkInput,
+                                onValueChange = {
+                                    resetLinkInput = it
+                                    errorMessage = null
+                                },
+                                label = { Text("Reset Link or oobCode", fontFamily = InterFontFamily) },
+                                placeholder = { Text("Paste full reset link from email", fontFamily = InterFontFamily) },
+                                singleLine = true,
+                                enabled = !isDialogBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = DarkText,
+                                    unfocusedTextColor = DarkText,
+                                    focusedBorderColor = RoyalNavy,
+                                    unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                                    focusedLabelColor = RoyalNavy,
+                                    unfocusedLabelColor = DarkText,
+                                    cursorColor = RoyalNavy
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("owner_recovery_reset_link_input")
+                            )
+
+                            OutlinedTextField(
+                                value = newPasswordInput,
+                                onValueChange = {
+                                    newPasswordInput = it
+                                    errorMessage = null
+                                },
+                                label = { Text("New Password (8+ chars, letters & numbers)", fontFamily = InterFontFamily) },
+                                singleLine = true,
+                                enabled = !isDialogBusy,
+                                visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Next
+                                ),
+                                trailingIcon = {
+                                    IconButton(onClick = { showNewPassword = !showNewPassword }) {
+                                        Icon(
+                                            imageVector = if (showNewPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
+                                            contentDescription = if (showNewPassword) "Hide password" else "Show password",
+                                            tint = RoyalNavy
+                                        )
+                                    }
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = DarkText,
+                                    unfocusedTextColor = DarkText,
+                                    focusedBorderColor = RoyalNavy,
+                                    unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                                    focusedLabelColor = RoyalNavy,
+                                    unfocusedLabelColor = DarkText,
+                                    cursorColor = RoyalNavy
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("owner_recovery_new_password_input")
+                            )
+
+                            OutlinedTextField(
+                                value = confirmPasswordInput,
+                                onValueChange = {
+                                    confirmPasswordInput = it
+                                    errorMessage = null
+                                },
+                                label = { Text("Confirm New Password", fontFamily = InterFontFamily) },
+                                singleLine = true,
+                                enabled = !isDialogBusy,
+                                visualTransformation = if (showNewPassword) VisualTransformation.None else PasswordVisualTransformation(),
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Password,
+                                    imeAction = ImeAction.Done
+                                ),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedTextColor = DarkText,
+                                    unfocusedTextColor = DarkText,
+                                    focusedBorderColor = RoyalNavy,
+                                    unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
+                                    focusedLabelColor = RoyalNavy,
+                                    unfocusedLabelColor = DarkText,
+                                    cursorColor = RoyalNavy
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("owner_recovery_confirm_password_input")
+                            )
+
+                            Button(
+                                onClick = {
+                                    if (isDialogBusy) return@Button
+                                    if (resetLinkInput.isBlank()) {
+                                        errorMessage = "Paste the reset link or code from the newest email sent to $PERMANENT_OWNER_EMAIL."
+                                        return@Button
+                                    }
+                                    if (newPasswordInput != confirmPasswordInput) {
+                                        errorMessage = "New password and confirmation do not match."
+                                        return@Button
+                                    }
+                                    errorMessage = null
+                                    successMessage = null
+                                    isConfirmingReset = true
+                                    coroutineScope.launch {
+                                        val result = GoogleAuthManager.confirmOwnerPasswordReset(
+                                            resetLinkOrCode = resetLinkInput,
+                                            newPassword = newPasswordInput
+                                        )
+                                        result.onSuccess { msg ->
+                                            successMessage = msg
+                                            resetLinkInput = ""
+                                            newPasswordInput = ""
+                                            confirmPasswordInput = ""
+                                            showCodeResetSection = false
+                                            onPasswordChanged()
+                                        }.onFailure { err ->
+                                            errorMessage = err.message ?: "Unable to complete password reset."
+                                            onCooldownCleared()
+                                        }
+                                        isConfirmingReset = false
+                                    }
+                                },
+                                enabled = !isDialogBusy,
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = RoyalNavy,
+                                    contentColor = PureWhite
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("owner_recovery_confirm_new_password_button")
+                            ) {
+                                if (isConfirmingReset) {
+                                    CircularProgressIndicator(
+                                        color = PureWhite,
+                                        modifier = Modifier.size(16.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text("Updating Password...", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
+                                } else {
+                                    Text("Confirm New Password", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
+                                }
+                            }
+                        }
+                    }
+                }
+
                 if (errorMessage != null) {
                     Surface(
                         color = RoyalMaroonSoft,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("owner_recovery_error_banner")
                     ) {
                         Row(
                             modifier = Modifier.padding(10.dp),
@@ -1104,7 +1386,9 @@ private fun OwnerPasswordRecoveryDialog(
                         color = SuccessGreenTint,
                         shape = RoundedCornerShape(10.dp),
                         border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.3f)),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("owner_recovery_success_banner")
                     ) {
                         Row(
                             modifier = Modifier.padding(10.dp),
@@ -1131,28 +1415,8 @@ private fun OwnerPasswordRecoveryDialog(
         },
         confirmButton = {
             Button(
-                onClick = {
-                    if (isSending || cooldownSeconds > 0) return@Button
-                    val normalized = normalizeUsername(identifierInput)
-                    if (!isPermanentOwnerIdentifier(normalized)) {
-                        errorMessage = "Enter $PERMANENT_OWNER_USERNAME or $PERMANENT_OWNER_EMAIL. Other accounts must contact an Admin."
-                        return@Button
-                    }
-                    errorMessage = null
-                    successMessage = null
-                    isSending = true
-                    coroutineScope.launch {
-                        val result = GoogleAuthManager.sendOwnerPasswordResetEmail(normalized)
-                        result.onSuccess { msg ->
-                            successMessage = msg
-                            onResetSent()
-                        }.onFailure { err ->
-                            errorMessage = err.message ?: "Unable to send password reset email."
-                        }
-                        isSending = false
-                    }
-                },
-                enabled = !isSending && cooldownSeconds == 0,
+                onClick = { triggerResetRequest(allowBypassCooldown = false) },
+                enabled = !isDialogBusy && cooldownSeconds == 0,
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = RoyalMaroon,
@@ -1186,7 +1450,7 @@ private fun OwnerPasswordRecoveryDialog(
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                enabled = !isSending,
+                enabled = !isDialogBusy,
                 modifier = Modifier.testTag("owner_recovery_close_button")
             ) {
                 Text(
