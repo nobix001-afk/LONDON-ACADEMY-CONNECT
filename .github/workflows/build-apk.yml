@@ -118,6 +118,73 @@ jobs:
               print(f"Verified Debug keystore SHA-1 ({os.environ.get('SIGNING_SHA1')}) matches app/google-services.json.")
           PY
 
+      - name: Verify Effective google-services.json Firebase Project
+        shell: bash
+        run: |
+          set -e
+          python3 - <<'PY'
+          import json, sys
+
+          EXPECTED = {
+              "project_id": "gen-lang-client-0052716563",
+              "project_number": "718761072508",
+              "mobilesdk_app_id": "1:718761072508:android:c0c3f458acc97a647a36f9",
+              "package_name": "com.aistudio.edumanage.qnvxkp",
+          }
+
+          try:
+              with open("app/google-services.json", "r", encoding="utf-8") as f:
+                  gs = json.load(f)
+          except Exception as exc:
+              print(f"::error::Failed to parse app/google-services.json ({type(exc).__name__}). Check GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64 secrets.")
+              sys.exit(1)
+
+          if not isinstance(gs, dict):
+              print("::error::Invalid app/google-services.json structure. Expected a JSON object.")
+              sys.exit(1)
+
+          project_info = gs.get("project_info") if isinstance(gs.get("project_info"), dict) else {}
+          raw_clients = gs.get("client") if isinstance(gs.get("client"), list) else []
+          clients = [c for c in raw_clients if isinstance(c, dict)]
+
+          selected_client = {}
+          for client in clients:
+              c_info = client.get("client_info") if isinstance(client.get("client_info"), dict) else {}
+              a_info = c_info.get("android_client_info") if isinstance(c_info.get("android_client_info"), dict) else {}
+              if a_info.get("package_name") == EXPECTED["package_name"]:
+                  selected_client = client
+                  break
+          if not selected_client and clients:
+              selected_client = clients[0]
+
+          client_info = selected_client.get("client_info") if isinstance(selected_client.get("client_info"), dict) else {}
+          android_info = client_info.get("android_client_info") if isinstance(client_info.get("android_client_info"), dict) else {}
+
+          actual = {
+              "project_id": str(project_info.get("project_id") or ""),
+              "project_number": str(project_info.get("project_number") or ""),
+              "mobilesdk_app_id": str(client_info.get("mobilesdk_app_id") or ""),
+              "package_name": str(android_info.get("package_name") or ""),
+          }
+
+          for key in ("project_id", "project_number", "mobilesdk_app_id", "package_name"):
+              print(f"{key}={actual[key]}")
+
+          mismatches = [
+              f"{key} (expected '{EXPECTED[key]}', got '{actual[key]}')"
+              for key in ("project_id", "project_number", "mobilesdk_app_id", "package_name")
+              if actual[key] != EXPECTED[key]
+          ]
+
+          if mismatches:
+              print(
+                  "::error::Effective app/google-services.json does not match the expected Firebase project configuration: "
+                  + "; ".join(mismatches)
+                  + ". Update the GOOGLE_SERVICES_JSON / GOOGLE_SERVICES_JSON_BASE64 GitHub Actions secrets."
+              )
+              sys.exit(1)
+          PY
+
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v6
         with:
