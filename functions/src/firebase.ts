@@ -27,3 +27,7 @@ export function adminInvitesCol() {
 export function auditLogsCol() {
   return academyRoot().collection("audit_logs");
 }
+
+export function privateAuthStateCol() {
+  return academyRoot().collection("private_auth_state");
+}

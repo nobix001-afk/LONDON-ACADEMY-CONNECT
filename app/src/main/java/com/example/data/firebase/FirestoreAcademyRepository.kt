@@ -282,21 +282,8 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
         }
     }
 
-    /**
-     * Best-effort update to clear `mustChangePassword` on the member document after the user
-     * updates their Firebase Auth password. Failures are non-fatal when security rules restrict
-     * member self-updates.
-     */
-    suspend fun clearMustChangePasswordBestEffort(uid: String) {
-        runCatching {
-            memberDoc(uid).update(
-                mapOf(
-                    "mustChangePassword" to false,
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            ).await()
-        }
-    }
+    // mustChangePassword is strictly server-controlled and cleared exclusively via
+    // FunctionsClient.completeFirstLoginPasswordChange() after Firebase Auth updatePassword() succeeds.
 
     fun observeAcademyMember(uid: String): Flow<FirestoreAcademyMember?> =
         memberDoc(uid).snapshots().map { snapshot ->

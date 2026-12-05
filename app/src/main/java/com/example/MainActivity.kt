@@ -72,12 +72,15 @@ import com.example.data.AppUpdateInfo
 import com.example.data.LoginSessionPreferences
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
+import com.example.data.firebase.FunctionsCallResult
+import com.example.data.firebase.FunctionsClient
 import com.example.data.firebase.GoogleAuthManager
 import com.example.data.firebase.MemberVerificationOutcome
 import com.example.data.firebase.SessionCleanupService
 import com.example.data.firebase.authStateFlow
 import java.util.concurrent.atomic.AtomicInteger
 import com.example.data.repository.EduRepository
+import kotlinx.coroutines.tasks.await
 import com.example.ui.components.AppUpdateDialog
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -120,24 +123,6 @@ private sealed interface MemberGateState {
     data class Error(val title: String, val reason: String) : MemberGateState
     data class RequirePasswordChange(val member: FirestoreAcademyMember) : MemberGateState
     data class Authorized(val member: FirestoreAcademyMember) : MemberGateState
-}
-
-private object PasswordChangeTracker {
-    private const val PREFS_NAME = "la_password_change_tracker"
-
-    private fun key(uid: String) = "pw_changed_at_$uid"
-
-    fun isCompletedFor(context: Context, uid: String, memberUpdatedAtMillis: Long): Boolean {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val completedAt = prefs.getLong(key(uid), 0L)
-        if (completedAt <= 0L) return false
-        return completedAt >= memberUpdatedAtMillis
-    }
-
-    fun markCompleted(context: Context, uid: String) {
-        val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit().putLong(key(uid), System.currentTimeMillis()).apply()
-    }
 }
 
 private fun createAcademyFirestore(appContext: Context): FirebaseFirestore {
@@ -482,16 +467,9 @@ private fun MemberVerifiedHost(
             when (outcome) {
                 is MemberVerificationOutcome.Active -> {
                     val member = outcome.member
-                    val serverMustChange = member.mustChangePassword || claimMustChange
-                    val alreadyCompletedLocally = runCatching {
-                        PasswordChangeTracker.isCompletedFor(
-                            context = appContext,
-                            uid = firebaseUser.uid,
-                            memberUpdatedAtMillis = member.updatedAtMillis
-                        )
-                    }.getOrDefault(false)
-
-                    gateState = if (serverMustChange && !alreadyCompletedLocally) {
+                    // Strictly check trusted server-controlled mustChangePassword flag.
+                    // Applies to ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT; exempts permanent OWNER.
+                    gateState = if (member.requiresMandatoryPasswordChange(claimMustChange)) {
                         MemberGateState.RequirePasswordChange(member)
                     } else {
                         MemberGateState.Authorized(member.copy(mustChangePassword = false))
@@ -597,20 +575,54 @@ private fun MemberVerifiedHost(
                 onPasswordUpdated = {
                     try {
                         withTimeout(ACCESS_VERIFICATION_TIMEOUT_MS) {
-                            val firestoreRepo = FirestoreAcademyRepository(createAcademyFirestore(appContext))
-                            firestoreRepo.clearMustChangePasswordBestEffort(firebaseUser.uid)
+                            // Trusted server-side operation verifies Firebase Auth password changed
+                            // and clears mustChangePassword on custom claims & Firestore.
+                            when (val serverResult = FunctionsClient.completeFirstLoginPasswordChange()) {
+                                is FunctionsCallResult.Error -> {
+                                    Result.failure(IllegalStateException(serverResult.message))
+                                }
+                                is FunctionsCallResult.Success -> {
+                                    // Refresh ID token so cleared custom claim takes effect immediately
+                                    firebaseUser.getIdToken(true).await()
+                                    val firestoreRepo = FirestoreAcademyRepository(createAcademyFirestore(appContext))
+                                    when (val refreshed = firestoreRepo.verifyOrBootstrapAcademyMember(firebaseUser)) {
+                                        is MemberVerificationOutcome.Active -> {
+                                            val claimStillPending = GoogleAuthManager.hasMustChangePasswordClaim(firebaseUser)
+                                            if (refreshed.member.requiresMandatoryPasswordChange(claimStillPending)) {
+                                                Result.failure(
+                                                    IllegalStateException("Server still requires a password change before dashboard access. Please try again.")
+                                                )
+                                            } else {
+                                                gateState = MemberGateState.Authorized(
+                                                    refreshed.member.copy(mustChangePassword = false)
+                                                )
+                                                Result.success(Unit)
+                                            }
+                                        }
+                                        is MemberVerificationOutcome.Failure -> {
+                                            Result.failure(IllegalStateException(refreshed.reason))
+                                        }
+                                        else -> {
+                                            onAccessDenied("Access denied. Contact your Admin.")
+                                            Result.failure(IllegalStateException("Access denied. Contact your Admin."))
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } catch (e: TimeoutCancellationException) {
-                        Log.e(TAG_ACCESS_VERIFY, "Clearing mustChangePassword flag timed out after 15s", e)
+                        Log.e(TAG_ACCESS_VERIFY, "Server password-change completion timed out after 15s", e)
+                        Result.failure(
+                            IllegalStateException("Confirming password update with server timed out after 15 seconds. Please try again.")
+                        )
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
-                        Log.e(TAG_ACCESS_VERIFY, "Best-effort clearMustChangePassword failed", t)
+                        Log.e(TAG_ACCESS_VERIFY, "Trusted completeFirstLoginPasswordChange failed", t)
+                        Result.failure(
+                            IllegalStateException(t.localizedMessage ?: "Unable to verify password update with server. Please try again.")
+                        )
                     }
-                    runCatching {
-                        PasswordChangeTracker.markCompleted(appContext, firebaseUser.uid)
-                    }
-                    gateState = MemberGateState.Authorized(state.member.copy(mustChangePassword = false))
                 },
                 onSignOut = onSignOut
             )

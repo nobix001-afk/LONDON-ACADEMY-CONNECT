@@ -9,6 +9,13 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.data.AppDatabase
 import com.example.data.AppMediaStorage
 import com.example.data.PasswordHasher
+import com.example.data.firebase.FirestoreAcademyMember
+import com.example.data.firebase.LEGACY_OWNER_USERNAME
+import com.example.data.firebase.PERMANENT_OWNER_DISPLAY_NAME
+import com.example.data.firebase.PERMANENT_OWNER_EMAIL
+import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.isPermanentOwnerIdentifier
+import com.example.data.firebase.normalizeUsername
 import com.example.data.firebase.toFirestoreDoc
 import com.example.data.model.EmployeeAttendanceEntity
 import com.example.data.model.EmployeeEntity
@@ -215,4 +222,136 @@ class SecurityHardeningTest {
         assertEquals(50.0, OfficeSettingsEntity.clampRadius(50.0), 0.001)
         assertEquals(50.0, OfficeSettingsEntity.clampRadius(120.0), 0.001)
     }
+
+    @Test
+    fun `account creation permission matrix matches exact rules for OWNER ADMIN SUB_ADMIN TEACHER STAFF and STUDENT`() {
+        val owner = FirestoreAcademyMember(
+            uid = "h0e9Ei4q5GRb8hEarHmWhptnlBw1",
+            role = "OWNER",
+            isActive = true,
+            email = PERMANENT_OWNER_EMAIL,
+            portalUserId = PERMANENT_OWNER_USERNAME,
+            displayName = PERMANENT_OWNER_DISPLAY_NAME
+        )
+        val admin = FirestoreAcademyMember(
+            uid = "admin_1",
+            role = "ADMIN",
+            isActive = true,
+            email = "admin1@gmail.com",
+            displayName = "Admin One"
+        )
+        val subAdmin = FirestoreAcademyMember(
+            uid = "subadmin_1",
+            role = "SUB_ADMIN",
+            isActive = true,
+            email = "sub1@portal.londonacademy.internal",
+            portalUserId = "sub1",
+            displayName = "Sub Admin"
+        )
+        val teacher = FirestoreAcademyMember(uid = "t1", role = "TEACHER", isActive = true, portalUserId = "teacher1")
+        val staff = FirestoreAcademyMember(uid = "s1", role = "STAFF", isActive = true, portalUserId = "staff1")
+        val student = FirestoreAcademyMember(uid = "stu1", role = "STUDENT", isActive = true, portalUserId = "student1")
+        val inactiveAdmin = admin.copy(isActive = false)
+
+        val expectedAdminRoles = listOf("ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
+        val expectedSubAdminRoles = listOf("TEACHER", "STAFF", "STUDENT")
+
+        // 1. Admin Main Account (OWNER)
+        assertEquals(expectedAdminRoles, owner.allowedCreatableRoles())
+        assertFalse("Nobody can create another OWNER", owner.canCreateRole("OWNER"))
+        assertTrue(owner.canManageAdminMember())
+
+        // 2. ADMIN
+        assertEquals(expectedAdminRoles, admin.allowedCreatableRoles())
+        assertFalse("ADMIN cannot create OWNER", admin.canCreateRole("OWNER"))
+        assertTrue(admin.canCreateRole("ADMIN"))
+        assertTrue(admin.canManageAdminMember())
+        assertFalse("ADMIN cannot modify permanent OWNER", admin.canEditPermissionsFor(owner))
+
+        // 3. SUB_ADMIN
+        assertEquals(expectedSubAdminRoles, subAdmin.allowedCreatableRoles())
+        assertTrue(subAdmin.canCreateRole("TEACHER"))
+        assertTrue(subAdmin.canCreateRole("STAFF"))
+        assertTrue(subAdmin.canCreateRole("STUDENT"))
+        assertFalse("SUB_ADMIN cannot create ADMIN", subAdmin.canCreateRole("ADMIN"))
+        assertFalse("SUB_ADMIN cannot create SUB_ADMIN", subAdmin.canCreateRole("SUB_ADMIN"))
+        assertFalse("SUB_ADMIN cannot create OWNER", subAdmin.canCreateRole("OWNER"))
+        assertFalse("SUB_ADMIN cannot manage admin members", subAdmin.canManageAdminMember())
+
+        // 4. TEACHER, STAFF, STUDENT & inactive accounts
+        listOf(teacher, staff, student, inactiveAdmin).forEach { member ->
+            assertTrue("Role ${member.role} (active=${member.isActive}) must create zero accounts", member.allowedCreatableRoles().isEmpty())
+            assertFalse(member.canAccessAccountCreation())
+            assertFalse(member.canManageAdminMember())
+            listOf("OWNER", "ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT").forEach { target ->
+                assertFalse(member.canCreateRole(target))
+            }
+        }
+    }
+
+    @Test
+    fun `username normalization and permanent OWNER identifiers block case-insensitive hijacking`() {
+        assertEquals("teacher1", normalizeUsername("  Teacher1  "))
+        assertEquals(normalizeUsername("STUDENT101"), normalizeUsername("student101"))
+
+        listOf(
+            PERMANENT_OWNER_USERNAME,
+            "ADMINLA000",
+            "Adminla000",
+            "  adminla000 ",
+            LEGACY_OWNER_USERNAME,
+            "OWNERLA000",
+            "Ownerla000",
+            PERMANENT_OWNER_EMAIL,
+            "NOBIX001@GMAIL.COM"
+        ).forEach { reserved ->
+            assertTrue("Reserved identifier '$reserved' must be blocked", isPermanentOwnerIdentifier(reserved))
+        }
+        assertFalse(isPermanentOwnerIdentifier("teacher1"))
+        assertFalse(isPermanentOwnerIdentifier("adminla001"))
+    }
+
+    @Test
+    fun `first-time login mandatory password change applies to ADMIN SUB_ADMIN TEACHER STAFF STUDENT and never OWNER`() {
+        val owner = FirestoreAcademyMember(
+            uid = "h0e9Ei4q5GRb8hEarHmWhptnlBw1",
+            role = "OWNER",
+            isActive = true,
+            email = PERMANENT_OWNER_EMAIL,
+            portalUserId = PERMANENT_OWNER_USERNAME,
+            displayName = PERMANENT_OWNER_DISPLAY_NAME,
+            mustChangePassword = true
+        )
+        // Permanent Admin Main Account (OWNER) is ALWAYS exempt even if a stale flag or claim were present
+        assertFalse(owner.requiresMandatoryPasswordChange(hasMustChangeClaim = false))
+        assertFalse(owner.requiresMandatoryPasswordChange(hasMustChangeClaim = true))
+
+        listOf("ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT").forEach { role ->
+            val pendingDoc = FirestoreAcademyMember(
+                uid = "uid_$role",
+                role = role,
+                isActive = true,
+                portalUserId = "user_${role.lowercase()}",
+                mustChangePassword = true
+            )
+            val pendingClaimOnly = pendingDoc.copy(mustChangePassword = false)
+            val completed = pendingDoc.copy(mustChangePassword = false)
+
+            assertTrue("$role with mustChangePassword=true must be gated", pendingDoc.requiresMandatoryPasswordChange(false))
+            assertTrue("$role with claim mustChangePassword=true must be gated", pendingClaimOnly.requiresMandatoryPasswordChange(true))
+            assertFalse("$role after server-cleared mustChangePassword=false can enter dashboard", completed.requiresMandatoryPasswordChange(false))
+        }
+    }
+
+    @Test
+    fun `first-login new password validator checks match and Firebase password strength`() {
+        assertNotNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("", ""))
+        assertNotNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("StrongPass9", "Mismatch9"))
+        assertNotNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("Abc123", "Abc123"))
+        assertNotNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("onlyletters", "onlyletters"))
+        assertNotNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("12345678", "12345678"))
+        assertNotNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("Bad Pass1", "Bad Pass1"))
+        assertNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("Academy#2026", "Academy#2026"))
+    }
 }
+

@@ -452,6 +452,88 @@ object GoogleAuthManager {
         }
     }
 
+    /**
+     * Validates the two-field mandatory first-login password change form against
+     * Firebase Authentication and academy password policy requirements.
+     */
+    fun validateFirstLoginNewPassword(
+        newPassword: String,
+        confirmPassword: String
+    ): String? {
+        if (newPassword.isEmpty() || confirmPassword.isEmpty()) {
+            return "Please enter and confirm your new password."
+        }
+        if (newPassword != confirmPassword) {
+            return "New Password and Confirm New Password do not match."
+        }
+        if (newPassword.length < 8) {
+            return "New password must be at least 8 characters long."
+        }
+        if (newPassword.length > 128) {
+            return "New password must be 128 characters or fewer."
+        }
+        if (newPassword.any { it.isWhitespace() }) {
+            return "New password cannot contain spaces."
+        }
+        if (!newPassword.any { it.isLetter() } || !newPassword.any { it.isDigit() }) {
+            return "New password must include both letters and numbers."
+        }
+        return null
+    }
+
+    /**
+     * Updates the freshly authenticated user's Firebase Authentication password during
+     * mandatory first-time login (2-field flow: New Password + Confirm New Password).
+     * Never logs or persists passwords.
+     */
+    suspend fun updateFirstLoginPassword(
+        newPassword: String,
+        confirmPassword: String
+    ): Result<Unit> {
+        val validationError = validateFirstLoginNewPassword(newPassword, confirmPassword)
+        if (validationError != null) {
+            return Result.failure(IllegalArgumentException(validationError))
+        }
+
+        val user = Firebase.auth.currentUser
+            ?: return Result.failure(IllegalStateException("No authenticated user found. Please sign in again."))
+
+        return try {
+            withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
+                user.updatePassword(newPassword).await()
+                runCatching { user.getIdToken(true).await() }
+            }
+            Result.success(Unit)
+        } catch (_: TimeoutCancellationException) {
+            Log.w(TAG, "First-login password update timed out after 15s")
+            Result.failure(
+                IllegalStateException("Password update timed out after 15 seconds. Please check your internet connection and try again.")
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: FirebaseAuthException) {
+            Log.w(TAG, "First-login password update failed (${e.errorCode})")
+            val msg = when (e.errorCode) {
+                "ERROR_REQUIRES_RECENT_LOGIN" ->
+                    "Your sign-in session is no longer recent. Please tap Sign Out and sign in again to set your new password."
+                "ERROR_WEAK_PASSWORD" ->
+                    "Password does not meet Firebase security requirements. Choose at least 8 characters with letters and numbers."
+                "ERROR_NETWORK_REQUEST_FAILED" ->
+                    "Network error. Please check your internet connection and try again."
+                "ERROR_USER_DISABLED" ->
+                    "Your account has been deactivated. Contact your Admin."
+                else -> {
+                    val detail = sanitizeFirebaseErrorDetail(e.message, "", newPassword)
+                    "Could not update password (${e.errorCode}): $detail"
+                }
+            }
+            Result.failure(IllegalStateException(msg))
+        } catch (t: Throwable) {
+            Log.e(TAG, "First-login password update error: ${t.javaClass.simpleName}")
+            Result.failure(IllegalStateException("Could not update password. Please try again."))
+        }
+    }
+
     suspend fun updateCurrentUserPassword(
         currentPassword: String,
         newPassword: String

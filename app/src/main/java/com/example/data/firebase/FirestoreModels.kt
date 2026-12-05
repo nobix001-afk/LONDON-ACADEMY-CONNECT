@@ -106,7 +106,7 @@ data class FirestoreSubAdminPermissions(
 
     companion object {
         fun defaultForAdmin(): FirestoreSubAdminPermissions = FirestoreSubAdminPermissions(
-            canCreateAdmins = false,
+            canCreateAdmins = true,
             canCreateSubAdmins = true,
             canCreateTeachers = true,
             canCreateStaff = true,
@@ -119,8 +119,8 @@ data class FirestoreSubAdminPermissions(
         fun defaultForSubAdmin(): FirestoreSubAdminPermissions = FirestoreSubAdminPermissions(
             canCreateAdmins = false,
             canCreateSubAdmins = false,
-            canCreateTeachers = false,
-            canCreateStaff = false,
+            canCreateTeachers = true,
+            canCreateStaff = true,
             canCreateStudents = true,
             canEditStudents = false,
             canViewFees = false,
@@ -166,10 +166,19 @@ data class FirestoreAcademyMember(
             isPermanentOwnerIdentifier(portalUserId)
 
     /**
+     * Mandatory first-login password change applies strictly to ADMIN, SUB_ADMIN,
+     * TEACHER, STAFF, and STUDENT. Permanent Admin Main Account (OWNER) is exempt.
+     */
+    fun requiresMandatoryPasswordChange(hasMustChangeClaim: Boolean = false): Boolean {
+        if (isPermanentOwnerAccount) return false
+        return mustChangePassword || hasMustChangeClaim
+    }
+
+    /**
      * Exact list of account roles this member is permitted to create.
-     * - OWNER: ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never another OWNER).
-     * - ADMIN: only roles explicitly enabled in assigned permissions.
-     * - SUB_ADMIN: only TEACHER, STAFF, STUDENT explicitly enabled in assigned permissions (never ADMIN or SUB_ADMIN).
+     * - OWNER (Admin Main Account): ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never another OWNER).
+     * - ADMIN: ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never OWNER).
+     * - SUB_ADMIN: TEACHER, STAFF, STUDENT only (never OWNER, ADMIN, or SUB_ADMIN).
      * - TEACHER, STAFF, STUDENT, or inactive accounts: empty list.
      */
     fun allowedCreatableRoles(): List<String> {
@@ -177,11 +186,9 @@ data class FirestoreAcademyMember(
         if (isPermanentOwnerAccount) {
             return listOf("ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
         }
-        val upperRole = role.trim().uppercase()
-        val perms = permissions ?: return emptyList()
-        return when (upperRole) {
-            "ADMIN" -> perms.enabledCreationRoles("ADMIN")
-            "SUB_ADMIN" -> perms.enabledCreationRoles("SUB_ADMIN")
+        return when (role.trim().uppercase()) {
+            "ADMIN" -> listOf("ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
+            "SUB_ADMIN" -> listOf("TEACHER", "STAFF", "STUDENT")
             else -> emptyList()
         }
     }
@@ -198,14 +205,11 @@ data class FirestoreAcademyMember(
         if (!isActive || target.uid == uid || target.isPermanentOwnerAccount) return false
         val targetRole = target.role.trim().uppercase()
         if (targetRole != "ADMIN" && targetRole != "SUB_ADMIN") return false
-        if (isPermanentOwnerAccount) return true
-        return role.equals("ADMIN", ignoreCase = true) &&
-            targetRole == "SUB_ADMIN" &&
-            permissions?.canCreateSubAdmins == true
+        return isPermanentOwnerAccount || role.equals("ADMIN", ignoreCase = true)
     }
 
     fun canManageAdminMember(): Boolean =
-        isActive && (isPermanentOwnerAccount || (role.equals("ADMIN", ignoreCase = true) && permissions?.canCreateAdmins == true))
+        isActive && (isPermanentOwnerAccount || role.equals("ADMIN", ignoreCase = true))
 
     companion object {
         val VALID_ROLES = setOf("OWNER", "ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")

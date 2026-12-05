@@ -475,7 +475,6 @@ class EduViewModel(
 
     fun createAdditionalAdmin(
         userId: String,
-        password: String = "",
         name: String,
         contactNo: String,
         email: String,
@@ -484,27 +483,42 @@ class EduViewModel(
         val actor = _currentUser.value
         val canCreateAdmins = authenticatedMember?.canCreateRole("ADMIN") == true
         if (actor == null || actor.role != UserRole.ADMIN || !canCreateAdmins) {
-            val msg = "Only Admin Main Account or an Admin with 'Create Admins' permission can create new Administrator accounts."
+            val msg = "Only Admin Main Account or an active Admin can create new Administrator accounts."
             showMessage(msg, isError = true)
             onResult(false, msg)
             return
         }
         viewModelScope.launch {
-            val result = repository.createAdditionalAdmin(
-                actorAdminId = actor.userId,
-                userId = userId,
-                name = name,
-                contactNo = contactNo,
-                email = email
-            )
-            result.onSuccess { createdAdmin ->
-                val msg = "Administrator profile '${createdAdmin.name}' (${createdAdmin.userId}) saved. Manage Firebase Auth access in the Members tab."
-                showMessage(msg)
-                onResult(true, msg)
-            }.onFailure { err ->
-                val msg = err.message ?: "Unable to create administrator profile."
-                showMessage(msg, isError = true)
-                onResult(false, msg)
+            val cleanId = com.example.data.firebase.normalizeUsername(userId)
+            val cleanName = name.trim()
+            val defaultAdminPerms = com.example.data.firebase.FirestoreSubAdminPermissions
+                .defaultForAdmin()
+                .toServerMap("ADMIN")
+            when (
+                val serverResult = com.example.data.firebase.FunctionsClient.createMember(
+                    role = "ADMIN",
+                    portalUserId = cleanId,
+                    displayName = cleanName,
+                    permissions = defaultAdminPerms
+                )
+            ) {
+                is com.example.data.firebase.FunctionsCallResult.Error -> {
+                    showMessage(serverResult.message, isError = true)
+                    onResult(false, serverResult.message)
+                }
+                is com.example.data.firebase.FunctionsCallResult.Success -> {
+                    // Cache non-secret profile locally (no password stored locally)
+                    repository.createAdditionalAdmin(
+                        actorAdminId = actor.userId,
+                        userId = serverResult.data.portalUserId,
+                        name = serverResult.data.displayName,
+                        contactNo = contactNo,
+                        email = email
+                    )
+                    val msg = "Administrator '${serverResult.data.displayName}' (${serverResult.data.portalUserId}) created. They must change the temporary password on first login."
+                    showMessage(msg)
+                    onResult(true, msg)
+                }
             }
         }
     }
@@ -516,7 +530,7 @@ class EduViewModel(
         val actor = _currentUser.value
         val canManageAdmins = authenticatedMember?.canCreateRole("ADMIN") == true
         if (actor == null || actor.role != UserRole.ADMIN || !canManageAdmins) {
-            val msg = "Only Admin Main Account or an Admin with 'Create Admins' permission can remove another Administrator."
+            val msg = "Only Admin Main Account or an active Admin can remove another Administrator."
             showMessage(msg, isError = true)
             onResult(false, msg)
             return

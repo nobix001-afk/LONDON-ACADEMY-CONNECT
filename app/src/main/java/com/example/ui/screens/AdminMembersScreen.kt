@@ -67,36 +67,15 @@ import kotlinx.coroutines.withTimeout
 import java.security.SecureRandom
 
 private const val TAG_ADMIN_MEMBERS = "AdminMembersScreen"
-private val CREATABLE_PORTAL_ROLES = listOf("SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
-private val PASSWORD_RESETTABLE_ROLES = setOf("SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
+private val PASSWORD_RESETTABLE_ROLES = setOf("ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
 
-internal data class OneTimeCredentialsPayload(
+internal data class AccountCreatedConfirmationPayload(
     val title: String,
     val displayName: String,
     val role: String,
     val loginId: String,
-    val temporaryPassword: String
+    val notice: String
 )
-
-internal fun generateTemporaryPassword(): String {
-    val letters = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz"
-    val digits = "23456789"
-    val all = letters + digits
-    val random = SecureRandom()
-    val chars = mutableListOf<Char>()
-    chars.add(letters[random.nextInt(letters.length)])
-    chars.add(digits[random.nextInt(digits.length)])
-    repeat(8) {
-        chars.add(all[random.nextInt(all.length)])
-    }
-    for (i in chars.lastIndex downTo 1) {
-        val j = random.nextInt(i + 1)
-        val tmp = chars[i]
-        chars[i] = chars[j]
-        chars[j] = tmp
-    }
-    return chars.joinToString("")
-}
 
 internal fun copyTextToClipboard(context: Context, label: String, text: String): Boolean {
     return runCatching {
@@ -107,8 +86,8 @@ internal fun copyTextToClipboard(context: Context, label: String, text: String):
 }
 
 @Composable
-internal fun OneTimePasswordDialog(
-    payload: OneTimeCredentialsPayload,
+internal fun AccountCreatedConfirmationDialog(
+    payload: AccountCreatedConfirmationPayload,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -133,7 +112,7 @@ internal fun OneTimePasswordDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Copy and share this temporary password now. It is shown only once and will not be displayed again.",
+                    text = payload.notice,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -154,51 +133,45 @@ internal fun OneTimePasswordDialog(
                         )
                         Text(
                             text = "Login ID: ${payload.loginId}",
-                            fontSize = 13.sp,
-                            fontFamily = FontFamily.Monospace
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            fontFamily = FontFamily.Monospace,
+                            color = PrimaryBlue,
+                            modifier = Modifier.testTag("created_member_login_id_text")
                         )
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text(
-                            text = "Temporary Password:",
+                            text = "First-Login Security",
                             fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = payload.temporaryPassword,
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.Bold,
-                            fontFamily = FontFamily.Monospace,
-                            color = PrimaryBlue,
-                            modifier = Modifier.testTag("one_time_temp_password_text")
+                            text = "Assigned the academy's server-configured temporary password. This member must set a new personal password immediately upon first sign-in.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
 
-                Text(
-                    text = "The member will be forced to set a new password on their next sign-in.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
                 OutlinedButton(
                     onClick = {
-                        val copyBlock = "Login ID: ${payload.loginId}\nTemporary Password: ${payload.temporaryPassword}"
-                        copied = copyTextToClipboard(context, "Temporary Credentials", copyBlock)
+                        copied = copyTextToClipboard(context, "Member Login ID", payload.loginId)
                     },
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .testTag("copy_temp_password_button"),
+                        .testTag("copy_created_login_id_button"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
                     Icon(
                         imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy temporary password",
+                        contentDescription = "Copy Login ID",
                         modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (copied) "Copied Credentials" else "Copy ID & Password",
+                        text = if (copied) "Copied Login ID" else "Copy Login ID",
                         fontWeight = FontWeight.SemiBold
                     )
                 }
@@ -207,7 +180,7 @@ internal fun OneTimePasswordDialog(
         confirmButton = {
             Button(
                 onClick = onDismiss,
-                modifier = Modifier.testTag("one_time_password_done_button")
+                modifier = Modifier.testTag("account_created_done_button")
             ) {
                 Text("Done", fontWeight = FontWeight.Bold)
             }
@@ -249,8 +222,9 @@ fun AdminMembersSection(
         members.firstOrNull { it.uid == currentUid } ?: currentMember
     }
     val allowedRoles = remember(effectiveMember) {
-        effectiveMember?.allowedCreatableRoles() ?: CREATABLE_PORTAL_ROLES
+        effectiveMember?.allowedCreatableRoles() ?: emptyList()
     }
+    val canManageMembers = effectiveMember?.canManageAdminMember() == true
 
     // Create Member form state
     var selectedRole by remember(allowedRoles) {
@@ -263,15 +237,12 @@ fun AdminMembersSection(
         )
     }
     var loginId by remember { mutableStateOf("") }
-    var adminEmail by remember { mutableStateOf("") }
     var fullName by remember { mutableStateOf("") }
-    var tempPassword by remember { mutableStateOf("") }
-    var showTempPassword by remember { mutableStateOf(false) }
     var isCreating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
 
     // Dialog states
-    var oneTimeCredentials by remember { mutableStateOf<OneTimeCredentialsPayload?>(null) }
+    var createdConfirmation by remember { mutableStateOf<AccountCreatedConfirmationPayload?>(null) }
     var resetTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
     var deleteTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
     var showOwnerCodeResetDialog by remember { mutableStateOf(false) }
@@ -340,57 +311,18 @@ fun AdminMembersSection(
             return
         }
         val cleanName = fullName.trim()
-        val isCreatingGoogleAdmin = selectedRole == "ADMIN"
-
-        if (isCreatingGoogleAdmin) {
-            val cleanEmail = normalizeUsername(adminEmail)
-            if (cleanEmail.isBlank() || !cleanEmail.contains("@") || cleanName.isBlank()) {
-                createError = "Please enter a valid Google Email and Full Name for the Admin account."
-                return
-            }
-            if (isPermanentOwnerIdentifier(cleanEmail)) {
-                createError = "Account '$PERMANENT_OWNER_EMAIL' is reserved for Admin Main Account."
-                return
-            }
-
-            createError = null
-            actionError = null
-            actionStatus = null
-            isCreating = true
-
-            coroutineScope.launch {
-                val defaultAdminPerms = FirestoreSubAdminPermissions.defaultForAdmin().toServerMap("ADMIN")
-                when (
-                    val result = FunctionsClient.createMember(
-                        role = "ADMIN",
-                        displayName = cleanName,
-                        email = cleanEmail,
-                        permissions = defaultAdminPerms
-                    )
-                ) {
-                    is FunctionsCallResult.Success -> {
-                        adminEmail = ""
-                        fullName = ""
-                        actionStatus = "Admin invite created for $cleanEmail. They can now sign in with Google."
-                    }
-                    is FunctionsCallResult.Error -> {
-                        createError = result.message
-                    }
-                }
-                isCreating = false
-            }
-            return
-        }
-
         val cleanId = normalizeUsername(loginId)
-        val submittedPassword = tempPassword
 
-        if (cleanId.isBlank() || cleanName.isBlank() || submittedPassword.isBlank()) {
-            createError = "Please enter Login ID, Full Name, and Temporary Password."
+        if (cleanId.isBlank() || cleanName.isBlank()) {
+            createError = "Please enter both Login ID and Full Name."
             return
         }
         if (isPermanentOwnerIdentifier(cleanId)) {
             createError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
+            return
+        }
+        if (members.any { normalizeUsername(it.portalUserId) == cleanId }) {
+            createError = "Username '$cleanId' is already in use. Usernames are case-insensitive."
             return
         }
 
@@ -400,10 +332,10 @@ fun AdminMembersSection(
         isCreating = true
 
         coroutineScope.launch {
-            val permissions = if (selectedRole == "SUB_ADMIN") {
-                FirestoreSubAdminPermissions.defaultForSubAdmin().toServerMap("SUB_ADMIN")
-            } else {
-                null
+            val permissions = when (selectedRole) {
+                "ADMIN" -> FirestoreSubAdminPermissions.defaultForAdmin().toServerMap("ADMIN")
+                "SUB_ADMIN" -> FirestoreSubAdminPermissions.defaultForSubAdmin().toServerMap("SUB_ADMIN")
+                else -> null
             }
 
             when (
@@ -411,7 +343,6 @@ fun AdminMembersSection(
                     role = selectedRole,
                     portalUserId = cleanId,
                     displayName = cleanName,
-                    password = submittedPassword,
                     permissions = permissions
                 )
             ) {
@@ -419,14 +350,12 @@ fun AdminMembersSection(
                     val created = result.data
                     loginId = ""
                     fullName = ""
-                    tempPassword = ""
-                    showTempPassword = false
-                    oneTimeCredentials = OneTimeCredentialsPayload(
-                        title = "Member Created",
+                    createdConfirmation = AccountCreatedConfirmationPayload(
+                        title = "Account Created",
                         displayName = created.displayName,
                         role = created.role,
                         loginId = created.portalUserId,
-                        temporaryPassword = submittedPassword
+                        notice = "Share the Login ID below with the new member. They must sign in with the academy temporary password and set their own password on first login."
                     )
                 }
                 is FunctionsCallResult.Error -> {
@@ -435,6 +364,50 @@ fun AdminMembersSection(
             }
             isCreating = false
         }
+    }
+
+    if (effectiveMember != null && !canManageMembers) {
+        Box(
+            modifier = modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp)
+                    .testTag("members_access_denied_card"),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                border = BorderStroke(1.dp, BorderGrey)
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = "Access Restricted",
+                        tint = RoyalMaroon,
+                        modifier = Modifier.size(32.dp)
+                    )
+                    Text(
+                        text = "Account Management Restricted",
+                        style = AcademyTextStyles.SectionHeading,
+                        color = RoyalNavy
+                    )
+                    Text(
+                        text = "Only Admin Main Account and active Admin accounts can access full member management.",
+                        fontFamily = InterFontFamily,
+                        fontSize = 13.sp,
+                        color = MutedText
+                    )
+                }
+            }
+        }
+        return
     }
 
     LazyColumn(
@@ -446,7 +419,6 @@ fun AdminMembersSection(
         // Create Member Form Card (shown only if caller has at least one creatable role)
         if (allowedRoles.isNotEmpty()) {
             item {
-                val isGoogleAdminRole = selectedRole == "ADMIN"
                 Card(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -477,7 +449,7 @@ fun AdminMembersSection(
                                     color = RoyalNavy
                                 )
                                 Text(
-                                    text = "Provision authorized accounts via Cloud Functions",
+                                    text = "Server assigns the temporary password and requires a password change on first login",
                                     fontFamily = InterFontFamily,
                                     fontSize = 12.sp,
                                     color = MutedText
@@ -524,47 +496,35 @@ fun AdminMembersSection(
                             }
                         }
 
-                        if (isGoogleAdminRole) {
-                            OutlinedTextField(
-                                value = adminEmail,
-                                onValueChange = {
-                                    adminEmail = it
-                                    createError = null
-                                },
-                                label = { Text("Admin Google Email") },
-                                placeholder = { Text("e.g. principal@gmail.com") },
-                                singleLine = true,
-                                enabled = !isCreating,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Email,
-                                    imeAction = ImeAction.Next
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_member_admin_email_input")
-                            )
-                        } else {
-                            OutlinedTextField(
-                                value = loginId,
-                                onValueChange = {
-                                    loginId = it
-                                    createError = null
-                                },
-                                label = { Text("Login ID") },
-                                placeholder = { Text("e.g. student101 or teacher1") },
-                                singleLine = true,
-                                enabled = !isCreating,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Ascii,
-                                    imeAction = ImeAction.Next
-                                ),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_member_login_id_input")
-                            )
-                        }
+                        OutlinedTextField(
+                            value = loginId,
+                            onValueChange = {
+                                loginId = it
+                                createError = null
+                            },
+                            label = { Text("Login ID (Username)") },
+                            placeholder = {
+                                Text(
+                                    when (selectedRole) {
+                                        "ADMIN" -> "e.g. admin_rahul"
+                                        "SUB_ADMIN" -> "e.g. subadmin01"
+                                        "TEACHER" -> "e.g. teacher101"
+                                        "STAFF" -> "e.g. staff101"
+                                        else -> "e.g. student101"
+                                    }
+                                )
+                            },
+                            singleLine = true,
+                            enabled = !isCreating,
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Ascii,
+                                imeAction = ImeAction.Next
+                            ),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("create_member_login_id_input")
+                        )
 
                         OutlinedTextField(
                             value = fullName,
@@ -576,57 +536,37 @@ fun AdminMembersSection(
                             placeholder = { Text("Member display name") },
                             singleLine = true,
                             enabled = !isCreating,
-                            keyboardOptions = KeyboardOptions(
-                                imeAction = if (isGoogleAdminRole) ImeAction.Done else ImeAction.Next
-                            ),
+                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("create_member_name_input")
                         )
 
-                        if (!isGoogleAdminRole) {
-                            OutlinedTextField(
-                                value = tempPassword,
-                                onValueChange = {
-                                    tempPassword = it
-                                    createError = null
-                                },
-                                label = { Text("Temporary Password") },
-                                supportingText = { Text("Min 8 characters with letters and numbers") },
-                                singleLine = true,
-                                enabled = !isCreating,
-                                visualTransformation = if (showTempPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Password,
-                                    imeAction = ImeAction.Done
-                                ),
-                                trailingIcon = {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton(
-                                            onClick = {
-                                                tempPassword = generateTemporaryPassword()
-                                                showTempPassword = true
-                                                createError = null
-                                            },
-                                            enabled = !isCreating,
-                                            modifier = Modifier.testTag("generate_temp_password_button")
-                                        ) {
-                                            Text("Generate", fontSize = 12.sp)
-                                        }
-                                        IconButton(onClick = { showTempPassword = !showTempPassword }) {
-                                            Icon(
-                                                imageVector = if (showTempPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                                contentDescription = if (showTempPassword) "Hide password" else "Show password"
-                                            )
-                                        }
-                                    }
-                                },
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_member_password_input")
-                            )
+                        Surface(
+                            color = LightGreyBg,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, BorderGrey),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Key,
+                                    contentDescription = "Server-managed temporary password",
+                                    tint = RoyalNavy,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = "A server-configured temporary password is assigned automatically. The member will be required to set a new personal password on first sign-in.",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 12.sp,
+                                    color = DarkText
+                                )
+                            }
                         }
 
                         if (createError != null) {
@@ -1033,67 +973,69 @@ fun AdminMembersSection(
                                     }
                                 }
 
-                                OutlinedButton(
-                                    onClick = {
-                                        if (isRowBusy) return@OutlinedButton
-                                        actionError = null
-                                        actionStatus = null
-                                        busyMemberUid = member.uid
-                                        val targetActive = !member.isActive
-                                        coroutineScope.launch {
-                                            when (val res = FunctionsClient.setMemberActive(member.uid, targetActive)) {
-                                                is FunctionsCallResult.Success -> {
-                                                    actionStatus = if (res.data.isActive) {
-                                                        "Activated ${member.displayName.ifBlank { member.portalUserId }}."
-                                                    } else {
-                                                        "Deactivated ${member.displayName.ifBlank { member.portalUserId }}."
+                                if (!isSelf) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            if (isRowBusy) return@OutlinedButton
+                                            actionError = null
+                                            actionStatus = null
+                                            busyMemberUid = member.uid
+                                            val targetActive = !member.isActive
+                                            coroutineScope.launch {
+                                                when (val res = FunctionsClient.setMemberActive(member.uid, targetActive)) {
+                                                    is FunctionsCallResult.Success -> {
+                                                        actionStatus = if (res.data.isActive) {
+                                                            "Activated ${member.displayName.ifBlank { member.portalUserId }}."
+                                                        } else {
+                                                            "Deactivated ${member.displayName.ifBlank { member.portalUserId }}."
+                                                        }
+                                                    }
+                                                    is FunctionsCallResult.Error -> {
+                                                        actionError = res.message
                                                     }
                                                 }
-                                                is FunctionsCallResult.Error -> {
-                                                    actionError = res.message
-                                                }
+                                                busyMemberUid = null
                                             }
-                                            busyMemberUid = null
-                                        }
-                                    },
-                                    enabled = !isRowBusy,
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("member_toggle_active_${member.uid}")
-                                ) {
-                                    Icon(
-                                        imageVector = if (member.isActive) Icons.Default.Block else Icons.Default.CheckCircle,
-                                        contentDescription = if (member.isActive) "Deactivate" else "Activate",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = if (member.isActive) "Deactivate" else "Activate",
-                                        fontSize = 12.sp
-                                    )
-                                }
+                                        },
+                                        enabled = !isRowBusy,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("member_toggle_active_${member.uid}")
+                                    ) {
+                                        Icon(
+                                            imageVector = if (member.isActive) Icons.Default.Block else Icons.Default.CheckCircle,
+                                            contentDescription = if (member.isActive) "Deactivate" else "Activate",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = if (member.isActive) "Deactivate" else "Activate",
+                                            fontSize = 12.sp
+                                        )
+                                    }
 
-                                OutlinedButton(
-                                    onClick = {
-                                        actionError = null
-                                        actionStatus = null
-                                        deleteTarget = member
-                                    },
-                                    enabled = !isRowBusy,
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalDarkRed),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                                    modifier = Modifier
-                                        .heightIn(min = 48.dp)
-                                        .testTag("member_delete_${member.uid}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Delete,
-                                        contentDescription = "Delete",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Delete", fontSize = 12.sp)
+                                    OutlinedButton(
+                                        onClick = {
+                                            actionError = null
+                                            actionStatus = null
+                                            deleteTarget = member
+                                        },
+                                        enabled = !isRowBusy,
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalDarkRed),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("member_delete_${member.uid}")
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "Delete",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Delete", fontSize = 12.sp)
+                                    }
                                 }
                             }
                         }
@@ -1105,27 +1047,27 @@ fun AdminMembersSection(
         item { Spacer(modifier = Modifier.height(72.dp)) }
     }
 
-    // One-time temporary password success dialog
-    oneTimeCredentials?.let { payload ->
-        OneTimePasswordDialog(
+    // Account created / password reset confirmation dialog (never displays passwords)
+    createdConfirmation?.let { payload ->
+        AccountCreatedConfirmationDialog(
             payload = payload,
-            onDismiss = { oneTimeCredentials = null }
+            onDismiss = { createdConfirmation = null }
         )
     }
 
-    // Reset password dialog
+    // Reset password dialog (resets to server-configured temporary default password)
     resetTarget?.let { member ->
         ResetMemberPasswordDialog(
             member = member,
             onDismiss = { resetTarget = null },
-            onPasswordResetSuccess = { newTempPassword ->
+            onPasswordResetSuccess = {
                 resetTarget = null
-                oneTimeCredentials = OneTimeCredentialsPayload(
-                    title = "Password Reset",
+                createdConfirmation = AccountCreatedConfirmationPayload(
+                    title = "Password Reset Complete",
                     displayName = member.displayName.ifBlank { member.portalUserId },
                     role = member.role,
                     loginId = member.portalUserId.ifBlank { member.email },
-                    temporaryPassword = newTempPassword
+                    notice = "Password has been reset to the academy's server-configured temporary password. This member must set a new personal password on their next login."
                 )
             }
         )
@@ -1223,11 +1165,9 @@ fun AdminMembersSection(
 private fun ResetMemberPasswordDialog(
     member: FirestoreAcademyMember,
     onDismiss: () -> Unit,
-    onPasswordResetSuccess: (String) -> Unit
+    onPasswordResetSuccess: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
-    var newTempPassword by remember(member.uid) { mutableStateOf("") }
-    var showPassword by remember(member.uid) { mutableStateOf(false) }
     var isResetting by remember(member.uid) { mutableStateOf(false) }
     var dialogError by remember(member.uid) { mutableStateOf<String?>(null) }
 
@@ -1240,49 +1180,17 @@ private fun ResetMemberPasswordDialog(
                 tint = PrimaryBlue
             )
         },
-        title = { Text("Reset Password", fontWeight = FontWeight.Bold) },
+        title = { Text("Reset to Temporary Password?", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Set a new temporary password for ${member.displayName.ifBlank { member.portalUserId }} (${member.role}). They will be forced to change it on next login.",
+                    text = "Reset the password for ${member.displayName.ifBlank { member.portalUserId }} (${member.role}) to the academy's server-configured temporary password?",
                     style = MaterialTheme.typography.bodySmall
                 )
-                OutlinedTextField(
-                    value = newTempPassword,
-                    onValueChange = {
-                        newTempPassword = it
-                        dialogError = null
-                    },
-                    label = { Text("New Temporary Password") },
-                    supportingText = { Text("Min 8 characters with letters and numbers") },
-                    singleLine = true,
-                    enabled = !isResetting,
-                    visualTransformation = if (showPassword) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                    trailingIcon = {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            TextButton(
-                                onClick = {
-                                    newTempPassword = generateTemporaryPassword()
-                                    showPassword = true
-                                    dialogError = null
-                                },
-                                enabled = !isResetting
-                            ) {
-                                Text("Generate", fontSize = 11.sp)
-                            }
-                            IconButton(onClick = { showPassword = !showPassword }) {
-                                Icon(
-                                    imageVector = if (showPassword) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showPassword) "Hide password" else "Show password"
-                                )
-                            }
-                        }
-                    },
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("reset_member_password_input")
+                Text(
+                    text = "Active sessions will be revoked and the member will be required to set a new personal password on their next sign-in.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 if (dialogError != null) {
@@ -1298,18 +1206,12 @@ private fun ResetMemberPasswordDialog(
             Button(
                 onClick = {
                     if (isResetting) return@Button
-                    val submitted = newTempPassword
-                    if (submitted.isBlank()) {
-                        dialogError = "Please enter a temporary password."
-                        return@Button
-                    }
                     isResetting = true
                     dialogError = null
                     coroutineScope.launch {
-                        when (val res = FunctionsClient.resetMemberPassword(member.uid, submitted)) {
+                        when (val res = FunctionsClient.resetMemberPassword(member.uid)) {
                             is FunctionsCallResult.Success -> {
-                                newTempPassword = ""
-                                onPasswordResetSuccess(submitted)
+                                onPasswordResetSuccess()
                             }
                             is FunctionsCallResult.Error -> {
                                 dialogError = res.message

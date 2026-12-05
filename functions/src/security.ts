@@ -1,3 +1,4 @@
+import { createHash } from "crypto";
 import type { UserRecord } from "firebase-admin/auth";
 import { FieldValue } from "firebase-admin/firestore";
 import { CallableRequest, HttpsError } from "firebase-functions/v2/https";
@@ -12,7 +13,6 @@ import {
   MIN_PASSWORD_LENGTH,
   PERMANENT_OWNER_EMAIL,
   PERMANENT_OWNER_USERNAME,
-  ROLE_CREATION_PERMISSION_MAP,
   SYNTHETIC_EMAIL_DOMAIN,
 } from "./constants";
 import { adminInvitesCol, auditLogsCol, membersCol } from "./firebase";
@@ -26,7 +26,12 @@ export interface CallerContext {
   email: string;
   role: MemberRole;
   isPermanentOwner: boolean;
+  mustChangePassword: boolean;
   permissions: MemberPermissions | null;
+}
+
+export interface ResolveCallerOptions {
+  allowPendingPasswordChange?: boolean;
 }
 
 export function isPermanentOwnerEmail(email: unknown): boolean {
@@ -191,6 +196,40 @@ export function validatePasswordOrThrow(raw: unknown): string {
   return raw;
 }
 
+/**
+ * Resolves the server-configured temporary default password exclusively from
+ * Firebase Secret Manager (or local process.env in emulator).
+ * Never hardcodes, logs, persists, or returns the password to any client.
+ */
+export function resolveDefaultTempPasswordSecret(
+  secretValue: string | undefined
+): string {
+  const candidate =
+    (typeof secretValue === "string" ? secretValue : "") ||
+    (typeof process.env.DEFAULT_TEMP_PASSWORD === "string"
+      ? process.env.DEFAULT_TEMP_PASSWORD
+      : "");
+  const resolved = candidate.trim();
+  if (!resolved) {
+    throw new HttpsError(
+      "failed-precondition",
+      "Server temporary default password secret (DEFAULT_TEMP_PASSWORD) is not configured. Configure it via Firebase Secret Manager before creating or resetting accounts."
+    );
+  }
+  return validatePasswordOrThrow(resolved);
+}
+
+/**
+ * Computes a one-way SHA-256 fingerprint of Firebase Auth's internal password salt/hash
+ * metadata so the server can prove a user actually updated their Firebase Auth password
+ * before clearing mustChangePassword. Stored only in server-only private_auth_state.
+ */
+export function computeAuthPasswordFingerprint(userRecord: UserRecord): string {
+  const salt = userRecord.passwordSalt ?? "";
+  const hash = userRecord.passwordHash ?? "";
+  return createHash("sha256").update(`${salt}:${hash}`).digest("hex");
+}
+
 const ALLOWED_PERMISSION_KEYS = new Set<keyof MemberPermissions>([
   "canCreateAdmins",
   "canCreateSubAdmins",
@@ -232,7 +271,7 @@ export function sanitizeMemberPermissions(
   const defaults: MemberPermissions =
     role === "ADMIN"
       ? {
-          canCreateAdmins: false,
+          canCreateAdmins: true,
           canCreateSubAdmins: true,
           canCreateTeachers: true,
           canCreateStaff: true,
@@ -244,8 +283,8 @@ export function sanitizeMemberPermissions(
       : {
           canCreateAdmins: false,
           canCreateSubAdmins: false,
-          canCreateTeachers: false,
-          canCreateStaff: false,
+          canCreateTeachers: true,
+          canCreateStaff: true,
           canCreateStudents: true,
           canEditStudents: false,
           canViewFees: false,
@@ -325,30 +364,12 @@ export function sanitizeMemberPermissions(
     sanitized.canCreateSubAdmins = false;
   }
 
-  // Anti-privilege-escalation: non-OWNER callers cannot grant canCreateAdmins
-  // or any account-creation permission they themselves do not possess.
-  if (caller.role !== "OWNER") {
-    if (sanitized.canCreateAdmins) {
-      throw new HttpsError(
-        "permission-denied",
-        "Only the permanent OWNER can grant canCreateAdmins permission."
-      );
-    }
-    const callerPerms = caller.permissions;
-    const creationKeys: (keyof MemberPermissions)[] = [
-      "canCreateSubAdmins",
-      "canCreateTeachers",
-      "canCreateStaff",
-      "canCreateStudents",
-    ];
-    for (const key of creationKeys) {
-      if (sanitized[key] && callerPerms?.[key] !== true) {
-        throw new HttpsError(
-          "permission-denied",
-          `You cannot grant '${key}' because your account does not hold that permission.`
-        );
-      }
-    }
+  // Anti-privilege-escalation: only OWNER or active ADMIN can assign permissions
+  if (caller.role !== "OWNER" && caller.role !== "ADMIN") {
+    throw new HttpsError(
+      "permission-denied",
+      "Only Admin Main Account or an active Admin can assign account permissions."
+    );
   }
 
   return sanitized;
@@ -357,45 +378,38 @@ export function sanitizeMemberPermissions(
 /**
  * Enforces the server-side account creation permission matrix:
  * - Nobody can ever create another OWNER account (enforced in validateCreatableRole + here).
- * - OWNER can create ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT.
- * - ADMIN can create roles strictly matching their assigned permissions.
- * - SUB_ADMIN can create TEACHER, STAFF, or STUDENT strictly matching their assigned permissions (never ADMIN or SUB_ADMIN).
+ * - OWNER (Admin Main Account) can create ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT.
+ * - ADMIN can create ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never OWNER).
+ * - SUB_ADMIN can create TEACHER, STAFF, STUDENT (never OWNER, ADMIN, or SUB_ADMIN).
  * - TEACHER, STAFF, and STUDENT can NEVER create any account.
  */
 export function assertCallerCanCreateRole(
   caller: CallerContext,
   targetRole: CreatableRole
 ): void {
-  if (caller.role === "OWNER") {
-    return;
+  if ((targetRole as string) === "OWNER") {
+    throw new HttpsError(
+      "permission-denied",
+      "OWNER accounts cannot be created or assigned."
+    );
   }
 
-  if (caller.role === "ADMIN") {
-    const requiredPerm = ROLE_CREATION_PERMISSION_MAP[targetRole];
-    if (caller.permissions?.[requiredPerm] !== true) {
-      throw new HttpsError(
-        "permission-denied",
-        `Your ADMIN account does not have '${requiredPerm}' permission to create ${targetRole} accounts.`
-      );
-    }
+  if (caller.role === "OWNER" || caller.role === "ADMIN") {
     return;
   }
 
   if (caller.role === "SUB_ADMIN") {
-    if (targetRole === "ADMIN" || targetRole === "SUB_ADMIN") {
-      throw new HttpsError(
-        "permission-denied",
-        "SUB_ADMIN accounts can never create ADMIN or SUB_ADMIN accounts."
-      );
+    if (
+      targetRole === "TEACHER" ||
+      targetRole === "STAFF" ||
+      targetRole === "STUDENT"
+    ) {
+      return;
     }
-    const requiredPerm = ROLE_CREATION_PERMISSION_MAP[targetRole];
-    if (caller.permissions?.[requiredPerm] !== true) {
-      throw new HttpsError(
-        "permission-denied",
-        `Your SUB_ADMIN account does not have '${requiredPerm}' permission to create ${targetRole} accounts.`
-      );
-    }
-    return;
+    throw new HttpsError(
+      "permission-denied",
+      "SUB_ADMIN accounts can only create TEACHER, STAFF, or STUDENT accounts and cannot create ADMIN, SUB_ADMIN, or OWNER accounts."
+    );
   }
 
   throw new HttpsError(
@@ -406,9 +420,12 @@ export function assertCallerCanCreateRole(
 
 /**
  * Resolves and verifies the calling user's active role strictly on the server.
+ * Blocks all callers with a pending mandatory password change unless explicitly allowed
+ * (only completeFirstLoginPasswordChange opts in).
  */
 export async function resolveCallerContext(
-  request: CallableRequest<unknown>
+  request: CallableRequest<unknown>,
+  options?: ResolveCallerOptions
 ): Promise<CallerContext> {
   if (!request.auth || !request.auth.uid) {
     throw new HttpsError("unauthenticated", "Authentication is required.");
@@ -420,13 +437,14 @@ export async function resolveCallerContext(
     typeof token.email === "string" ? token.email.trim().toLowerCase() : "";
   const emailVerified = token.email_verified === true;
 
-  // 1. Permanent Owner (nobix001@gmail.com with verified email)
+  // 1. Permanent Owner (nobix001@gmail.com with verified email) — never subject to first-login temp password gate
   if (emailVerified && isPermanentOwnerEmail(tokenEmail)) {
     return {
       uid,
       email: tokenEmail,
       role: "OWNER",
       isPermanentOwner: true,
+      mustChangePassword: false,
       permissions: null,
     };
   }
@@ -449,15 +467,26 @@ export async function resolveCallerContext(
       data.role === "STAFF" ||
       data.role === "STUDENT"
     ) {
+      const isPermanentOwner =
+        data.role === "OWNER" ||
+        isPermanentOwnerEmail(data.email) ||
+        isPermanentOwnerUsername(data.portalUserId);
+      const mustChangePassword =
+        !isPermanentOwner &&
+        (data.mustChangePassword === true || token.mustChangePassword === true);
+      if (mustChangePassword && !options?.allowPendingPasswordChange) {
+        throw new HttpsError(
+          "failed-precondition",
+          "You must change your temporary password before accessing academy resources."
+        );
+      }
       const hasPermissionsRole = data.role === "ADMIN" || data.role === "SUB_ADMIN";
       return {
         uid,
         email: typeof data.email === "string" ? data.email : tokenEmail,
         role: data.role,
-        isPermanentOwner:
-          data.role === "OWNER" ||
-          isPermanentOwnerEmail(data.email) ||
-          isPermanentOwnerUsername(data.portalUserId),
+        isPermanentOwner,
+        mustChangePassword,
         permissions: hasPermissionsRole
           ? extractStoredPermissions(data.permissions)
           : null,
@@ -471,11 +500,19 @@ export async function resolveCallerContext(
     if (inviteSnap.exists) {
       const invite = inviteSnap.data();
       if (invite?.isActive === true && invite?.role === "ADMIN") {
+        const mustChangePassword = token.mustChangePassword === true;
+        if (mustChangePassword && !options?.allowPendingPasswordChange) {
+          throw new HttpsError(
+            "failed-precondition",
+            "You must change your temporary password before accessing academy resources."
+          );
+        }
         return {
           uid,
           email: tokenEmail,
           role: "ADMIN",
           isPermanentOwner: false,
+          mustChangePassword,
           permissions: extractStoredPermissions(invite.permissions),
         };
       }

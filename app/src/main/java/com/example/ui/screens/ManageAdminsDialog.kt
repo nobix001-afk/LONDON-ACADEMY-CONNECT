@@ -52,9 +52,6 @@ fun ManageAdminsDialog(
     var userId by remember { mutableStateOf("") }
     var contactNo by remember { mutableStateOf("") }
     var email by remember { mutableStateOf("") }
-    var password by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var passwordVisible by remember { mutableStateOf(false) }
     var formError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var adminToRemove by remember { mutableStateOf<UserEntity?>(null) }
@@ -168,7 +165,7 @@ fun ManageAdminsDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Only Admin Main Account or an Admin with 'Create Admins' permission can create or remove Administrators.",
+                            text = "Only Admin Main Account or an active Admin can create or remove Administrators.",
                             fontSize = 12.sp,
                             color = DarkText,
                             modifier = Modifier.padding(12.dp)
@@ -251,47 +248,29 @@ fun ManageAdminsDialog(
                                 )
                             }
 
-                            OutlinedTextField(
-                                value = password,
-                                onValueChange = {
-                                    password = it
-                                    formError = null
-                                },
-                                label = { Text("Strong Password *") },
-                                leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) },
-                                trailingIcon = {
-                                    IconButton(
-                                        onClick = { passwordVisible = !passwordVisible },
-                                        modifier = Modifier.size(48.dp)
-                                    ) {
-                                        Icon(
-                                            imageVector = if (passwordVisible) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                            contentDescription = if (passwordVisible) "Hide password" else "Show password"
-                                        )
-                                    }
-                                },
-                                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                supportingText = { Text("Min 8 chars, include letters & numbers, no spaces") },
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_admin_password_input")
-                            )
-
-                            OutlinedTextField(
-                                value = confirmPassword,
-                                onValueChange = {
-                                    confirmPassword = it
-                                    formError = null
-                                },
-                                label = { Text("Confirm Password *") },
-                                leadingIcon = { Icon(Icons.Default.VerifiedUser, contentDescription = null) },
-                                visualTransformation = if (passwordVisible) VisualTransformation.None else PasswordVisualTransformation(),
-                                singleLine = true,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_admin_confirm_password_input")
-                            )
+                            Surface(
+                                color = LightGreyBg,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Key,
+                                        contentDescription = "Server temporary password",
+                                        tint = RoyalNavy,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = "A server-configured temporary password is assigned automatically. The new Administrator must set a personal password on first sign-in.",
+                                        fontSize = 11.sp,
+                                        color = DarkText
+                                    )
+                                }
+                            }
 
                             if (formError != null) {
                                 Surface(
@@ -326,20 +305,10 @@ fun ManageAdminsDialog(
                                         formError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
                                         return@Button
                                     }
-                                    val strengthErr = PasswordHasher.validateStrength(password)
-                                    if (strengthErr != null) {
-                                        formError = strengthErr
-                                        return@Button
-                                    }
-                                    if (password != confirmPassword) {
-                                        formError = "Passwords do not match."
-                                        return@Button
-                                    }
                                     isSaving = true
                                     formError = null
                                     viewModel.createAdditionalAdmin(
                                         userId = cleanId,
-                                        password = password,
                                         name = cleanName,
                                         contactNo = contactNo,
                                         email = email
@@ -350,8 +319,6 @@ fun ManageAdminsDialog(
                                             userId = ""
                                             contactNo = ""
                                             email = ""
-                                            password = ""
-                                            confirmPassword = ""
                                             showCreateForm = false
                                         } else {
                                             formError = msg

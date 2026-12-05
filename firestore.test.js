@@ -201,7 +201,7 @@ async function seedCoreMembers({ subAdminPermissions } = {}) {
       role: "TEACHER",
       isActive: true,
       email: "teacher1@portal.londonacademy.internal",
-      portalUserId: "T001",
+      portalUserId: "t001",
       displayName: "Rahul Sharma",
       linkedEntityId: "T001",
       createdByUid: ADMIN1_UID,
@@ -212,7 +212,7 @@ async function seedCoreMembers({ subAdminPermissions } = {}) {
       role: "STAFF",
       isActive: true,
       email: "staff1@portal.londonacademy.internal",
-      portalUserId: "S001",
+      portalUserId: "s001",
       displayName: "Ramesh Office",
       linkedEntityId: "S001",
       createdByUid: ADMIN1_UID,
@@ -602,18 +602,135 @@ test("Sub-Admin can create/edit Students per permissions, but cannot manage role
   );
   await assertFails(academy(subAdmin).collection("students").doc("LA10025").delete());
 
-  // Sub-Admin CANNOT create Admin, Sub-Admin, Teacher, or Staff in members or employees
-  await assertFails(
-    academy(subAdmin).collection("members").doc("new_emp_uid").set({
-      uid: "new_emp_uid",
+  // Sub-Admin CAN create TEACHER, STAFF, and STUDENT member accounts (with normalized lowercase portalUserId and mustChangePassword: true)
+  await assertSucceeds(
+    academy(subAdmin).collection("members").doc("sub_created_teacher").set({
+      uid: "sub_created_teacher",
       role: "TEACHER",
       isActive: true,
-      email: "t2@portal.londonacademy.internal",
-      displayName: "Unauthorized Teacher",
+      mustChangePassword: true,
+      email: "teacher2@portal.londonacademy.internal",
+      portalUserId: "teacher2",
+      displayName: "Authorized Teacher",
       createdByUid: SUBADMIN_UID,
       createdAt: serverTimestamp(),
     })
   );
+  await assertSucceeds(
+    academy(subAdmin).collection("members").doc("sub_created_staff").set({
+      uid: "sub_created_staff",
+      role: "STAFF",
+      isActive: true,
+      mustChangePassword: true,
+      email: "staff2@portal.londonacademy.internal",
+      portalUserId: "staff2",
+      displayName: "Authorized Staff",
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertSucceeds(
+    academy(subAdmin).collection("members").doc("sub_created_student").set({
+      uid: "sub_created_student",
+      role: "STUDENT",
+      isActive: true,
+      mustChangePassword: true,
+      email: "student202@portal.londonacademy.internal",
+      portalUserId: "student202",
+      displayName: "Authorized Student",
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // Creating a new non-Owner member without mustChangePassword: true is rejected
+  await assertFails(
+    academy(subAdmin).collection("members").doc("sub_no_force_pw").set({
+      uid: "sub_no_force_pw",
+      role: "STUDENT",
+      isActive: true,
+      mustChangePassword: false,
+      email: "student204@portal.londonacademy.internal",
+      portalUserId: "student204",
+      displayName: "Bypass Attempt Student",
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // Unnormalized uppercase portalUserId is rejected on create
+  await assertFails(
+    academy(subAdmin).collection("members").doc("sub_bad_case").set({
+      uid: "sub_bad_case",
+      role: "STUDENT",
+      isActive: true,
+      email: "student203@portal.londonacademy.internal",
+      portalUserId: "Student203",
+      displayName: "Bad Case Student",
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // Sub-Admin CANNOT create ADMIN, SUB_ADMIN, or OWNER accounts, nor claim adminla000/ownerla000/nobix001@gmail.com
+  await assertFails(
+    academy(subAdmin).collection("members").doc("sub_unauth_admin").set({
+      uid: "sub_unauth_admin",
+      role: "ADMIN",
+      isActive: true,
+      email: "rogueadmin@gmail.com",
+      displayName: "Rogue Admin",
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    academy(subAdmin).collection("members").doc("sub_unauth_subadmin").set({
+      uid: "sub_unauth_subadmin",
+      role: "SUB_ADMIN",
+      isActive: true,
+      email: "sub2@portal.londonacademy.internal",
+      portalUserId: "sub2",
+      displayName: "Rogue SubAdmin",
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    academy(subAdmin).collection("members").doc("sub_unauth_owner").set({
+      uid: "sub_unauth_owner",
+      role: "OWNER",
+      isActive: true,
+      email: "rogueowner@gmail.com",
+      displayName: "Rogue Owner",
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    academy(subAdmin).collection("members").doc("sub_hijack_owner_id").set({
+      uid: "sub_hijack_owner_id",
+      role: "STUDENT",
+      isActive: true,
+      email: "adminla000@portal.londonacademy.internal",
+      portalUserId: "adminla000",
+      displayName: "Hijack AdminLa000",
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    academy(subAdmin).collection("admin_invites").doc("rogue_at_gmail_dot_com").set({
+      email: "rogue@gmail.com",
+      displayName: "Rogue Invite",
+      role: "ADMIN",
+      isActive: true,
+      createdByUid: SUBADMIN_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  // Sub-Admin CANNOT manage employees collection directly or modify/delete any member
   await assertFails(
     academy(subAdmin).collection("employees").doc("T002").set({
       employeeId: "T002",
@@ -627,6 +744,8 @@ test("Sub-Admin can create/edit Students per permissions, but cannot manage role
       createdAt: serverTimestamp(),
     })
   );
+  await assertFails(academy(subAdmin).collection("members").doc(ADMIN1_UID).delete());
+  await assertFails(academy(subAdmin).collection("members").doc(OWNER_UID).delete());
 
   // Sub-Admin CANNOT self-escalate own role or permissions
   await assertFails(
@@ -693,6 +812,36 @@ test("Teacher, Staff, and Student are strictly isolated to their own authorized 
   const staff = staffDb();
   const student1 = student1Db();
   const student2 = student2Db();
+
+  // TEACHER, STAFF, and STUDENT CANNOT create any member account or admin invite
+  for (const [label, db, uid] of [
+    ["teacher", teacher, TEACHER_UID],
+    ["staff", staff, STAFF_UID],
+    ["student", student1, STUDENT1_UID],
+  ]) {
+    await assertFails(
+      academy(db).collection("members").doc(`${label}_create_stu`).set({
+        uid: `${label}_create_stu`,
+        role: "STUDENT",
+        isActive: true,
+        email: `${label}stu@portal.londonacademy.internal`,
+        portalUserId: `${label}stu`,
+        displayName: "Blocked Student",
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+      })
+    );
+    await assertFails(
+      academy(db).collection("admin_invites").doc(`${label}_at_gmail_dot_com`).set({
+        email: `${label}@gmail.com`,
+        displayName: "Blocked Admin",
+        role: "ADMIN",
+        isActive: true,
+        createdByUid: uid,
+        createdAt: serverTimestamp(),
+      })
+    );
+  }
 
   // Admin seeds student 1 (assigned to TEACHER_UID) and student 2 (unassigned to TEACHER_UID), plus fee payment
   await assertSucceeds(
@@ -917,3 +1066,139 @@ test("Audit logs are append-only with actorUid enforcement; future timestamps re
     })
   );
 });
+
+// =============================================================================
+// 8. FIRST-TIME LOGIN MANDATORY PASSWORD CHANGE LOCKDOWN
+// =============================================================================
+test("First-time login mustChangePassword gate blocks protected data and self-clearing for ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT while exempting OWNER", async () => {
+  await seedCoreMembers();
+  const owner = ownerDb();
+  const admin1 = admin1Db();
+
+  // Seed sample protected data + pending-password-change accounts across all 5 non-Owner roles
+  await assertSucceeds(
+    academy(owner).collection("students").doc("LA10025").set(validStudentPayload())
+  );
+  await assertSucceeds(
+    academy(owner).collection("branches").doc("b_main").set({
+      branchName: "Main Campus",
+      addedBy: "OWNER",
+      createdAt: serverTimestamp(),
+    })
+  );
+
+  const pendingAccounts = [
+    { uid: "pending_admin_uid", role: "ADMIN", portalUserId: "admin_new1" },
+    { uid: "pending_subadmin_uid", role: "SUB_ADMIN", portalUserId: "sub_new1" },
+    { uid: "pending_teacher_uid", role: "TEACHER", portalUserId: "teacher_new1" },
+    { uid: "pending_staff_uid", role: "STAFF", portalUserId: "staff_new1" },
+    { uid: "pending_student_uid", role: "STUDENT", portalUserId: "student_new1" },
+  ];
+
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = academy(ctx.firestore());
+    for (const acc of pendingAccounts) {
+      await root.collection("members").doc(acc.uid).set({
+        uid: acc.uid,
+        role: acc.role,
+        isActive: true,
+        mustChangePassword: true,
+        email: `${acc.portalUserId}@portal.londonacademy.internal`,
+        portalUserId: acc.portalUserId,
+        displayName: `Pending ${acc.role}`,
+        createdByUid: OWNER_UID,
+        createdAt: serverTimestamp(),
+      });
+      await root.collection("private_auth_state").doc(acc.uid).set({
+        uid: acc.uid,
+        requiredChangeFingerprint: "opaque_sha256_hash",
+        updatedAt: serverTimestamp(),
+      });
+    }
+  });
+
+  // Every pending non-Owner account:
+  // 1) CAN read ONLY their own members/{uid} doc so the app can display ForceChangePasswordScreen
+  // 2) CANNOT read or write protected collections (students, branches, members list, office_settings, audit_logs, admin_invites)
+  // 3) CANNOT clear or modify their own mustChangePassword flag
+  // 4) CANNOT read or write server-only private_auth_state
+  for (const acc of pendingAccounts) {
+    const db = testEnv
+      .authenticatedContext(acc.uid, {
+        email: `${acc.portalUserId}@portal.londonacademy.internal`,
+        email_verified: false,
+        mustChangePassword: true,
+      })
+      .firestore();
+
+    await assertSucceeds(academy(db).collection("members").doc(acc.uid).get());
+
+    await assertFails(academy(db).collection("students").doc("LA10025").get());
+    await assertFails(academy(db).collection("students").get());
+    await assertFails(academy(db).collection("branches").doc("b_main").get());
+    await assertFails(academy(db).collection("members").get());
+    await assertFails(academy(db).collection("office_settings").get());
+    await assertFails(academy(db).collection("audit_logs").get());
+    await assertFails(academy(db).collection("admin_invites").get());
+
+    // Self-clearing mustChangePassword is strictly forbidden
+    await assertFails(
+      academy(db).collection("members").doc(acc.uid).update({
+        mustChangePassword: false,
+        updatedAt: serverTimestamp(),
+      })
+    );
+    await assertFails(academy(db).collection("private_auth_state").doc(acc.uid).get());
+    await assertFails(
+      academy(db).collection("private_auth_state").doc(acc.uid).delete()
+    );
+  }
+
+  // Even a custom-claim-only mustChangePassword=true blocks an otherwise active Admin
+  const claimBlockedAdmin = testEnv
+    .authenticatedContext(ADMIN1_UID, {
+      email: ADMIN1_EMAIL,
+      email_verified: true,
+      mustChangePassword: true,
+    })
+    .firestore();
+  await assertSucceeds(academy(claimBlockedAdmin).collection("members").doc(ADMIN1_UID).get());
+  await assertFails(academy(claimBlockedAdmin).collection("students").doc("LA10025").get());
+  await assertFails(academy(claimBlockedAdmin).collection("members").get());
+
+  // Even an active Admin or Owner CANNOT directly clear mustChangePassword via Firestore client writes
+  // (only the trusted Cloud Function Admin SDK can clear it after Auth password update)
+  await assertFails(
+    academy(admin1).collection("members").doc("pending_student_uid").update({
+      mustChangePassword: false,
+      updatedAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    academy(owner).collection("members").doc("pending_admin_uid").update({
+      mustChangePassword: false,
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  // Nobody — not even Owner — can read or write server-only private_auth_state
+  await assertFails(academy(owner).collection("private_auth_state").doc("pending_admin_uid").get());
+  await assertFails(academy(owner).collection("private_auth_state").doc("pending_admin_uid").delete());
+
+  // Permanent OWNER (Admin Main Account) is NEVER blocked by mustChangePassword
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await academy(ctx.firestore()).collection("members").doc(OWNER_UID).update({
+      mustChangePassword: true,
+    });
+  });
+  const ownerWithStaleClaim = testEnv
+    .authenticatedContext(OWNER_UID, {
+      email: OWNER_EMAIL,
+      email_verified: true,
+      mustChangePassword: true,
+    })
+    .firestore();
+  await assertSucceeds(academy(ownerWithStaleClaim).collection("students").doc("LA10025").get());
+  await assertSucceeds(academy(ownerWithStaleClaim).collection("members").get());
+});
+

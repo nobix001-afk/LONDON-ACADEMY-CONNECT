@@ -47,6 +47,11 @@ data class UpdatePermissionsResponse(
     val role: String
 )
 
+data class CompletePasswordChangeResponse(
+    val uid: String,
+    val mustChangePassword: Boolean
+)
+
 /**
  * Thin wrapper around Cloud Functions v2 callables in asia-southeast1.
  * Every call is wrapped in try/catch with a 15-second timeout and never logs or persists passwords.
@@ -60,23 +65,25 @@ object FunctionsClient {
     private fun functions(): FirebaseFunctions =
         FirebaseFunctions.getInstance(REGION)
 
+    /**
+     * Provisions a new ADMIN, SUB_ADMIN, TEACHER, STAFF, or STUDENT account on the server.
+     * The temporary default password is configured and assigned exclusively on the server
+     * (never supplied by, exposed to, or stored on the Android client) and sets
+     * mustChangePassword = true.
+     */
     suspend fun createMember(
         role: String,
-        portalUserId: String = "",
+        portalUserId: String,
         displayName: String,
-        password: String = "",
-        email: String? = null,
         linkedEntityId: String? = null,
         permissions: Map<String, Boolean>? = null
     ): FunctionsCallResult<CreatedMemberResponse> {
         val cleanRole = role.trim().uppercase()
         val cleanId = normalizeUsername(portalUserId)
-        val cleanEmail = email?.let { normalizeUsername(it) }.orEmpty()
         val cleanName = displayName.trim()
 
         if (cleanRole == "OWNER" ||
-            (cleanId.isNotBlank() && isPermanentOwnerIdentifier(cleanId)) ||
-            (cleanEmail.isNotBlank() && isPermanentOwnerIdentifier(cleanEmail))
+            (cleanId.isNotBlank() && isPermanentOwnerIdentifier(cleanId))
         ) {
             return FunctionsCallResult.Error(
                 "Admin Main Account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL) is reserved and cannot be created or modified."
@@ -85,13 +92,8 @@ object FunctionsClient {
 
         val payload = buildMap<String, Any> {
             put("role", cleanRole)
+            put("portalUserId", cleanId)
             put("displayName", cleanName)
-            if (cleanRole == "ADMIN") {
-                put("email", cleanEmail)
-            } else {
-                put("portalUserId", cleanId)
-                put("password", password)
-            }
             if (!linkedEntityId.isNullOrBlank()) {
                 put("linkedEntityId", linkedEntityId.trim())
             }
@@ -105,10 +107,24 @@ object FunctionsClient {
                 uid = (data["uid"] as? String).orEmpty(),
                 role = (data["role"] as? String) ?: cleanRole,
                 portalUserId = (data["portalUserId"] as? String) ?: cleanId,
-                email = (data["email"] as? String) ?: cleanEmail,
+                email = (data["email"] as? String).orEmpty(),
                 displayName = (data["displayName"] as? String) ?: cleanName,
                 isActive = (data["isActive"] as? Boolean) ?: true,
-                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: (cleanRole != "ADMIN")
+                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: true
+            )
+        }
+    }
+
+    /**
+     * Trusted server-side operation invoked ONLY after Firebase Auth updatePassword() succeeds.
+     * The server verifies that the Firebase Auth password actually changed before clearing
+     * mustChangePassword on both custom claims and Firestore.
+     */
+    suspend fun completeFirstLoginPasswordChange(): FunctionsCallResult<CompletePasswordChangeResponse> {
+        return callFunction("completeFirstLoginPasswordChange", emptyMap()) { data ->
+            CompletePasswordChangeResponse(
+                uid = (data["uid"] as? String).orEmpty(),
+                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: false
             )
         }
     }
@@ -130,15 +146,21 @@ object FunctionsClient {
         }
     }
 
+    /**
+     * Resets a non-Owner member's password to the server-configured temporary default password
+     * (when newPassword is null/blank) and forces mandatory password change on next login.
+     */
     suspend fun resetMemberPassword(
         targetUid: String,
-        newPassword: String
+        newPassword: String? = null
     ): FunctionsCallResult<ResetPasswordResponse> {
         val cleanUid = targetUid.trim()
-        val payload = mapOf<String, Any>(
-            "targetUid" to cleanUid,
-            "newPassword" to newPassword
-        )
+        val payload = buildMap<String, Any> {
+            put("targetUid", cleanUid)
+            if (!newPassword.isNullOrBlank()) {
+                put("newPassword", newPassword)
+            }
+        }
         return callFunction("resetMemberPassword", payload) { data ->
             ResetPasswordResponse(
                 uid = (data["uid"] as? String) ?: cleanUid,
@@ -181,7 +203,7 @@ object FunctionsClient {
 
     /**
      * Idempotently ensures the permanent OWNER Firebase Auth account (nobix001@gmail.com)
-     * and Firestore member record (ownerla000 / OWNER) exist without ever setting or
+     * and Firestore member record (adminla000 / OWNER) exist without ever setting or
      * hardcoding a password. The OWNER sets their password privately via Firebase Auth's
      * email-based password reset link sent to nobix001@gmail.com or via Google Sign-In.
      */

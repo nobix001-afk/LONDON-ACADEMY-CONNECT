@@ -2,6 +2,7 @@ import type { UserRecord } from "firebase-admin/auth";
 import { FieldValue } from "firebase-admin/firestore";
 import { logger } from "firebase-functions/v2";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
+import { defineSecret } from "firebase-functions/params";
 import {
   MemberDocument,
   PERMANENT_OWNER_DISPLAY_NAME,
@@ -11,19 +12,25 @@ import {
   PortalPasswordRole,
   REGION,
 } from "./constants";
-import { adminInvitesCol, auth, membersCol } from "./firebase";
+import {
+  adminInvitesCol,
+  auth,
+  membersCol,
+  privateAuthStateCol,
+} from "./firebase";
 import {
   assertCallerCanCreateRole,
   assertNotPermanentOwnerTarget,
   buildSyntheticEmail,
+  computeAuthPasswordFingerprint,
   emailToKey,
   isAdminOrOwnerCaller,
   isLegacyOwnerDisplayName,
   isPermanentOwnerEmail,
   isPermanentOwnerUsername,
-  normalizeAndValidateEmail,
   normalizeAndValidatePortalUserId,
   resolveCallerContext,
+  resolveDefaultTempPasswordSecret,
   sanitizeMemberPermissions,
   validateCreatableRole,
   validateDisplayName,
@@ -33,9 +40,17 @@ import {
   writeAuditLog,
 } from "./security";
 
+const DEFAULT_TEMP_PASSWORD = defineSecret("DEFAULT_TEMP_PASSWORD");
+
 const CALLABLE_OPTIONS = {
   region: REGION,
   maxInstances: 20,
+} as const;
+
+const TEMP_PASSWORD_CALLABLE_OPTIONS = {
+  region: REGION,
+  maxInstances: 20,
+  secrets: [DEFAULT_TEMP_PASSWORD],
 } as const;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -76,338 +91,430 @@ async function getAuthUserByEmailOrNull(
 
 /**
  * Creates a new academy member account on the server.
- * - OWNER: can create every non-Owner role (ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT).
- * - ADMIN: can create accounts strictly according to their assigned permissions.
- * - SUB_ADMIN: can create TEACHER, STAFF, or STUDENT strictly according to their assigned permissions (never ADMIN/SUB_ADMIN).
+ * - OWNER (Admin Main Account): can create ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT.
+ * - ADMIN: can create ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never OWNER).
+ * - SUB_ADMIN: can create TEACHER, STAFF, STUDENT (never ADMIN, SUB_ADMIN, OWNER).
  * - TEACHER, STAFF, STUDENT: strictly denied.
- * - Never allows creating another OWNER or targeting adminla000 / ownerla000 / nobix001@gmail.com.
- * - Never stores or logs passwords; forces mustChangePassword = true for all portal accounts.
+ * - Assigns the server-configured temporary default password from Firebase Secret Manager
+ *   (DEFAULT_TEMP_PASSWORD) for every newly created ADMIN, SUB_ADMIN, TEACHER, STAFF, and STUDENT.
+ * - Sets trusted server-controlled mustChangePassword = true on both custom claims and Firestore.
+ * - Never stores, logs, hardcodes, or returns any password in API responses.
  */
-export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
-  const caller = await resolveCallerContext(request);
+export const createMember = onCall(
+  TEMP_PASSWORD_CALLABLE_OPTIONS,
+  async (request) => {
+    const caller = await resolveCallerContext(request);
 
-  if (!isRecord(request.data)) {
-    throw new HttpsError("invalid-argument", "Request payload must be an object.");
-  }
-
-  const role = validateCreatableRole(request.data.role);
-  const displayName = validateDisplayName(request.data.displayName);
-  const linkedEntityId = validateOptionalLinkedEntityId(
-    request.data.linkedEntityId
-  );
-
-  // Enforce server-side account creation permission matrix
-  assertCallerCanCreateRole(caller, role);
-
-  // Branch A: Google-authenticated ADMIN appointment (permissions persisted on invite + member doc)
-  if (role === "ADMIN") {
-    const email = normalizeAndValidateEmail(request.data.email);
-    if (isPermanentOwnerEmail(email)) {
+    if (!isRecord(request.data)) {
       throw new HttpsError(
-        "permission-denied",
-        "Admin Main Account email cannot be added or modified as an Admin invite."
+        "invalid-argument",
+        "Request payload must be an object."
       );
     }
 
-    const adminPermissions = sanitizeMemberPermissions(
-      "ADMIN",
+    const role = validateCreatableRole(request.data.role);
+    const displayName = validateDisplayName(request.data.displayName);
+    const linkedEntityId = validateOptionalLinkedEntityId(
+      request.data.linkedEntityId
+    );
+
+    // Enforce server-side account creation permission matrix
+    assertCallerCanCreateRole(caller, role);
+
+    const portalUserId = normalizeAndValidatePortalUserId(
+      request.data.portalUserId
+    );
+    const syntheticEmail = buildSyntheticEmail(portalUserId);
+
+    if (
+      isPermanentOwnerUsername(portalUserId) ||
+      isPermanentOwnerEmail(syntheticEmail)
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        `Username '${PERMANENT_OWNER_USERNAME}' is reserved for Admin Main Account and cannot be assigned.`
+      );
+    }
+
+    // Resolve server-configured temporary default password exclusively from Secret Manager
+    const temporaryPassword = resolveDefaultTempPasswordSecret(
+      DEFAULT_TEMP_PASSWORD.value()
+    );
+
+    const permissions = sanitizeMemberPermissions(
+      role,
       request.data.permissions,
       caller
     );
-    const inviteId = emailToKey(email);
-    const now = FieldValue.serverTimestamp();
 
-    await adminInvitesCol().doc(inviteId).set(
-      {
-        email,
-        displayName,
-        role: "ADMIN",
-        isActive: true,
-        permissions: adminPermissions,
-        createdByUid: caller.uid,
-        createdAt: now,
-        updatedAt: now,
-      },
-      { merge: false }
-    );
-
-    // If this Google user already exists in Firebase Auth, immediately provision their member doc
-    const existingAuthUser = await getAuthUserByEmailOrNull(email);
-    let provisionedUid: string | null = null;
-    if (existingAuthUser) {
-      const existingMemberSnap = await membersCol().doc(existingAuthUser.uid).get();
-      assertNotPermanentOwnerTarget(
-        existingMemberSnap.exists
-          ? (existingMemberSnap.data() as Partial<MemberDocument>)
-          : undefined,
-        existingAuthUser
+    // Prevent duplicate usernames regardless of capitalization across Firestore & Firebase Auth
+    const [existingByPortalId, existingBySyntheticEmail, existingAuthByEmail] =
+      await Promise.all([
+        membersCol().where("portalUserId", "==", portalUserId).limit(1).get(),
+        membersCol().where("email", "==", syntheticEmail).limit(1).get(),
+        getAuthUserByEmailOrNull(syntheticEmail),
+      ]);
+    if (
+      !existingByPortalId.empty ||
+      !existingBySyntheticEmail.empty ||
+      existingAuthByEmail !== null
+    ) {
+      throw new HttpsError(
+        "already-exists",
+        `User ID '${portalUserId}' is already in use.`
       );
+    }
 
-      provisionedUid = existingAuthUser.uid;
-      await auth.updateUser(existingAuthUser.uid, { disabled: false });
-      await auth.setCustomUserClaims(existingAuthUser.uid, {
-        role: "ADMIN",
-        mustChangePassword: false,
+    let createdUser: UserRecord;
+    try {
+      createdUser = await auth.createUser({
+        email: syntheticEmail,
+        password: temporaryPassword,
+        displayName,
+        emailVerified: false,
+        disabled: false,
+      });
+    } catch (err: unknown) {
+      const code = getAuthErrorCode(err);
+      if (code === "auth/email-already-exists") {
+        throw new HttpsError(
+          "already-exists",
+          `User ID '${portalUserId}' is already registered.`
+        );
+      }
+      if (code === "auth/invalid-password" || code === "auth/weak-password") {
+        throw new HttpsError(
+          "failed-precondition",
+          "Configured server temporary password does not meet Firebase security requirements."
+        );
+      }
+      logger.error("Failed to create Firebase Auth user", {
+        callerUid: caller.uid,
+        role,
+        code,
+      });
+      throw new HttpsError(
+        "internal",
+        "Failed to create authentication account."
+      );
+    }
+
+    // Set custom claims, write canonical member doc, and record server-only password fingerprint.
+    // Roll back Auth user cleanly on any failure so no orphan account remains.
+    try {
+      const freshAuthUser = await auth.getUser(createdUser.uid);
+      const requiredChangeFingerprint =
+        computeAuthPasswordFingerprint(freshAuthUser);
+
+      await auth.setCustomUserClaims(createdUser.uid, {
+        role,
+        portalUserId,
+        mustChangePassword: true,
       });
 
+      const now = FieldValue.serverTimestamp();
       const memberDoc: MemberDocument = {
-        uid: existingAuthUser.uid,
-        role: "ADMIN",
+        uid: createdUser.uid,
+        role,
         isActive: true,
-        email,
+        email: syntheticEmail,
+        portalUserId,
         displayName,
         linkedEntityId,
-        permissions: adminPermissions,
-        mustChangePassword: false,
+        permissions,
+        mustChangePassword: true,
         createdByUid: caller.uid,
         createdAt: now,
         updatedAt: now,
       };
-      await membersCol().doc(existingAuthUser.uid).set(memberDoc);
+
+      await Promise.all([
+        membersCol().doc(createdUser.uid).set(memberDoc),
+        privateAuthStateCol().doc(createdUser.uid).set({
+          requiredChangeFingerprint,
+          updatedAt: now,
+        }),
+      ]);
+    } catch (err: unknown) {
+      await Promise.all([
+        auth.deleteUser(createdUser.uid).catch((cleanupErr: unknown) => {
+          logger.error("Rollback deleteUser failed", {
+            uid: createdUser.uid,
+            code: getAuthErrorCode(cleanupErr),
+          });
+        }),
+        privateAuthStateCol()
+          .doc(createdUser.uid)
+          .delete()
+          .catch(() => undefined),
+      ]);
+      logger.error("Failed to persist member record; rolled back Auth user", {
+        callerUid: caller.uid,
+        role,
+        uid: createdUser.uid,
+      });
+      throw new HttpsError(
+        "internal",
+        "Failed to finalize member provisioning."
+      );
     }
 
     await writeAuditLog({
       caller,
-      action: "ADMIN_APPOINTED",
-      details: `Appointed ADMIN ${email} (inviteId=${inviteId})`,
+      action: "MEMBER_CREATED",
+      details: `Created ${role} account '${portalUserId}' (uid=${createdUser.uid}) with mandatory first-login password change`,
     });
 
-    logger.info("Admin appointed", {
+    logger.info("Academy member created with mandatory first-login password change", {
       callerUid: caller.uid,
-      inviteId,
-      provisionedUid,
+      targetUid: createdUser.uid,
+      role,
+      portalUserId,
     });
 
     return {
-      uid: provisionedUid,
-      inviteId,
-      role: "ADMIN",
-      email,
-      displayName,
-      isActive: true,
-      mustChangePassword: false,
-      permissions: adminPermissions,
-    };
-  }
-
-  // Branch B: SUB_ADMIN, TEACHER, STAFF, STUDENT -> Firebase Auth Email/Password (synthetic email)
-  const portalUserId = normalizeAndValidatePortalUserId(
-    request.data.portalUserId
-  );
-  // Validate password in memory only; never log or persist it
-  const password = validatePasswordOrThrow(request.data.password);
-  const permissions = sanitizeMemberPermissions(
-    role,
-    request.data.permissions,
-    caller
-  );
-  const syntheticEmail = buildSyntheticEmail(portalUserId);
-
-  if (isPermanentOwnerUsername(portalUserId) || isPermanentOwnerEmail(syntheticEmail)) {
-    throw new HttpsError(
-      "permission-denied",
-      `Username '${PERMANENT_OWNER_USERNAME}' is reserved for Admin Main Account and cannot be assigned.`
-    );
-  }
-
-  // Ensure portalUserId is not already registered in members
-  const existingByPortalId = await membersCol()
-    .where("portalUserId", "==", portalUserId)
-    .limit(1)
-    .get();
-  if (!existingByPortalId.empty) {
-    throw new HttpsError(
-      "already-exists",
-      `User ID '${portalUserId}' is already in use.`
-    );
-  }
-
-  let createdUser: UserRecord;
-  try {
-    createdUser = await auth.createUser({
-      email: syntheticEmail,
-      password,
-      displayName,
-      emailVerified: false,
-      disabled: false,
-    });
-  } catch (err: unknown) {
-    const code = getAuthErrorCode(err);
-    if (code === "auth/email-already-exists") {
-      throw new HttpsError(
-        "already-exists",
-        `User ID '${portalUserId}' is already registered.`
-      );
-    }
-    if (code === "auth/invalid-password" || code === "auth/weak-password") {
-      throw new HttpsError(
-        "invalid-argument",
-        "Password does not meet security requirements."
-      );
-    }
-    logger.error("Failed to create Firebase Auth user", {
-      callerUid: caller.uid,
-      role,
-      code,
-    });
-    throw new HttpsError("internal", "Failed to create authentication account.");
-  }
-
-  // Set custom claims and write canonical member doc; roll back Auth user on failure
-  try {
-    await auth.setCustomUserClaims(createdUser.uid, {
-      role,
-      portalUserId,
-      mustChangePassword: true,
-    });
-
-    const now = FieldValue.serverTimestamp();
-    const memberDoc: MemberDocument = {
       uid: createdUser.uid,
       role,
-      isActive: true,
-      email: syntheticEmail,
       portalUserId,
+      email: syntheticEmail,
       displayName,
-      linkedEntityId,
-      permissions,
+      isActive: true,
       mustChangePassword: true,
-      createdByUid: caller.uid,
-      createdAt: now,
-      updatedAt: now,
+      ...(permissions ? { permissions } : {}),
     };
-
-    await membersCol().doc(createdUser.uid).set(memberDoc);
-  } catch (err: unknown) {
-    // Compensating rollback so no orphan Auth user remains
-    await auth.deleteUser(createdUser.uid).catch((cleanupErr: unknown) => {
-      logger.error("Rollback deleteUser failed", {
-        uid: createdUser.uid,
-        code: getAuthErrorCode(cleanupErr),
-      });
-    });
-    logger.error("Failed to persist member record; rolled back Auth user", {
-      callerUid: caller.uid,
-      role,
-      uid: createdUser.uid,
-    });
-    throw new HttpsError("internal", "Failed to finalize member provisioning.");
   }
-
-  await writeAuditLog({
-    caller,
-    action: "MEMBER_CREATED",
-    details: `Created ${role} account '${portalUserId}' (uid=${createdUser.uid}) with forced password change on first login`,
-  });
-
-  logger.info("Portal member created", {
-    callerUid: caller.uid,
-    targetUid: createdUser.uid,
-    role,
-    portalUserId,
-  });
-
-  return {
-    uid: createdUser.uid,
-    role,
-    portalUserId,
-    email: syntheticEmail,
-    displayName,
-    isActive: true,
-    mustChangePassword: true,
-  };
-});
+);
 
 /**
- * Resets the password of a portal member (SUB_ADMIN, TEACHER, STAFF, STUDENT),
- * forces password change on next login, and revokes existing refresh tokens.
- * - Allowed: OWNER and ADMIN only.
- * - Permanent Owner (nobix001@gmail.com) is strictly protected.
- * - Never stores or logs passwords.
+ * Trusted server-side operation to clear mustChangePassword ONLY after the user has
+ * genuinely updated their Firebase Authentication password.
+ * - Applies to active ADMIN, SUB_ADMIN, TEACHER, STAFF, and STUDENT accounts.
+ * - Permanent OWNER (Admin Main Account) is exempt.
+ * - Verifies via server-only private_auth_state fingerprint (or token validity timestamp
+ *   for pre-existing accounts) that Firebase Auth actually changed the password.
+ * - Never trusts client claims alone and never logs or persists passwords.
  */
-export const resetMemberPassword = onCall(CALLABLE_OPTIONS, async (request) => {
-  const caller = await resolveCallerContext(request);
-  if (!isAdminOrOwnerCaller(caller)) {
-    throw new HttpsError(
-      "permission-denied",
-      "Only Owner or Admin accounts can reset member passwords."
-    );
-  }
-
-  if (!isRecord(request.data)) {
-    throw new HttpsError("invalid-argument", "Request payload must be an object.");
-  }
-
-  const targetUid = validateTargetUid(request.data.targetUid);
-  // Validate newPassword in memory only; never log or persist it
-  const newPassword = validatePasswordOrThrow(request.data.newPassword);
-
-  const [memberSnap, authUser] = await Promise.all([
-    membersCol().doc(targetUid).get(),
-    getAuthUserOrNull(targetUid),
-  ]);
-
-  if (!memberSnap.exists && !authUser) {
-    throw new HttpsError("not-found", "Target member account does not exist.");
-  }
-
-  const memberData = memberSnap.exists
-    ? (memberSnap.data() as Partial<MemberDocument>)
-    : undefined;
-
-  assertNotPermanentOwnerTarget(memberData, authUser);
-
-  if (!authUser) {
-    throw new HttpsError(
-      "failed-precondition",
-      "Target member does not have an active Firebase Auth account."
-    );
-  }
-
-  const targetRole = memberData?.role;
-  if (
-    !targetRole ||
-    !(PORTAL_PASSWORD_ROLES as readonly string[]).includes(targetRole)
-  ) {
-    throw new HttpsError(
-      "failed-precondition",
-      "Password reset applies only to SUB_ADMIN, TEACHER, STAFF, and STUDENT portal accounts."
-    );
-  }
-
-  const existingClaims = authUser.customClaims ?? {};
-  await auth.updateUser(targetUid, { password: newPassword });
-  await auth.setCustomUserClaims(targetUid, {
-    ...existingClaims,
-    role: targetRole as PortalPasswordRole,
-    mustChangePassword: true,
-  });
-  await auth.revokeRefreshTokens(targetUid);
-
-  if (memberSnap.exists) {
-    await membersCol().doc(targetUid).update({
-      mustChangePassword: true,
-      updatedAt: FieldValue.serverTimestamp(),
+export const completeFirstLoginPasswordChange = onCall(
+  CALLABLE_OPTIONS,
+  async (request) => {
+    const caller = await resolveCallerContext(request, {
+      allowPendingPasswordChange: true,
     });
+
+    if (caller.isPermanentOwner || caller.role === "OWNER") {
+      return {
+        uid: caller.uid,
+        mustChangePassword: false,
+      };
+    }
+
+    const [memberSnap, authUser, authStateSnap] = await Promise.all([
+      membersCol().doc(caller.uid).get(),
+      getAuthUserOrNull(caller.uid),
+      privateAuthStateCol().doc(caller.uid).get(),
+    ]);
+
+    if (!memberSnap.exists || !authUser) {
+      throw new HttpsError(
+        "not-found",
+        "Member account could not be verified."
+      );
+    }
+
+    const memberData = memberSnap.data() as Partial<MemberDocument>;
+    if (memberData.isActive !== true) {
+      throw new HttpsError(
+        "permission-denied",
+        "Your account has been deactivated."
+      );
+    }
+
+    const existingClaims = authUser.customClaims ?? {};
+    const requiresChange =
+      memberData.mustChangePassword === true ||
+      existingClaims.mustChangePassword === true;
+
+    if (!requiresChange) {
+      return {
+        uid: caller.uid,
+        mustChangePassword: false,
+      };
+    }
+
+    // Prove on the server that the Firebase Auth password actually changed
+    if (authStateSnap.exists) {
+      const stateData = authStateSnap.data();
+      const recordedFingerprint =
+        typeof stateData?.requiredChangeFingerprint === "string"
+          ? stateData.requiredChangeFingerprint
+          : "";
+      const currentFingerprint = computeAuthPasswordFingerprint(authUser);
+      if (recordedFingerprint && currentFingerprint === recordedFingerprint) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Password has not been updated in Firebase Authentication yet. Please set a new password first."
+        );
+      }
+    } else {
+      const createdMs = Date.parse(authUser.metadata.creationTime || "");
+      const tokensValidMs = Date.parse(authUser.tokensValidAfterTime || "");
+      if (
+        Number.isFinite(createdMs) &&
+        Number.isFinite(tokensValidMs) &&
+        tokensValidMs <= createdMs + 1000
+      ) {
+        throw new HttpsError(
+          "failed-precondition",
+          "Password update could not be confirmed yet. Please update your password and try again."
+        );
+      }
+    }
+
+    const now = FieldValue.serverTimestamp();
+    await auth.setCustomUserClaims(caller.uid, {
+      ...existingClaims,
+      role: memberData.role,
+      mustChangePassword: false,
+    });
+    await membersCol().doc(caller.uid).update({
+      mustChangePassword: false,
+      updatedAt: now,
+    });
+    if (authStateSnap.exists) {
+      await privateAuthStateCol().doc(caller.uid).delete();
+    }
+
+    await writeAuditLog({
+      caller,
+      action: "FIRST_LOGIN_PASSWORD_CHANGED",
+      details: `Completed mandatory password change for ${memberData.role} (uid=${caller.uid})`,
+    });
+
+    logger.info("Mandatory password change completed", {
+      uid: caller.uid,
+      role: memberData.role,
+    });
+
+    return {
+      uid: caller.uid,
+      mustChangePassword: false,
+    };
   }
+);
 
-  await writeAuditLog({
-    caller,
-    action: "MEMBER_PASSWORD_RESET",
-    details: `Reset password for ${targetRole} (uid=${targetUid}) and enforced password change on next login`,
-  });
+/**
+ * Resets the password of a non-Owner member (ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT)
+ * to the server-configured temporary default password, sets mustChangePassword = true,
+ * records a fresh server-only password fingerprint, and revokes existing refresh tokens.
+ * - Allowed: OWNER and ADMIN only.
+ * - Permanent Owner (nobix001@gmail.com / adminla000) is strictly protected.
+ * - Never stores, logs, or returns passwords.
+ */
+export const resetMemberPassword = onCall(
+  TEMP_PASSWORD_CALLABLE_OPTIONS,
+  async (request) => {
+    const caller = await resolveCallerContext(request);
+    if (!isAdminOrOwnerCaller(caller)) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only Owner or Admin accounts can reset member passwords."
+      );
+    }
 
-  logger.info("Member password reset", {
-    callerUid: caller.uid,
-    targetUid,
-    targetRole,
-  });
+    if (!isRecord(request.data)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Request payload must be an object."
+      );
+    }
 
-  return {
-    uid: targetUid,
-    mustChangePassword: true,
-  };
-});
+    const targetUid = validateTargetUid(request.data.targetUid);
+    // Use server-configured temporary default password by default; validate if custom provided
+    const hasCustomPassword =
+      typeof request.data.newPassword === "string" &&
+      request.data.newPassword.length > 0;
+    const resetPassword = hasCustomPassword
+      ? validatePasswordOrThrow(request.data.newPassword)
+      : resolveDefaultTempPasswordSecret(DEFAULT_TEMP_PASSWORD.value());
+
+    const [memberSnap, authUser] = await Promise.all([
+      membersCol().doc(targetUid).get(),
+      getAuthUserOrNull(targetUid),
+    ]);
+
+    if (!memberSnap.exists && !authUser) {
+      throw new HttpsError("not-found", "Target member account does not exist.");
+    }
+
+    const memberData = memberSnap.exists
+      ? (memberSnap.data() as Partial<MemberDocument>)
+      : undefined;
+
+    assertNotPermanentOwnerTarget(memberData, authUser);
+
+    if (!authUser) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Target member does not have an active Firebase Auth account."
+      );
+    }
+
+    const targetRole = memberData?.role;
+    if (
+      !targetRole ||
+      !(PORTAL_PASSWORD_ROLES as readonly string[]).includes(targetRole)
+    ) {
+      throw new HttpsError(
+        "failed-precondition",
+        "Password reset applies only to ADMIN, SUB_ADMIN, TEACHER, STAFF, and STUDENT accounts."
+      );
+    }
+
+    const existingClaims = authUser.customClaims ?? {};
+    await auth.updateUser(targetUid, { password: resetPassword });
+    const updatedAuthUser = await auth.getUser(targetUid);
+    const requiredChangeFingerprint =
+      computeAuthPasswordFingerprint(updatedAuthUser);
+
+    await auth.setCustomUserClaims(targetUid, {
+      ...existingClaims,
+      role: targetRole as PortalPasswordRole,
+      mustChangePassword: true,
+    });
+    await auth.revokeRefreshTokens(targetUid);
+
+    const now = FieldValue.serverTimestamp();
+    await Promise.all([
+      memberSnap.exists
+        ? membersCol().doc(targetUid).update({
+            mustChangePassword: true,
+            updatedAt: now,
+          })
+        : Promise.resolve(),
+      privateAuthStateCol().doc(targetUid).set({
+        requiredChangeFingerprint,
+        updatedAt: now,
+      }),
+    ]);
+
+    await writeAuditLog({
+      caller,
+      action: "MEMBER_PASSWORD_RESET",
+      details: `Reset password for ${targetRole} (uid=${targetUid}) and enforced mandatory password change on next login`,
+    });
+
+    logger.info("Member password reset", {
+      callerUid: caller.uid,
+      targetUid,
+      targetRole,
+    });
+
+    return {
+      uid: targetUid,
+      mustChangePassword: true,
+    };
+  }
+);
 
 /**
  * Activates or deactivates a member account in both Firebase Auth and Firestore.
@@ -455,17 +562,6 @@ export const setMemberActive = onCall(CALLABLE_OPTIONS, async (request) => {
     : undefined;
 
   assertNotPermanentOwnerTarget(memberData, authUser);
-
-  if (
-    memberData?.role === "ADMIN" &&
-    caller.role !== "OWNER" &&
-    caller.permissions?.canCreateAdmins !== true
-  ) {
-    throw new HttpsError(
-      "permission-denied",
-      "Only OWNER or an ADMIN with canCreateAdmins permission can activate or deactivate ADMIN accounts."
-    );
-  }
 
   if (authUser) {
     await auth.updateUser(targetUid, { disabled: !isActive });
@@ -558,17 +654,6 @@ export const deleteMember = onCall(CALLABLE_OPTIONS, async (request) => {
 
   assertNotPermanentOwnerTarget(memberData, authUser);
 
-  if (
-    memberData?.role === "ADMIN" &&
-    caller.role !== "OWNER" &&
-    caller.permissions?.canCreateAdmins !== true
-  ) {
-    throw new HttpsError(
-      "permission-denied",
-      "Only OWNER or an ADMIN with canCreateAdmins permission can delete ADMIN accounts."
-    );
-  }
-
   if (authUser) {
     await auth.revokeRefreshTokens(targetUid).catch(() => undefined);
     await auth.deleteUser(targetUid).catch((err: unknown) => {
@@ -581,6 +666,10 @@ export const deleteMember = onCall(CALLABLE_OPTIONS, async (request) => {
   if (memberSnap.exists) {
     await membersCol().doc(targetUid).delete();
   }
+  await privateAuthStateCol()
+    .doc(targetUid)
+    .delete()
+    .catch(() => undefined);
 
   const targetEmail = memberData?.email || authUser?.email;
   if (
@@ -775,24 +864,6 @@ export const updateMemberPermissions = onCall(
       throw new HttpsError(
         "failed-precondition",
         "Account-creation permissions can only be assigned to ADMIN or SUB_ADMIN accounts."
-      );
-    }
-
-    if (targetRole === "ADMIN" && caller.role !== "OWNER") {
-      throw new HttpsError(
-        "permission-denied",
-        "Only the permanent OWNER can update ADMIN permissions."
-      );
-    }
-
-    if (
-      targetRole === "SUB_ADMIN" &&
-      caller.role !== "OWNER" &&
-      caller.permissions?.canCreateSubAdmins !== true
-    ) {
-      throw new HttpsError(
-        "permission-denied",
-        "Your ADMIN account does not have permission to manage SUB_ADMIN permissions."
       );
     }
 

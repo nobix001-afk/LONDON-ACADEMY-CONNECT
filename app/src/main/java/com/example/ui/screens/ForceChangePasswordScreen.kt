@@ -47,15 +47,14 @@ private const val FORCE_PW_TIMEOUT_MS = 15_000L
 @Composable
 fun ForceChangePasswordScreen(
     member: FirestoreAcademyMember,
-    onPasswordUpdated: suspend () -> Unit,
+    onPasswordUpdated: suspend () -> Result<Unit>,
     onSignOut: () -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
 
-    var currentPassword by remember { mutableStateOf("") }
+    // Exactly two input fields: New Password and Confirm New Password
     var newPassword by remember { mutableStateOf("") }
     var confirmPassword by remember { mutableStateOf("") }
-    var showCurrent by remember { mutableStateOf(false) }
     var showNew by remember { mutableStateOf(false) }
     var showConfirm by remember { mutableStateOf(false) }
     var isUpdating by remember { mutableStateOf(false) }
@@ -65,50 +64,51 @@ fun ForceChangePasswordScreen(
         if (isUpdating) return
         errorMessage = null
 
-        if (currentPassword.isEmpty()) {
-            errorMessage = "Please enter your current temporary password."
-            return
-        }
-        if (newPassword.length < 8) {
-            errorMessage = "New password must be at least 8 characters long."
-            return
-        }
-        if (!newPassword.any { it.isLetter() } || !newPassword.any { it.isDigit() }) {
-            errorMessage = "New password must include both letters and numbers."
-            return
-        }
-        if (newPassword == currentPassword) {
-            errorMessage = "New password must be different from your current password."
-            return
-        }
-        if (newPassword != confirmPassword) {
-            errorMessage = "New password and confirmation do not match."
+        val validationError = GoogleAuthManager.validateFirstLoginNewPassword(
+            newPassword = newPassword,
+            confirmPassword = confirmPassword
+        )
+        if (validationError != null) {
+            errorMessage = validationError
             return
         }
 
+        val submittedNew = newPassword
+        val submittedConfirm = confirmPassword
         isUpdating = true
         coroutineScope.launch {
             try {
-                val result = withTimeout(FORCE_PW_TIMEOUT_MS) {
-                    GoogleAuthManager.updateCurrentUserPassword(
-                        currentPassword = currentPassword,
-                        newPassword = newPassword
+                // Step 1: Update Firebase Authentication password securely
+                val authUpdateResult = withTimeout(FORCE_PW_TIMEOUT_MS) {
+                    GoogleAuthManager.updateFirstLoginPassword(
+                        newPassword = submittedNew,
+                        confirmPassword = submittedConfirm
                     )
                 }
-                result.onSuccess {
-                    currentPassword = ""
-                    newPassword = ""
-                    confirmPassword = ""
+                if (authUpdateResult.isFailure) {
+                    errorMessage = authUpdateResult.exceptionOrNull()?.message
+                        ?: "Unable to update password. Please try again."
+                    return@launch
+                }
+
+                // Clear password inputs from memory as soon as Firebase Auth succeeds
+                newPassword = ""
+                confirmPassword = ""
+
+                // Step 2: Clear mustChangePassword strictly via trusted server-side Cloud Function
+                val serverClearResult = withTimeout(FORCE_PW_TIMEOUT_MS) {
                     onPasswordUpdated()
-                }.onFailure { err ->
-                    errorMessage = err.message ?: "Unable to update password. Please try again."
+                }
+                serverClearResult.onFailure { err ->
+                    errorMessage = err.message
+                        ?: "Password was updated, but server verification could not complete. Please try again or sign out and sign in with your new password."
                 }
             } catch (_: TimeoutCancellationException) {
                 errorMessage = "Password update timed out after 15 seconds. Please check your internet connection and try again."
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e("ForceChangePassword", "Unexpected error updating password", t)
+                Log.e("ForceChangePassword", "Unexpected error updating password: ${t.javaClass.simpleName}")
                 errorMessage = "Unable to update password. Please try again."
             } finally {
                 isUpdating = false
@@ -247,7 +247,7 @@ fun ForceChangePasswordScreen(
                     Spacer(modifier = Modifier.height(4.dp))
 
                     Text(
-                        text = "You must create a personal password before accessing your account. Use at least 8 characters with both letters and numbers.",
+                        text = "For your account security, you must set a new personal password before accessing your dashboard. Use at least 8 characters with both letters and numbers.",
                         fontFamily = InterFontFamily,
                         fontSize = 13.sp,
                         color = MutedText
@@ -298,38 +298,6 @@ fun ForceChangePasswordScreen(
                     )
 
                     OutlinedTextField(
-                        value = currentPassword,
-                        onValueChange = {
-                            currentPassword = it
-                            errorMessage = null
-                        },
-                        label = { Text("Current Temporary Password", fontFamily = InterFontFamily) },
-                        singleLine = true,
-                        enabled = !isUpdating,
-                        visualTransformation = if (showCurrent) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Next
-                        ),
-                        trailingIcon = {
-                            IconButton(onClick = { showCurrent = !showCurrent }) {
-                                Icon(
-                                    imageVector = if (showCurrent) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showCurrent) "Hide current password" else "Show current password",
-                                    tint = RoyalNavy
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("force_current_password_input")
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    OutlinedTextField(
                         value = newPassword,
                         onValueChange = {
                             newPassword = it
@@ -344,7 +312,10 @@ fun ForceChangePasswordScreen(
                             imeAction = ImeAction.Next
                         ),
                         trailingIcon = {
-                            IconButton(onClick = { showNew = !showNew }) {
+                            IconButton(
+                                onClick = { showNew = !showNew },
+                                modifier = Modifier.size(48.dp)
+                            ) {
                                 Icon(
                                     imageVector = if (showNew) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                     contentDescription = if (showNew) "Hide new password" else "Show new password",
@@ -379,7 +350,10 @@ fun ForceChangePasswordScreen(
                             onDone = { submitNewPassword() }
                         ),
                         trailingIcon = {
-                            IconButton(onClick = { showConfirm = !showConfirm }) {
+                            IconButton(
+                                onClick = { showConfirm = !showConfirm },
+                                modifier = Modifier.size(48.dp)
+                            ) {
                                 Icon(
                                     imageVector = if (showConfirm) Icons.Default.VisibilityOff else Icons.Default.Visibility,
                                     contentDescription = if (showConfirm) "Hide confirm password" else "Show confirm password",

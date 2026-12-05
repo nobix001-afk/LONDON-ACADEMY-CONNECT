@@ -7,6 +7,7 @@ setGlobalOptions({
 });
 
 export {
+  completeFirstLoginPasswordChange,
   createMember,
   deleteMember,
   ensureOwnerAccount,

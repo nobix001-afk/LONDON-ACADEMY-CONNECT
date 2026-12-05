@@ -36,6 +36,7 @@ export const CREATABLE_ROLES = [
 export type CreatableRole = (typeof CREATABLE_ROLES)[number];
 
 export const PORTAL_PASSWORD_ROLES = [
+  "ADMIN",
   "SUB_ADMIN",
   "TEACHER",
   "STAFF",
