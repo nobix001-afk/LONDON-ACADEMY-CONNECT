@@ -31,10 +31,10 @@ interface AppDao {
     @Query("SELECT * FROM users")
     fun getAllUsersFlow(): Flow<List<UserEntity>>
 
-    @Query("DELETE FROM users WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) AND role != 'ADMIN' AND LOWER(TRIM(userId)) != 'ownerla000' AND LOWER(TRIM(email)) != 'nobix001@gmail.com'")
+    @Query("DELETE FROM users WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) AND role != 'ADMIN' AND LOWER(TRIM(userId)) NOT IN ('adminla000', 'ownerla000') AND LOWER(TRIM(email)) != 'nobix001@gmail.com'")
     suspend fun deleteNonAdminUser(userId: String)
 
-    @Query("DELETE FROM users WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) AND role = 'ADMIN' AND LOWER(TRIM(userId)) != 'ownerla000' AND LOWER(TRIM(email)) != 'nobix001@gmail.com'")
+    @Query("DELETE FROM users WHERE LOWER(TRIM(userId)) = LOWER(TRIM(:userId)) AND role = 'ADMIN' AND LOWER(TRIM(userId)) NOT IN ('adminla000', 'ownerla000') AND LOWER(TRIM(email)) != 'nobix001@gmail.com'")
     suspend fun deleteAdminUser(userId: String)
 
     // Employees

@@ -4,6 +4,7 @@ import { logger } from "firebase-functions/v2";
 import { HttpsError, onCall } from "firebase-functions/v2/https";
 import {
   MemberDocument,
+  PERMANENT_OWNER_DISPLAY_NAME,
   PERMANENT_OWNER_EMAIL,
   PERMANENT_OWNER_USERNAME,
   PORTAL_PASSWORD_ROLES,
@@ -17,6 +18,7 @@ import {
   buildSyntheticEmail,
   emailToKey,
   isAdminOrOwnerCaller,
+  isLegacyOwnerDisplayName,
   isPermanentOwnerEmail,
   isPermanentOwnerUsername,
   normalizeAndValidateEmail,
@@ -78,7 +80,7 @@ async function getAuthUserByEmailOrNull(
  * - ADMIN: can create accounts strictly according to their assigned permissions.
  * - SUB_ADMIN: can create TEACHER, STAFF, or STUDENT strictly according to their assigned permissions (never ADMIN/SUB_ADMIN).
  * - TEACHER, STAFF, STUDENT: strictly denied.
- * - Never allows creating another OWNER or targeting ownerla000 / nobix001@gmail.com.
+ * - Never allows creating another OWNER or targeting adminla000 / ownerla000 / nobix001@gmail.com.
  * - Never stores or logs passwords; forces mustChangePassword = true for all portal accounts.
  */
 export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
@@ -103,7 +105,7 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
     if (isPermanentOwnerEmail(email)) {
       throw new HttpsError(
         "permission-denied",
-        "The permanent Owner email cannot be added or modified as an Admin invite."
+        "Admin Main Account email cannot be added or modified as an Admin invite."
       );
     }
 
@@ -204,7 +206,7 @@ export const createMember = onCall(CALLABLE_OPTIONS, async (request) => {
   if (isPermanentOwnerUsername(portalUserId) || isPermanentOwnerEmail(syntheticEmail)) {
     throw new HttpsError(
       "permission-denied",
-      "The permanent Owner username (ownerla000) is reserved and cannot be assigned."
+      `Username '${PERMANENT_OWNER_USERNAME}' is reserved for Admin Main Account and cannot be assigned.`
     );
   }
 
@@ -613,30 +615,36 @@ export const deleteMember = onCall(CALLABLE_OPTIONS, async (request) => {
 });
 
 /**
- * Idempotently ensures the single permanent OWNER account exists in Firebase Auth
- * (email: nobix001@gmail.com) and Firestore (/academy/main/members/{uid} with
- * username: ownerla000, role: OWNER, isActive: true).
+ * Idempotently ensures the single permanent OWNER account (Admin Main Account) exists in
+ * Firebase Auth (email: nobix001@gmail.com) and Firestore (/academy/main/members/{uid} with
+ * username: adminla000, role: OWNER, isActive: true).
  *
  * Security guarantees:
  * - Uses ONLY immutable server constants (never accepts email, username, role, or password from caller).
+ * - NEVER deletes or recreates the existing Firebase Auth user (preserves original UID).
  * - NEVER sets, hardcodes, returns, or logs any password.
- * - Because no password is set on initial creation, nobody can sign in until the owner of
- *   nobix001@gmail.com either signs in with Google or completes Firebase Auth's email-based
- *   password setup/reset link sent privately to nobix001@gmail.com.
+ * - Updates existing /academy/main/members/{uid} in-place without creating duplicate records.
  */
 export const ensureOwnerAccount = onCall(CALLABLE_OPTIONS, async () => {
   let ownerAuthUser = await getAuthUserByEmailOrNull(PERMANENT_OWNER_EMAIL);
   if (!ownerAuthUser) {
     ownerAuthUser = await auth.createUser({
       email: PERMANENT_OWNER_EMAIL,
-      displayName: "Academy Owner",
+      displayName: PERMANENT_OWNER_DISPLAY_NAME,
       emailVerified: true,
       disabled: false,
     });
-  } else if (ownerAuthUser.disabled) {
-    ownerAuthUser = await auth.updateUser(ownerAuthUser.uid, {
-      disabled: false,
-    });
+  } else {
+    const authUpdates: { disabled?: boolean; displayName?: string } = {};
+    if (ownerAuthUser.disabled) {
+      authUpdates.disabled = false;
+    }
+    if (isLegacyOwnerDisplayName(ownerAuthUser.displayName)) {
+      authUpdates.displayName = PERMANENT_OWNER_DISPLAY_NAME;
+    }
+    if (Object.keys(authUpdates).length > 0) {
+      ownerAuthUser = await auth.updateUser(ownerAuthUser.uid, authUpdates);
+    }
   }
 
   const existingClaims = ownerAuthUser.customClaims ?? {};
@@ -656,6 +664,9 @@ export const ensureOwnerAccount = onCall(CALLABLE_OPTIONS, async () => {
   const ownerMemberRef = membersCol().doc(ownerAuthUser.uid);
   const ownerMemberSnap = await ownerMemberRef.get();
   const now = FieldValue.serverTimestamp();
+  const canonicalDisplayName = isLegacyOwnerDisplayName(ownerAuthUser.displayName)
+    ? PERMANENT_OWNER_DISPLAY_NAME
+    : ownerAuthUser.displayName!.trim();
 
   if (!ownerMemberSnap.exists) {
     const ownerDoc: MemberDocument = {
@@ -664,7 +675,7 @@ export const ensureOwnerAccount = onCall(CALLABLE_OPTIONS, async () => {
       isActive: true,
       email: PERMANENT_OWNER_EMAIL,
       portalUserId: PERMANENT_OWNER_USERNAME,
-      displayName: ownerAuthUser.displayName?.trim() || "Academy Owner",
+      displayName: canonicalDisplayName,
       linkedEntityId: null,
       permissions: null,
       mustChangePassword: false,
@@ -675,32 +686,40 @@ export const ensureOwnerAccount = onCall(CALLABLE_OPTIONS, async () => {
     await ownerMemberRef.set(ownerDoc);
   } else {
     const existingData = ownerMemberSnap.data() as Partial<MemberDocument>;
+    const needsDisplayNameRepair = isLegacyOwnerDisplayName(existingData.displayName);
     const needsRepair =
       existingData.role !== "OWNER" ||
       existingData.isActive !== true ||
       existingData.email !== PERMANENT_OWNER_EMAIL ||
       existingData.portalUserId !== PERMANENT_OWNER_USERNAME ||
-      existingData.mustChangePassword === true;
+      existingData.mustChangePassword === true ||
+      needsDisplayNameRepair;
     if (needsRepair) {
-      await ownerMemberRef.update({
+      const updatePayload: Record<string, unknown> = {
         role: "OWNER",
         isActive: true,
         email: PERMANENT_OWNER_EMAIL,
         portalUserId: PERMANENT_OWNER_USERNAME,
         mustChangePassword: false,
         updatedAt: now,
-      });
+      };
+      if (needsDisplayNameRepair) {
+        updatePayload.displayName = PERMANENT_OWNER_DISPLAY_NAME;
+      }
+      await ownerMemberRef.update(updatePayload);
     }
   }
 
   logger.info("Ensured permanent OWNER account", {
     username: PERMANENT_OWNER_USERNAME,
+    displayName: PERMANENT_OWNER_DISPLAY_NAME,
     role: "OWNER",
   });
 
   return {
     ensured: true,
     username: PERMANENT_OWNER_USERNAME,
+    displayName: PERMANENT_OWNER_DISPLAY_NAME,
     role: "OWNER",
   };
 });

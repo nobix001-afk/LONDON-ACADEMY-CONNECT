@@ -11,14 +11,25 @@ import com.google.firebase.firestore.ServerTimestamp
 
 const val SYNTHETIC_EMAIL_DOMAIN = "portal.londonacademy.internal"
 const val PERMANENT_OWNER_EMAIL = "nobix001@gmail.com"
-const val PERMANENT_OWNER_USERNAME = "ownerla000"
+const val PERMANENT_OWNER_USERNAME = "adminla000"
+const val LEGACY_OWNER_USERNAME = "ownerla000"
+const val PERMANENT_OWNER_DISPLAY_NAME = "Admin Main Account"
 
 fun normalizeUsername(raw: String): String =
     raw.trim().lowercase(java.util.Locale.ROOT)
 
+fun isLegacyOwnerDisplayName(displayName: String?): Boolean {
+    val trimmed = displayName?.trim().orEmpty()
+    return trimmed.isBlank() ||
+        trimmed.equals("Academy Owner", ignoreCase = true) ||
+        trimmed.equals("Owner", ignoreCase = true)
+}
+
 fun isPermanentOwnerIdentifier(identifier: String): Boolean {
     val normalized = normalizeUsername(identifier)
-    return normalized == PERMANENT_OWNER_USERNAME || normalized == PERMANENT_OWNER_EMAIL
+    return normalized == PERMANENT_OWNER_USERNAME ||
+        normalized == LEGACY_OWNER_USERNAME ||
+        normalized == PERMANENT_OWNER_EMAIL
 }
 
 fun portalIdToSyntheticEmail(portalUserId: String): String {
@@ -29,7 +40,7 @@ fun portalIdToSyntheticEmail(portalUserId: String): String {
 
 /**
  * Resolves a case-insensitive login identifier to its Firebase Auth email.
- * The permanent OWNER username (ownerla000 in any casing) and registered email
+ * The permanent OWNER username (adminla000 in any casing) and registered email
  * both authenticate against nobix001@gmail.com; all other portal accounts map
  * to <lowercase_username>@portal.londonacademy.internal.
  */
@@ -208,14 +219,20 @@ data class FirestoreAcademyMember(
             val rawPortalUserId = normalizeUsername((snap.get("portalUserId") as? String).orEmpty())
             val isPermanentOwner = role == "OWNER" ||
                 rawEmail == PERMANENT_OWNER_EMAIL ||
-                rawPortalUserId == PERMANENT_OWNER_USERNAME
+                rawPortalUserId == PERMANENT_OWNER_USERNAME ||
+                rawPortalUserId == LEGACY_OWNER_USERNAME
             val email = if (isPermanentOwner) PERMANENT_OWNER_EMAIL else rawEmail
             val portalUserId = if (isPermanentOwner) {
-                rawPortalUserId.ifBlank { PERMANENT_OWNER_USERNAME }
+                PERMANENT_OWNER_USERNAME
             } else {
                 rawPortalUserId
             }
-            val displayName = (snap.get("displayName") as? String)?.trim().orEmpty()
+            val rawDisplayName = (snap.get("displayName") as? String)?.trim().orEmpty()
+            val displayName = if (isPermanentOwner && isLegacyOwnerDisplayName(rawDisplayName)) {
+                PERMANENT_OWNER_DISPLAY_NAME
+            } else {
+                rawDisplayName
+            }
             val linkedEntityId = (snap.get("linkedEntityId") as? String)?.trim().orEmpty()
             val mustChangePassword = if (isPermanentOwner) false else (snap.get("mustChangePassword") as? Boolean) == true
             val updatedAtMillis = (snap.get("updatedAt") as? Timestamp)?.toDate()?.time

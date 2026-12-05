@@ -161,7 +161,8 @@ async function seedCoreMembers({ subAdminPermissions } = {}) {
       role: "OWNER",
       isActive: true,
       email: OWNER_EMAIL,
-      displayName: "Academy Owner",
+      portalUserId: "adminla000",
+      displayName: "Admin Main Account",
       createdByUid: OWNER_UID,
       createdAt: serverTimestamp(),
     });
@@ -354,13 +355,14 @@ test("Email spoofing (email_verified: false) for nobix001@gmail.com is rejected"
 test("Permanent Owner (nobix001@gmail.com) can bootstrap and is permanently protected from deletion, demotion, or modification by Admins", async () => {
   const owner = ownerDb();
 
-  // Owner bootstraps own immutable OWNER doc
+  // Owner bootstraps own immutable OWNER doc (starting with legacy ownerla000 then migrating in-place to adminla000)
   await assertSucceeds(
     academy(owner).collection("members").doc(OWNER_UID).set({
       uid: OWNER_UID,
       role: "OWNER",
       isActive: true,
       email: OWNER_EMAIL,
+      portalUserId: "ownerla000",
       displayName: "Academy Owner",
       createdByUid: OWNER_UID,
       createdAt: serverTimestamp(),
@@ -394,10 +396,11 @@ test("Permanent Owner (nobix001@gmail.com) can bootstrap and is permanently prot
     })
   );
 
-  // Owner can update harmless displayName on own record
+  // Owner can update displayName and migrate portalUserId in-place to canonical adminla000 on own record
   await assertSucceeds(
     academy(owner).collection("members").doc(OWNER_UID).update({
-      displayName: "Founder & Owner",
+      displayName: "Admin Main Account",
+      portalUserId: "adminla000",
       updatedAt: serverTimestamp(),
     })
   );
@@ -431,7 +434,7 @@ test("Permanent Owner (nobix001@gmail.com) can bootstrap and is permanently prot
       updatedAt: serverTimestamp(),
     })
   );
-  // Admin 1 CANNOT promote anyone to OWNER or target nobix001@gmail.com in admin_invites
+  // Admin 1 CANNOT promote anyone to OWNER, hijack adminla000/ownerla000, or target nobix001@gmail.com
   await assertFails(
     academy(admin1).collection("members").doc("fake_owner").set({
       uid: "fake_owner",
@@ -439,6 +442,30 @@ test("Permanent Owner (nobix001@gmail.com) can bootstrap and is permanently prot
       isActive: true,
       email: "fake@gmail.com",
       displayName: "Fake Owner",
+      createdByUid: ADMIN1_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    academy(admin1).collection("members").doc("hijack_adminla000").set({
+      uid: "hijack_adminla000",
+      role: "STUDENT",
+      isActive: true,
+      email: "adminla000@portal.londonacademy.internal",
+      portalUserId: "adminla000",
+      displayName: "Hijack New Username",
+      createdByUid: ADMIN1_UID,
+      createdAt: serverTimestamp(),
+    })
+  );
+  await assertFails(
+    academy(admin1).collection("members").doc("hijack_ownerla000").set({
+      uid: "hijack_ownerla000",
+      role: "STUDENT",
+      isActive: true,
+      email: "ownerla000@portal.londonacademy.internal",
+      portalUserId: "ownerla000",
+      displayName: "Hijack Legacy Username",
       createdByUid: ADMIN1_UID,
       createdAt: serverTimestamp(),
     })

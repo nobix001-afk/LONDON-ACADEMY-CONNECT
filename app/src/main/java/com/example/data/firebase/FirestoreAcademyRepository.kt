@@ -115,14 +115,26 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                     isPermanentOwnerIdentifier(member.portalUserId)
                 if (isPermanentOwner) {
                     val rawStoredUsername = (snap.get("portalUserId") as? String)?.trim().orEmpty()
-                    if (rawStoredUsername != PERMANENT_OWNER_USERNAME) {
+                    val rawStoredDisplayName = (snap.get("displayName") as? String)?.trim().orEmpty()
+                    val needsUsernameUpdate = rawStoredUsername != PERMANENT_OWNER_USERNAME
+                    val needsDisplayNameUpdate = isLegacyOwnerDisplayName(rawStoredDisplayName)
+                    val effectiveDisplayName = if (needsDisplayNameUpdate) {
+                        PERMANENT_OWNER_DISPLAY_NAME
+                    } else {
+                        rawStoredDisplayName
+                    }
+                    if (needsUsernameUpdate || needsDisplayNameUpdate) {
+                        val updates = buildMap<String, Any> {
+                            if (needsUsernameUpdate) {
+                                put("portalUserId", PERMANENT_OWNER_USERNAME)
+                            }
+                            if (needsDisplayNameUpdate) {
+                                put("displayName", PERMANENT_OWNER_DISPLAY_NAME)
+                            }
+                            put("updatedAt", FieldValue.serverTimestamp())
+                        }
                         runCatching {
-                            docRef.update(
-                                mapOf(
-                                    "portalUserId" to PERMANENT_OWNER_USERNAME,
-                                    "updatedAt" to FieldValue.serverTimestamp()
-                                )
-                            ).await()
+                            docRef.update(updates).await()
                         }
                     }
                     return MemberVerificationOutcome.Active(
@@ -131,6 +143,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                             isActive = true,
                             email = PERMANENT_OWNER_EMAIL,
                             portalUserId = PERMANENT_OWNER_USERNAME,
+                            displayName = effectiveDisplayName,
                             mustChangePassword = false
                         )
                     )
@@ -176,7 +189,12 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             // Permanent Owner first-sign-in bootstrap (permitted by firestore.rules)
             if (normalizedEmail == PERMANENT_OWNER_EMAIL) {
                 currentStep = "creating permanent owner member document"
-                val displayName = user.displayName?.trim()?.takeIf { it.isNotBlank() } ?: "Academy Owner"
+                val authDisplayName = user.displayName?.trim().orEmpty()
+                val displayName = if (isLegacyOwnerDisplayName(authDisplayName)) {
+                    PERMANENT_OWNER_DISPLAY_NAME
+                } else {
+                    authDisplayName
+                }
                 val ownerPayload = mapOf(
                     "uid" to user.uid,
                     "role" to "OWNER",

@@ -4,6 +4,7 @@ import { CallableRequest, HttpsError } from "firebase-functions/v2/https";
 import {
   CREATABLE_ROLES,
   CreatableRole,
+  LEGACY_OWNER_USERNAME,
   MAX_PASSWORD_LENGTH,
   MemberDocument,
   MemberPermissions,
@@ -36,10 +37,18 @@ export function isPermanentOwnerEmail(email: unknown): boolean {
 }
 
 export function isPermanentOwnerUsername(username: unknown): boolean {
+  if (typeof username !== "string") return false;
+  const normalized = username.trim().toLowerCase();
   return (
-    typeof username === "string" &&
-    username.trim().toLowerCase() === PERMANENT_OWNER_USERNAME
+    normalized === PERMANENT_OWNER_USERNAME ||
+    normalized === LEGACY_OWNER_USERNAME
   );
+}
+
+export function isLegacyOwnerDisplayName(displayName: unknown): boolean {
+  if (typeof displayName !== "string") return true;
+  const trimmed = displayName.trim().toLowerCase();
+  return trimmed.length === 0 || trimmed === "academy owner" || trimmed === "owner";
 }
 
 /**
@@ -484,8 +493,8 @@ export function isAdminOrOwnerCaller(caller: CallerContext): boolean {
 }
 
 /**
- * Guarantees nobix001@gmail.com / ownerla000 and any OWNER record can NEVER be modified,
- * disabled, downgraded, reset, or deleted by anyone.
+ * Guarantees nobix001@gmail.com / adminla000 (and legacy ownerla000) and any OWNER record
+ * can NEVER be modified, disabled, downgraded, reset, or deleted by anyone.
  */
 export function assertNotPermanentOwnerTarget(
   memberData: Partial<MemberDocument> | undefined,
@@ -503,7 +512,7 @@ export function assertNotPermanentOwnerTarget(
   if (isOwnerMember || isOwnerAuth) {
     throw new HttpsError(
       "permission-denied",
-      "The permanent Owner account (ownerla000 / nobix001@gmail.com) is protected and cannot be modified, disabled, downgraded, reset, or deleted."
+      `Admin Main Account (${PERMANENT_OWNER_USERNAME} / ${PERMANENT_OWNER_EMAIL}) is protected and cannot be modified, disabled, downgraded, reset, or deleted.`
     );
   }
 }

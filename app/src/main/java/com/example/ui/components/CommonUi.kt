@@ -459,6 +459,7 @@ fun RoleBadge(
 ) {
     val normalized = role.trim().uppercase()
     val displayLabel = when (normalized) {
+        "OWNER" -> "ADMIN MAIN ACCOUNT"
         "SUB_ADMIN" -> "SUB ADMIN"
         else -> normalized.replace("_", " ")
     }

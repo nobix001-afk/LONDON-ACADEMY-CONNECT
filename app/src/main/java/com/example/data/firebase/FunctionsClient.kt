@@ -79,7 +79,7 @@ object FunctionsClient {
             (cleanEmail.isNotBlank() && isPermanentOwnerIdentifier(cleanEmail))
         ) {
             return FunctionsCallResult.Error(
-                "The permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL) is reserved and cannot be created or modified."
+                "Admin Main Account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL) is reserved and cannot be created or modified."
             )
         }
 

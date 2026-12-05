@@ -64,7 +64,7 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
             return
         }
         if (isPermanentOwnerIdentifier(cleanId)) {
-            errorMessage = "Username '$PERMANENT_OWNER_USERNAME' is reserved for the permanent Owner account."
+            errorMessage = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
             return
         }
 

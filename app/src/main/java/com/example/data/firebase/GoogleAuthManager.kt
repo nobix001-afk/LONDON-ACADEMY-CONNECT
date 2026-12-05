@@ -596,7 +596,7 @@ object GoogleAuthManager {
             return Result.failure(
                 OwnerPasswordResetStageException(
                     OwnerPasswordResetStage.SEND_EMAIL,
-                    "SEND EMAIL failure\nDetails: Password reset is restricted exclusively to the permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL)."
+                    "SEND EMAIL failure\nDetails: Password reset is restricted exclusively to Admin Main Account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL)."
                 )
             )
         }
@@ -775,7 +775,7 @@ object GoogleAuthManager {
                 return Result.failure(
                     OwnerPasswordResetStageException(
                         OwnerPasswordResetStage.VERIFY_LINK,
-                        "VERIFY LINK failure (verifyPasswordResetCode)\nDetails: This reset link does not belong to the permanent Owner email ($PERMANENT_OWNER_EMAIL)."
+                        "VERIFY LINK failure (verifyPasswordResetCode)\nDetails: This reset link does not belong to Admin Main Account ($PERMANENT_OWNER_EMAIL)."
                     )
                 )
             }
@@ -811,7 +811,7 @@ object GoogleAuthManager {
 
             clearOwnerPasswordResetCooldownForExpiredLink()
             Result.success(
-                "Password reset successful! Your permanent Owner password has been updated. Sign in now using username $PERMANENT_OWNER_USERNAME and your new password."
+                "Password reset successful! Your Admin Main Account password has been updated. Sign in now using username $PERMANENT_OWNER_USERNAME and your new password."
             )
         } finally {
             ownerPasswordConfirmInFlight.set(false)

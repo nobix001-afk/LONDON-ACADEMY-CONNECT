@@ -397,7 +397,12 @@ class EduViewModel(
                 }
             }
         )
-        val displayName = member.displayName.ifBlank { firebaseDisplayName.ifBlank { "Academy Member" } }
+        val rawMemberName = member.displayName.ifBlank { firebaseDisplayName }
+        val displayName = if (member.isPermanentOwnerAccount && com.example.data.firebase.isLegacyOwnerDisplayName(rawMemberName)) {
+            com.example.data.firebase.PERMANENT_OWNER_DISPLAY_NAME
+        } else {
+            rawMemberName.ifBlank { "Academy Member" }
+        }
         _currentUser.value = UserEntity(
             userId = portalId,
             name = displayName,
@@ -479,7 +484,7 @@ class EduViewModel(
         val actor = _currentUser.value
         val canCreateAdmins = authenticatedMember?.canCreateRole("ADMIN") == true
         if (actor == null || actor.role != UserRole.ADMIN || !canCreateAdmins) {
-            val msg = "Only the Owner or an Admin with 'Create Admins' permission can create new Administrator accounts."
+            val msg = "Only Admin Main Account or an Admin with 'Create Admins' permission can create new Administrator accounts."
             showMessage(msg, isError = true)
             onResult(false, msg)
             return
@@ -511,7 +516,7 @@ class EduViewModel(
         val actor = _currentUser.value
         val canManageAdmins = authenticatedMember?.canCreateRole("ADMIN") == true
         if (actor == null || actor.role != UserRole.ADMIN || !canManageAdmins) {
-            val msg = "Only the Owner or an Admin with 'Create Admins' permission can remove another Administrator."
+            val msg = "Only Admin Main Account or an Admin with 'Create Admins' permission can remove another Administrator."
             showMessage(msg, isError = true)
             onResult(false, msg)
             return
@@ -1033,7 +1038,7 @@ class EduViewModel(
 
             val normalizedUserId = normalizeUsername(userId)
             if (isPermanentOwnerIdentifier(normalizedUserId)) {
-                onResult(false, "Username '$PERMANENT_OWNER_USERNAME' is reserved for the permanent Owner account.")
+                onResult(false, "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account.")
                 return@launch
             }
 

@@ -44,13 +44,13 @@ service cloud.firestore {
       return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
     }
 
-    // Permanent Super-Owner anchor: ownerla000 / nobix001@gmail.com (requires verified email)
+    // Permanent Super-Owner anchor: adminla000 (legacy ownerla000 also reserved) / nobix001@gmail.com (requires verified email)
     function isPermanentOwnerEmail(email) {
       return email is string && email.trim().lower() == 'nobix001@gmail.com';
     }
 
     function isPermanentOwnerUsername(username) {
-      return username is string && username.trim().lower() == 'ownerla000';
+      return username is string && username.trim().lower() in ['adminla000', 'ownerla000'];
     }
 
     function isPermanentOwner() {
@@ -583,7 +583,7 @@ service cloud.firestore {
       // - ADMIN: can create accounts strictly according to their assigned permissions.
       // - SUB_ADMIN: can create TEACHER, STAFF, STUDENT strictly according to their assigned permissions (never ADMIN/SUB_ADMIN).
       // - TEACHER, STAFF, STUDENT: can NEVER create any account.
-      // - Permanent Owner (ownerla000 / nobix001@gmail.com) can NEVER be deleted, disabled, demoted, or modified by others.
+      // - Admin Main Account (internal role OWNER; adminla000 / nobix001@gmail.com) can NEVER be deleted, disabled, demoted, or modified by others.
       match /members/{memberUid} {
         allow get: if isSignedIn() && isValidId(memberUid) && (
           request.auth.uid == memberUid || isAdminOrOwner()
@@ -626,44 +626,39 @@ service cloud.firestore {
                          incoming().uid == existing().uid &&
                          incoming().createdByUid == existing().createdByUid &&
                          incoming().createdAt == existing().createdAt && (
-          // Permanent Owner updating only displayName, canonical portalUserId ('ownerla000'), or updatedAt on their own protected record
+          // Permanent Owner updating only displayName, canonical portalUserId ('adminla000'), or updatedAt on their own protected record
           (isProtectedOwnerMemberDoc(existing()) &&
            isPermanentOwner() &&
            request.auth.uid == memberUid &&
            incoming().role == 'OWNER' &&
            incoming().isActive == true &&
            incoming().email == existing().email &&
-           (!('portalUserId' in incoming()) || incoming().portalUserId == null || incoming().portalUserId == 'ownerla000') &&
+           (!('portalUserId' in incoming()) || incoming().portalUserId == null || isPermanentOwnerUsername(incoming().portalUserId)) &&
            incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'portalUserId', 'updatedAt'])) ||
-          // Permanent Owner managing any non-Owner member (including ADMINs and permissions)
+          // Permanent Owner or Active Admin managing a non-Owner member
           (!isProtectedOwnerMemberDoc(existing()) &&
-           isPermanentOwner() &&
            incoming().role != 'OWNER' &&
            !isPermanentOwnerEmail(incoming().email) &&
            (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
            isAllowedAssignedPermissions(incoming().role, incoming()) &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'updatedAt'])) ||
-          // Active Admin managing other non-Owner members (cannot self-escalate own permissions or grant canCreateAdmins)
-          (!isProtectedOwnerMemberDoc(existing()) &&
-           hasActiveRole('ADMIN') &&
-           request.auth.uid != memberUid &&
-           incoming().role != 'OWNER' &&
-           !isPermanentOwnerEmail(incoming().email) &&
-           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
-           isAllowedAssignedPermissions(incoming().role, incoming()) &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'updatedAt']) &&
-           (
-             // Managing another ADMIN requires canCreateAdmins and cannot change ADMIN permissions
-             (existing().role == 'ADMIN' &&
-              incoming().role == 'ADMIN' &&
-              adminHasPermission('canCreateAdmins') &&
-              !incoming().diff(existing()).affectedKeys().hasAny(['permissions'])) ||
-             // Managing lower roles (SUB_ADMIN, TEACHER, STAFF, STUDENT) without promoting to ADMIN
-             (existing().role in ['SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
-              incoming().role in ['SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
-              (!incoming().diff(existing()).affectedKeys().hasAny(['permissions']) ||
-               (incoming().role == 'SUB_ADMIN' && adminHasPermission('canCreateSubAdmins'))))
-           ))
+           incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'updatedAt']) && (
+            // Permanent Owner managing any non-Owner member (including ADMINs and permissions)
+            isPermanentOwner() ||
+            // Active Admin managing other non-Owner members (cannot self-escalate own permissions or grant canCreateAdmins)
+            (hasActiveRole('ADMIN') &&
+             request.auth.uid != memberUid && (
+               // Managing another ADMIN requires canCreateAdmins and cannot change ADMIN permissions
+               (existing().role == 'ADMIN' &&
+                incoming().role == 'ADMIN' &&
+                adminHasPermission('canCreateAdmins') &&
+                !incoming().diff(existing()).affectedKeys().hasAny(['permissions'])) ||
+               // Managing lower roles (SUB_ADMIN, TEACHER, STAFF, STUDENT) without promoting to ADMIN
+               (existing().role in ['SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+                incoming().role in ['SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['permissions']) ||
+                 (incoming().role == 'SUB_ADMIN' && adminHasPermission('canCreateSubAdmins'))))
+             ))
+          ))
         );
 
         // Permanent Owner document can NEVER be deleted by anyone; deleting an ADMIN requires OWNER or canCreateAdmins

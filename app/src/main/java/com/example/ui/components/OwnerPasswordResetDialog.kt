@@ -110,7 +110,7 @@ fun OwnerPasswordResetDialog(
         val normalized = normalizeUsername(identifierInput)
         if (!isPermanentOwnerIdentifier(normalized)) {
             sendEmailErrorMessage =
-                "SEND EMAIL failure\nDetails: Password reset is restricted exclusively to the permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL)."
+                "SEND EMAIL failure\nDetails: Password reset is restricted exclusively to Admin Main Account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL)."
             return
         }
 
@@ -173,7 +173,7 @@ fun OwnerPasswordResetDialog(
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.LockReset,
-                                        contentDescription = "Owner Password Reset",
+                                        contentDescription = "Admin Main Account Password Reset",
                                         tint = PureWhite,
                                         modifier = Modifier.size(24.dp)
                                     )
@@ -182,7 +182,7 @@ fun OwnerPasswordResetDialog(
                             Spacer(modifier = Modifier.width(12.dp))
                             Column {
                                 Text(
-                                    text = "Owner Password Reset",
+                                    text = "Admin Main Account Password Reset",
                                     fontFamily = PoppinsFontFamily,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 18.sp,
@@ -206,7 +206,7 @@ fun OwnerPasswordResetDialog(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = "Close Owner Password Reset",
+                                contentDescription = "Close Admin Main Account Password Reset",
                                 tint = PureWhite
                             )
                         }
@@ -254,7 +254,7 @@ fun OwnerPasswordResetDialog(
                                     identifierInput = it
                                     sendEmailErrorMessage = null
                                 },
-                                label = { Text("Owner Username or Email", fontFamily = InterFontFamily) },
+                                label = { Text("Admin Main Account Username or Email", fontFamily = InterFontFamily) },
                                 placeholder = { Text(PERMANENT_OWNER_USERNAME, fontFamily = InterFontFamily) },
                                 singleLine = true,
                                 enabled = !isDialogBusy,

@@ -168,7 +168,7 @@ fun ManageAdminsDialog(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "Only the Owner or an Admin with 'Create Admins' permission can create or remove Administrators.",
+                            text = "Only Admin Main Account or an Admin with 'Create Admins' permission can create or remove Administrators.",
                             fontSize = 12.sp,
                             color = DarkText,
                             modifier = Modifier.padding(12.dp)
@@ -323,7 +323,7 @@ fun ManageAdminsDialog(
                                         return@Button
                                     }
                                     if (isPermanentOwnerIdentifier(cleanId) || isPermanentOwnerIdentifier(cleanEmail)) {
-                                        formError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for the permanent Owner account."
+                                        formError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
                                         return@Button
                                     }
                                     val strengthErr = PasswordHasher.validateStrength(password)
@@ -537,13 +537,13 @@ fun ManageAdminsDialog(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.Shield,
-                                            contentDescription = "Protected Owner",
+                                            contentDescription = "Protected Admin Main Account",
                                             tint = RoyalNavy,
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(6.dp))
                                         Text(
-                                            text = "Permanent Owner account — protected from removal or downgrade",
+                                            text = "Admin Main Account — protected from removal or downgrade",
                                             fontSize = 11.sp,
                                             color = DarkText
                                         )

@@ -1,7 +1,9 @@
 export const REGION = "asia-southeast1" as const;
 
 export const PERMANENT_OWNER_EMAIL = "nobix001@gmail.com" as const;
-export const PERMANENT_OWNER_USERNAME = "ownerla000" as const;
+export const PERMANENT_OWNER_USERNAME = "adminla000" as const;
+export const LEGACY_OWNER_USERNAME = "ownerla000" as const;
+export const PERMANENT_OWNER_DISPLAY_NAME = "Admin Main Account" as const;
 
 export const SYNTHETIC_EMAIL_DOMAIN = "portal.londonacademy.internal" as const;
 

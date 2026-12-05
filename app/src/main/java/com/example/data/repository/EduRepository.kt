@@ -84,7 +84,7 @@ class EduRepository(
         }
         if (isPermanentOwnerIdentifier(cleanId) || isPermanentOwnerIdentifier(cleanEmail)) {
             return Result.failure(
-                IllegalArgumentException("Account '$PERMANENT_OWNER_USERNAME' ($PERMANENT_OWNER_EMAIL) is reserved for the permanent Owner.")
+                IllegalArgumentException("Account '$PERMANENT_OWNER_USERNAME' ($PERMANENT_OWNER_EMAIL) is reserved for Admin Main Account.")
             )
         }
         if (cleanName.isBlank() || cleanName.length > 100) {
@@ -120,7 +120,7 @@ class EduRepository(
     ): Result<Unit> {
         val cleanTarget = normalizeUsername(targetAdminId)
         if (isPermanentOwnerIdentifier(cleanTarget)) {
-            return Result.failure(IllegalArgumentException("The permanent Owner account cannot be deleted, deactivated, or downgraded."))
+            return Result.failure(IllegalArgumentException("Admin Main Account cannot be deleted, deactivated, or downgraded."))
         }
         if (cleanTarget == normalizeUsername(actorAdminId)) {
             return Result.failure(IllegalArgumentException("You cannot remove your own currently signed-in Administrator account."))
@@ -128,7 +128,7 @@ class EduRepository(
         val target = dao.getUserById(cleanTarget)
             ?: return Result.failure(IllegalArgumentException("Administrator account '$cleanTarget' not found."))
         if (isPermanentOwnerIdentifier(target.userId) || isPermanentOwnerIdentifier(target.email)) {
-            return Result.failure(IllegalArgumentException("The permanent Owner account cannot be deleted, deactivated, or downgraded."))
+            return Result.failure(IllegalArgumentException("Admin Main Account cannot be deleted, deactivated, or downgraded."))
         }
         if (target.role != UserRole.ADMIN) {
             return Result.failure(IllegalArgumentException("Account '$cleanTarget' is not an Administrator."))

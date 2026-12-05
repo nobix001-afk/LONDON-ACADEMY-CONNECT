@@ -349,7 +349,7 @@ fun AdminMembersSection(
                 return
             }
             if (isPermanentOwnerIdentifier(cleanEmail)) {
-                createError = "Account '$PERMANENT_OWNER_EMAIL' is reserved for the permanent Owner."
+                createError = "Account '$PERMANENT_OWNER_EMAIL' is reserved for Admin Main Account."
                 return
             }
 
@@ -390,7 +390,7 @@ fun AdminMembersSection(
             return
         }
         if (isPermanentOwnerIdentifier(cleanId)) {
-            createError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for the permanent Owner account."
+            createError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
             return
         }
 
@@ -852,8 +852,13 @@ fun AdminMembersSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val resolvedDisplayName = if (isProtectedOwner && com.example.data.firebase.isLegacyOwnerDisplayName(member.displayName)) {
+                                    com.example.data.firebase.PERMANENT_OWNER_DISPLAY_NAME
+                                } else {
+                                    member.displayName.ifBlank { member.portalUserId.ifBlank { member.email } }
+                                }
                                 Text(
-                                    text = member.displayName.ifBlank { member.portalUserId.ifBlank { member.email } },
+                                    text = resolvedDisplayName,
                                     fontFamily = PoppinsFontFamily,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 15.sp,
@@ -898,13 +903,13 @@ fun AdminMembersSection(
                             ) {
                                 Icon(
                                     imageVector = Icons.Default.Shield,
-                                    contentDescription = "Protected Owner",
+                                    contentDescription = "Protected Admin Main Account",
                                     tint = RoyalNavy,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "Permanent Owner account — cannot be deleted, deactivated, or downgraded",
+                                    text = "Admin Main Account — cannot be deleted, deactivated, or downgraded",
                                     fontFamily = InterFontFamily,
                                     fontSize = 12.sp,
                                     color = DarkText
@@ -928,7 +933,7 @@ fun AdminMembersSection(
                                                 actionStatus = msg
                                             }.onFailure { err ->
                                                 ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
-                                                actionError = err.message ?: "Unable to send Owner password reset email."
+                                                actionError = err.message ?: "Unable to send Admin Main Account password reset email."
                                             }
                                             busyMemberUid = null
                                         }
@@ -944,7 +949,7 @@ fun AdminMembersSection(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Email,
-                                        contentDescription = "Send Owner Password Email",
+                                        contentDescription = "Send Admin Main Account Password Email",
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))

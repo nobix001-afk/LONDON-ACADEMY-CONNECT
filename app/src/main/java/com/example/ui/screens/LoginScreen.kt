@@ -688,7 +688,7 @@ fun LoginScreen(
                                 color = RoyalNavy
                             )
                             Text(
-                                text = "Owner, Sub-Admin, Teacher, Staff & Student Portal",
+                                text = "Admin Main Account, Sub-Admin, Teacher, Staff & Student Portal",
                                 fontFamily = InterFontFamily,
                                 fontSize = 12.sp,
                                 color = MutedText
@@ -706,7 +706,7 @@ fun LoginScreen(
                             if (externalErrorMessage != null) onClearExternalError()
                         },
                         label = { Text("Username / User ID", fontFamily = InterFontFamily) },
-                        placeholder = { Text("e.g. ownerla000, trainer1 or student101", fontFamily = InterFontFamily) },
+                        placeholder = { Text("e.g. adminla000, trainer1 or student101", fontFamily = InterFontFamily) },
                         singleLine = true,
                         enabled = !isBusy,
                         keyboardOptions = KeyboardOptions(
@@ -900,7 +900,7 @@ fun LoginScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Owner Password Setup / Recovery ($PERMANENT_OWNER_USERNAME)",
+                            text = "Admin Main Account Password Setup / Recovery ($PERMANENT_OWNER_USERNAME)",
                             fontFamily = PoppinsFontFamily,
                             fontWeight = FontWeight.Medium,
                             fontSize = 12.sp,

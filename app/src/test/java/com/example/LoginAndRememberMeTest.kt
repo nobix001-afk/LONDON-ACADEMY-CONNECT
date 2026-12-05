@@ -19,9 +19,12 @@ import com.example.data.LoginSessionPreferences
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.GoogleAuthManager
+import com.example.data.firebase.LEGACY_OWNER_USERNAME
+import com.example.data.firebase.PERMANENT_OWNER_DISPLAY_NAME
 import com.example.data.firebase.PERMANENT_OWNER_EMAIL
 import com.example.data.firebase.PERMANENT_OWNER_USERNAME
 import com.example.data.firebase.SessionCleanupService
+import com.example.data.firebase.isPermanentOwnerIdentifier
 import com.example.data.firebase.resolvePortalLoginEmail
 import com.example.data.repository.EduRepository
 import com.example.ui.screens.LoginScreen
@@ -148,7 +151,7 @@ class LoginAndRememberMeTest {
             isActive = true,
             email = PERMANENT_OWNER_EMAIL,
             portalUserId = PERMANENT_OWNER_USERNAME,
-            displayName = "Academy Owner"
+            displayName = PERMANENT_OWNER_DISPLAY_NAME
         )
 
         var signOutCallbackCount = 0
@@ -182,7 +185,7 @@ class LoginAndRememberMeTest {
     @Test
     fun `Back button exit signs out Firebase Auth stops service finishes activity and preserves username only when Remember Me is checked`() {
         // Case 1: Remember Me checked -> Back exit signs out, finishes Activity, keeps username
-        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "  OwnerLA000  ", rememberMe = true)
+        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "  AdminLA000  ", rememberMe = true)
         var signedOut = false
         var serviceStopped = false
         var sessionMarkedEnded = false
@@ -206,7 +209,7 @@ class LoginAndRememberMeTest {
         assertEquals(PERMANENT_OWNER_USERNAME, LoginSessionPreferences.getRememberedUsername(context))
 
         // Case 2: Remember Me unchecked -> Back exit signs out and clears saved username
-        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "OwnerLA000", rememberMe = false)
+        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "AdminLA000", rememberMe = false)
         var signedOutUnchecked = false
         var finishedUnchecked = false
 
@@ -238,7 +241,7 @@ class LoginAndRememberMeTest {
         )
 
         // Case 1: Task removed with Remember Me enabled -> signs out Firebase Auth, keeps username
-        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "OwnerLA000", rememberMe = true)
+        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "AdminLA000", rememberMe = true)
         var signedOut = false
         val removed = SessionCleanupService.handleTaskRemoved(
             appContext = context,
@@ -251,7 +254,7 @@ class LoginAndRememberMeTest {
         assertEquals(PERMANENT_OWNER_USERNAME, LoginSessionPreferences.getRememberedUsername(context))
 
         // Case 2: Task removed with Remember Me disabled -> signs out Firebase Auth, clears username
-        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "OwnerLA000", rememberMe = false)
+        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "AdminLA000", rememberMe = false)
         var signedOut2 = false
         val removed2 = SessionCleanupService.handleTaskRemoved(
             appContext = context,
@@ -271,7 +274,7 @@ class LoginAndRememberMeTest {
     fun `cold app launch never restores previous authenticated session and Remember Me stores only username`() {
         LoginSessionPreferences.recordIdPasswordLoginSuccess(
             context = context,
-            rawUsername = "  OwnerLA000  ",
+            rawUsername = "  AdminLA000  ",
             rememberMe = true
         )
 
@@ -355,7 +358,7 @@ class LoginAndRememberMeTest {
     @Test
     fun `explicit logout preserves remembered username only when Remember Me is enabled`() {
         // Case 1: Remember Me checked -> username preserved after explicit logout
-        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "OwnerLA000", rememberMe = true)
+        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "AdminLA000", rememberMe = true)
         LoginSessionPreferences.onExplicitLogout(context)
         assertTrue(LoginSessionPreferences.isRememberMeEnabled(context))
         assertEquals(PERMANENT_OWNER_USERNAME, LoginSessionPreferences.getRememberedUsername(context))
@@ -368,8 +371,8 @@ class LoginAndRememberMeTest {
     }
 
     @Test
-    fun `Google Sign-In and OWNER email mapping stay intact while cold launch never restores previous session`() {
-        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "OwnerLA000", rememberMe = true)
+    fun `Google Sign-In and Admin Main Account email mapping stay intact while cold launch never restores previous session`() {
+        LoginSessionPreferences.recordIdPasswordLoginSuccess(context, "AdminLA000", rememberMe = true)
         LoginSessionPreferences.recordGoogleSignInSuccess(context)
 
         // Next cold launch must still sign out any leftover Google/Firebase session
@@ -383,9 +386,19 @@ class LoginAndRememberMeTest {
         assertTrue(cleared)
         assertTrue(signedOut)
 
-        // OWNER email mapping stays intact
-        assertEquals(PERMANENT_OWNER_EMAIL, resolvePortalLoginEmail("OwnerLA000"))
+        // Canonical OWNER username is adminla000 in every letter case, while internal role stays OWNER
+        assertEquals("adminla000", PERMANENT_OWNER_USERNAME)
+        assertEquals("Admin Main Account", PERMANENT_OWNER_DISPLAY_NAME)
+        assertEquals(PERMANENT_OWNER_EMAIL, resolvePortalLoginEmail("adminla000"))
+        assertEquals(PERMANENT_OWNER_EMAIL, resolvePortalLoginEmail("ADMINLA000"))
+        assertEquals(PERMANENT_OWNER_EMAIL, resolvePortalLoginEmail("Adminla000"))
         assertEquals(PERMANENT_OWNER_EMAIL, resolvePortalLoginEmail("  nobix001@gmail.com "))
+
+        // Both canonical adminla000 and legacy ownerla000 remain reserved against hijacking
+        assertTrue(isPermanentOwnerIdentifier(PERMANENT_OWNER_USERNAME))
+        assertTrue(isPermanentOwnerIdentifier("ADMINLA000"))
+        assertTrue(isPermanentOwnerIdentifier(LEGACY_OWNER_USERNAME))
+        assertTrue(isPermanentOwnerIdentifier(PERMANENT_OWNER_EMAIL))
     }
 
     @Test
@@ -413,7 +426,7 @@ class LoginAndRememberMeTest {
     fun `LoginScreen prefills remembered username keeps password empty toggles Remember Me and shows Google Sign-In`() {
         LoginSessionPreferences.recordIdPasswordLoginSuccess(
             context = context,
-            rawUsername = "OwnerLA000",
+            rawUsername = "AdminLA000",
             rememberMe = true
         )
 
