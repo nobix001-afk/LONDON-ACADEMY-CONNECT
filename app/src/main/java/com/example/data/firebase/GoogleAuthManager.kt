@@ -532,20 +532,27 @@ object GoogleAuthManager {
         return normalized.takeIf { it.length >= 16 && !it.any { ch -> ch.isWhitespace() } }
     }
 
+    enum class OwnerPasswordResetStage {
+        SEND_EMAIL,
+        VERIFY_LINK,
+        CONFIRM_PASSWORD
+    }
+
+    class OwnerPasswordResetStageException(
+        val stage: OwnerPasswordResetStage,
+        message: String
+    ) : IllegalStateException(message)
+
     /**
      * Triggers Firebase Authentication's secure email-based password setup/reset flow
      * exclusively for the permanent OWNER email (nobix001@gmail.com).
      *
      * Key guarantees:
      * - Strictly restricted to PERMANENT_OWNER_EMAIL (nobix001@gmail.com).
-     * - Never hardcodes, stores, caches, or logs any password or reset link.
-     * - Verifies ensureOwnerAccount() completes before requesting a reset link so no account
-     *   mutation runs concurrently with or after the oobCode is issued.
+     * - Calls ONLY sendPasswordResetEmail() — never calls verifyPasswordResetCode() or confirmPasswordReset().
+     * - Never hardcodes, stores, caches, or logs any password, reset link, API key, or token.
      * - Enforces a process-wide single-flight lock and shared cooldown across all screens so
      *   duplicate requests cannot accidentally invalidate the freshly issued single-use oobCode.
-     * - Uses Firebase's default browser-hosted action handler (handleCodeInApp = false, no
-     *   deprecated Dynamic Links) so every call sends a fresh link to the project's native
-     *   `/__/auth/action` reset page.
      */
     suspend fun sendOwnerPasswordResetEmail(
         enteredIdentifier: String? = null,
@@ -553,8 +560,9 @@ object GoogleAuthManager {
     ): Result<String> {
         if (enteredIdentifier != null && !isPermanentOwnerIdentifier(enteredIdentifier)) {
             return Result.failure(
-                IllegalArgumentException(
-                    "Email password recovery is available only for the permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL). Other users should ask their Admin or Sub-Admin to reset their password."
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.SEND_EMAIL,
+                    "SEND EMAIL failure\nDetails: Password reset is restricted exclusively to the permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL)."
                 )
             )
         }
@@ -562,16 +570,18 @@ object GoogleAuthManager {
         val remainingCooldown = ownerPasswordResetCooldownRemainingSeconds()
         if (!allowBypassCooldown && remainingCooldown > 0) {
             return Result.failure(
-                IllegalStateException(
-                    "A fresh reset link was already sent to $PERMANENT_OWNER_EMAIL. Wait ${remainingCooldown}s before requesting another (sending a new email invalidates the previous link), or tap 'Link Expired? Request Fresh Link' if your link already expired."
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.SEND_EMAIL,
+                    "SEND EMAIL failure\nError: COOLDOWN_ACTIVE\nDetails: A password reset email was just sent to $PERMANENT_OWNER_EMAIL. Please wait ${remainingCooldown}s before requesting another email so the current link stays valid."
                 )
             )
         }
 
         if (!ownerPasswordResetInFlight.compareAndSet(false, true)) {
             return Result.failure(
-                IllegalStateException(
-                    "A password reset email request is already in progress. Please wait a moment and check $PERMANENT_OWNER_EMAIL for the latest email."
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.SEND_EMAIL,
+                    "SEND EMAIL failure\nError: REQUEST_IN_PROGRESS\nDetails: A password reset email request is already running. Please wait."
                 )
             )
         }
@@ -593,13 +603,15 @@ object GoogleAuthManager {
                     if (signedInAsOwner || functionNotDeployed) {
                         Log.w(
                             TAG,
-                            "ensureOwnerAccount() did not complete (${ensureResult.errorCode ?: "UNKNOWN"}: ${ensureResult.message}); proceeding with Firebase Auth reset for existing OWNER email"
+                            "ensureOwnerAccount() did not complete (${ensureResult.errorCode ?: "UNKNOWN"}); proceeding with Firebase Auth reset email"
                         )
                     } else {
-                        Log.w(TAG, "Aborting Owner password reset because ensureOwnerAccount() failed: ${ensureResult.message}")
+                        val code = ensureResult.errorCode?.name ?: "ENSURE_OWNER_FAILED"
+                        Log.w(TAG, "Aborting Owner password reset email because ensureOwnerAccount() failed ($code)")
                         return Result.failure(
-                            IllegalStateException(
-                                "Could not verify the Owner account before sending the reset email: ${ensureResult.message}"
+                            OwnerPasswordResetStageException(
+                                OwnerPasswordResetStage.SEND_EMAIL,
+                                "SEND EMAIL failure (ensureOwnerAccount)\nFirebase error code: $code\nDetails: ${sanitizeFirebaseErrorDetail(ensureResult.message, "", "")}"
                             )
                         )
                     }
@@ -611,52 +623,39 @@ object GoogleAuthManager {
                 Firebase.auth.sendPasswordResetEmail(PERMANENT_OWNER_EMAIL).await()
             }
             lastOwnerResetSentAtElapsedMs.set(SystemClock.elapsedRealtime())
-            val requestNumber = ownerResetRequestCounter.incrementAndGet()
-            val sentAt = SimpleDateFormat("hh:mm:ss a", Locale.getDefault()).format(Date())
-            Result.success(
-                "Reset link #$requestNumber sent to $PERMANENT_OWNER_EMAIL at $sentAt. " +
-                    "Expand the Gmail thread and open ONLY this newest email at the bottom directly in your browser (any earlier reset link is now invalid). " +
-                    "Reset links are single-use and expire after about 1 hour. After setting your password, sign in with username $PERMANENT_OWNER_USERNAME."
-            )
+            ownerResetRequestCounter.incrementAndGet()
+            Result.success("New password reset email sent to $PERMANENT_OWNER_EMAIL.")
         } catch (_: TimeoutCancellationException) {
-            Log.w(TAG, "Owner password reset email request timed out after 15s")
+            Log.w(TAG, "Owner password reset SEND EMAIL timed out after 15s")
             Result.failure(
-                IllegalStateException("Request timed out after 15 seconds. Please check your internet connection and request a new reset link.")
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.SEND_EMAIL,
+                    "SEND EMAIL failure (sendPasswordResetEmail)\nError: TIMEOUT (15s)\nDetails: Request timed out after 15 seconds. Check your internet connection and try again."
+                )
             )
         } catch (e: CancellationException) {
             throw e
-        } catch (e: FirebaseAuthInvalidUserException) {
+        } catch (e: FirebaseAuthException) {
+            Log.w(
+                TAG,
+                "Owner password reset SEND EMAIL failed errorCode=${e.errorCode} type=${e.javaClass.simpleName}"
+            )
+            val details = sanitizeFirebaseErrorDetail(e.message, "", "")
             Result.failure(
-                IllegalStateException(
-                    "Owner account ($PERMANENT_OWNER_EMAIL) is not initialized in Firebase Auth yet. Sign in once with 'Sign in with Google (Admin)' using $PERMANENT_OWNER_EMAIL, then request a new reset link."
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.SEND_EMAIL,
+                    "SEND EMAIL failure (sendPasswordResetEmail)\nFirebase error code: ${e.errorCode}\nDetails: $details"
                 )
             )
-        } catch (e: FirebaseAuthException) {
-            Log.w(TAG, "Owner password reset email failed (${e.errorCode})")
-            val msg = when (e.errorCode) {
-                "ERROR_OPERATION_NOT_ALLOWED" ->
-                    "Email/Password sign-in is not enabled in Firebase Authentication Console. Enable Email/Password in Firebase Console, then request a new reset link."
-                "ERROR_EXPIRED_ACTION_CODE" -> {
-                    clearOwnerPasswordResetCooldownForExpiredLink()
-                    "Previous reset link has expired. Tap Request New Reset Link to send a fresh link to $PERMANENT_OWNER_EMAIL."
-                }
-                "ERROR_INVALID_ACTION_CODE" -> {
-                    clearOwnerPasswordResetCooldownForExpiredLink()
-                    "Previous reset link is invalid or was already used. Tap Request New Reset Link to send a fresh link to $PERMANENT_OWNER_EMAIL."
-                }
-                "ERROR_UNAUTHORIZED_CONTINUE_URI" ->
-                    "Password reset redirect domain is not authorized in Firebase Console. Check Authentication > Settings > Authorized domains."
-                "ERROR_TOO_MANY_REQUESTS" ->
-                    "Too many password reset requests. Please wait a few minutes, then request a single fresh link and open only the newest email in $PERMANENT_OWNER_EMAIL."
-                "ERROR_NETWORK_REQUEST_FAILED" ->
-                    "Network error. Please check your internet connection and try again."
-                else ->
-                    "Could not send password reset email (${e.errorCode}). Please try again."
-            }
-            Result.failure(IllegalStateException(msg))
         } catch (t: Throwable) {
-            Log.e(TAG, "Owner password reset error: ${t.javaClass.simpleName}", t)
-            Result.failure(IllegalStateException("Unable to send password reset email. Please try again."))
+            Log.e(TAG, "Owner password reset SEND EMAIL failed type=${t.javaClass.simpleName}")
+            val details = sanitizeFirebaseErrorDetail(t.message, "", "")
+            Result.failure(
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.SEND_EMAIL,
+                    "SEND EMAIL failure (sendPasswordResetEmail)\nError: ${t.javaClass.simpleName}\nDetails: $details"
+                )
+            )
         } finally {
             ownerPasswordResetInFlight.set(false)
         }
@@ -676,25 +675,35 @@ object GoogleAuthManager {
     ): Result<String> {
         val oobCode = extractPasswordResetCode(resetLinkOrCode)
             ?: return Result.failure(
-                IllegalArgumentException(
-                    "Invalid password reset link. Copy the complete password reset link from the newest email sent to $PERMANENT_OWNER_EMAIL and paste it here."
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.VERIFY_LINK,
+                    "VERIFY LINK failure\nDetails: Invalid password reset link format. Copy the complete password reset link from the newest email sent to $PERMANENT_OWNER_EMAIL and paste it here."
                 )
             )
 
         if (newPassword.length < 8) {
             return Result.failure(
-                IllegalArgumentException("New password must be at least 8 characters long.")
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.CONFIRM_PASSWORD,
+                    "CONFIRM PASSWORD failure\nDetails: New password must be at least 8 characters long."
+                )
             )
         }
         if (!newPassword.any { it.isLetter() } || !newPassword.any { it.isDigit() }) {
             return Result.failure(
-                IllegalArgumentException("New password must include both letters and numbers.")
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.CONFIRM_PASSWORD,
+                    "CONFIRM PASSWORD failure\nDetails: New password must include both letters and numbers."
+                )
             )
         }
 
         if (!ownerPasswordConfirmInFlight.compareAndSet(false, true)) {
             return Result.failure(
-                IllegalStateException("Password reset verification is already in progress. Please wait.")
+                OwnerPasswordResetStageException(
+                    OwnerPasswordResetStage.VERIFY_LINK,
+                    "VERIFY LINK failure\nError: REQUEST_IN_PROGRESS\nDetails: Password reset verification is already in progress. Please wait."
+                )
             )
         }
 
@@ -706,20 +715,33 @@ object GoogleAuthManager {
                 }
             } catch (e: TimeoutCancellationException) {
                 return Result.failure(
-                    formatResetStageFailure("verifyPasswordResetCode", e, oobCode, newPassword)
+                    formatResetStageFailure(
+                        stage = OwnerPasswordResetStage.VERIFY_LINK,
+                        operation = "verifyPasswordResetCode",
+                        error = e,
+                        oobCode = oobCode,
+                        newPassword = newPassword
+                    )
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 return Result.failure(
-                    formatResetStageFailure("verifyPasswordResetCode", t, oobCode, newPassword)
+                    formatResetStageFailure(
+                        stage = OwnerPasswordResetStage.VERIFY_LINK,
+                        operation = "verifyPasswordResetCode",
+                        error = t,
+                        oobCode = oobCode,
+                        newPassword = newPassword
+                    )
                 )
             }
 
             if (!verifiedEmail.equals(PERMANENT_OWNER_EMAIL, ignoreCase = true)) {
                 return Result.failure(
-                    IllegalArgumentException(
-                        "Invalid reset link: this link does not belong to the permanent Owner email ($PERMANENT_OWNER_EMAIL)."
+                    OwnerPasswordResetStageException(
+                        OwnerPasswordResetStage.VERIFY_LINK,
+                        "VERIFY LINK failure (verifyPasswordResetCode)\nDetails: This reset link does not belong to the permanent Owner email ($PERMANENT_OWNER_EMAIL)."
                     )
                 )
             }
@@ -731,13 +753,25 @@ object GoogleAuthManager {
                 }
             } catch (e: TimeoutCancellationException) {
                 return Result.failure(
-                    formatResetStageFailure("confirmPasswordReset", e, oobCode, newPassword)
+                    formatResetStageFailure(
+                        stage = OwnerPasswordResetStage.CONFIRM_PASSWORD,
+                        operation = "confirmPasswordReset",
+                        error = e,
+                        oobCode = oobCode,
+                        newPassword = newPassword
+                    )
                 )
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
                 return Result.failure(
-                    formatResetStageFailure("confirmPasswordReset", t, oobCode, newPassword)
+                    formatResetStageFailure(
+                        stage = OwnerPasswordResetStage.CONFIRM_PASSWORD,
+                        operation = "confirmPasswordReset",
+                        error = t,
+                        oobCode = oobCode,
+                        newPassword = newPassword
+                    )
                 )
             }
 
@@ -751,22 +785,29 @@ object GoogleAuthManager {
     }
 
     private fun formatResetStageFailure(
-        stage: String,
+        stage: OwnerPasswordResetStage,
+        operation: String,
         error: Throwable,
         oobCode: String,
         newPassword: String
-    ): IllegalStateException {
+    ): OwnerPasswordResetStageException {
+        val stageLabel = when (stage) {
+            OwnerPasswordResetStage.SEND_EMAIL -> "SEND EMAIL failure"
+            OwnerPasswordResetStage.VERIFY_LINK -> "VERIFY LINK failure"
+            OwnerPasswordResetStage.CONFIRM_PASSWORD -> "CONFIRM PASSWORD failure"
+        }
         return when (error) {
             is TimeoutCancellationException -> {
-                Log.w(TAG, "Owner password reset timed out at stage=$stage")
-                IllegalStateException(
-                    "Operation failed: $stage\nError: TIMEOUT (15s)\nDetails: Request timed out after 15 seconds."
+                Log.w(TAG, "Owner password reset timed out at stage=$stage operation=$operation")
+                OwnerPasswordResetStageException(
+                    stage,
+                    "$stageLabel ($operation)\nError: TIMEOUT (15s)\nDetails: Request timed out after 15 seconds."
                 )
             }
             is FirebaseAuthException -> {
                 Log.w(
                     TAG,
-                    "Owner password reset failed at stage=$stage errorCode=${error.errorCode} type=${error.javaClass.simpleName}"
+                    "Owner password reset failed at stage=$stage operation=$operation errorCode=${error.errorCode} type=${error.javaClass.simpleName}"
                 )
                 if (error is FirebaseAuthActionCodeException ||
                     error.errorCode == "ERROR_EXPIRED_ACTION_CODE" ||
@@ -775,18 +816,20 @@ object GoogleAuthManager {
                     clearOwnerPasswordResetCooldownForExpiredLink()
                 }
                 val details = sanitizeFirebaseErrorDetail(error.message, oobCode, newPassword)
-                IllegalStateException(
-                    "Operation failed: $stage\nFirebase error code: ${error.errorCode}\nDetails: $details"
+                OwnerPasswordResetStageException(
+                    stage,
+                    "$stageLabel ($operation)\nFirebase error code: ${error.errorCode}\nDetails: $details"
                 )
             }
             else -> {
                 Log.e(
                     TAG,
-                    "Owner password reset failed at stage=$stage type=${error.javaClass.simpleName}"
+                    "Owner password reset failed at stage=$stage operation=$operation type=${error.javaClass.simpleName}"
                 )
                 val details = sanitizeFirebaseErrorDetail(error.message, oobCode, newPassword)
-                IllegalStateException(
-                    "Operation failed: $stage\nError: ${error.javaClass.simpleName}\nDetails: $details"
+                OwnerPasswordResetStageException(
+                    stage,
+                    "$stageLabel ($operation)\nError: ${error.javaClass.simpleName}\nDetails: $details"
                 )
             }
         }

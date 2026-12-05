@@ -950,7 +950,7 @@ fun AdminMembersSection(
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
                                         text = when {
-                                            isRowBusy -> "Sending Fresh Reset Link..."
+                                            isRowBusy -> "Sending Reset Email..."
                                             ownerResetCooldownSeconds > 0 -> "Request New Reset Link (Wait ${ownerResetCooldownSeconds}s)"
                                             else -> "Request New Reset Link ($PERMANENT_OWNER_EMAIL)"
                                         },
@@ -958,44 +958,6 @@ fun AdminMembersSection(
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 12.sp
                                     )
-                                }
-                                if (ownerResetSentOnce && ownerResetCooldownSeconds > 0) {
-                                    TextButton(
-                                        onClick = {
-                                            if (isRowBusy) return@TextButton
-                                            actionError = null
-                                            actionStatus = null
-                                            busyMemberUid = member.uid
-                                            coroutineScope.launch {
-                                                val resetResult = GoogleAuthManager.sendOwnerPasswordResetEmail(
-                                                    enteredIdentifier = PERMANENT_OWNER_USERNAME,
-                                                    allowBypassCooldown = true
-                                                )
-                                                resetResult.onSuccess { msg ->
-                                                    ownerResetSentOnce = true
-                                                    ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
-                                                    actionStatus = msg
-                                                }.onFailure { err ->
-                                                    ownerResetCooldownSeconds = GoogleAuthManager.ownerPasswordResetCooldownRemainingSeconds()
-                                                    actionError = err.message ?: "Unable to send Owner password reset email."
-                                                }
-                                                busyMemberUid = null
-                                            }
-                                        },
-                                        enabled = !isRowBusy,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .heightIn(min = 48.dp)
-                                            .testTag("owner_expired_link_request_fresh_button")
-                                    ) {
-                                        Text(
-                                            text = "Link Expired or Already Used? Request New Reset Link Now",
-                                            fontFamily = PoppinsFontFamily,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 12.sp,
-                                            color = RoyalMaroon
-                                        )
-                                    }
                                 }
                                 Button(
                                     onClick = {

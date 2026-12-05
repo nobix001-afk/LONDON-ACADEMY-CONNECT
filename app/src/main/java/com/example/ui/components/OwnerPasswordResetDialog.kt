@@ -66,17 +66,21 @@ fun OwnerPasswordResetDialog(
     var identifierInput by remember {
         mutableStateOf(initialIdentifier.ifBlank { PERMANENT_OWNER_USERNAME })
     }
-    var isSending by remember { mutableStateOf(false) }
-    var isConfirmingReset by remember { mutableStateOf(false) }
-    var emailSentInstruction by remember { mutableStateOf<String?>(null) }
 
+    // Step 1 (SEND EMAIL) state — completely isolated from Step 2 verification/confirmation state
+    var isSending by remember { mutableStateOf(false) }
+    var sendEmailSuccessMessage by remember { mutableStateOf<String?>(null) }
+    var sendEmailErrorMessage by remember { mutableStateOf<String?>(null) }
+
+    // Step 2 (VERIFY LINK & CONFIRM PASSWORD) state — never triggered by Step 1, recomposition, or dialog open
     var resetLinkInput by remember { mutableStateOf("") }
     var newPasswordInput by remember { mutableStateOf("") }
     var confirmPasswordInput by remember { mutableStateOf("") }
     var showNewPassword by remember { mutableStateOf(false) }
-
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-    var successMessage by remember { mutableStateOf<String?>(null) }
+    var isConfirmingReset by remember { mutableStateOf(false) }
+    var verifyLinkErrorMessage by remember { mutableStateOf<String?>(null) }
+    var confirmPasswordErrorMessage by remember { mutableStateOf<String?>(null) }
+    var passwordResetSuccessMessage by remember { mutableStateOf<String?>(null) }
 
     val isDialogBusy = isSending || isConfirmingReset
 
@@ -92,28 +96,37 @@ fun OwnerPasswordResetDialog(
         cursorColor = RoyalNavy
     )
 
-    fun requestResetEmail(allowBypassCooldown: Boolean) {
-        if (isDialogBusy) return
-        if (!allowBypassCooldown && cooldownSeconds > 0) return
+    // Strictly calls ONLY sendOwnerPasswordResetEmail(); never calls verifyPasswordResetCode() or confirmPasswordReset().
+    fun requestResetEmail() {
+        if (isDialogBusy || cooldownSeconds > 0) return
+
+        // Clear ALL previous expired-link, invalid-link, verify-link, confirm-password, and send-email states first
+        sendEmailErrorMessage = null
+        sendEmailSuccessMessage = null
+        verifyLinkErrorMessage = null
+        confirmPasswordErrorMessage = null
+        passwordResetSuccessMessage = null
+
         val normalized = normalizeUsername(identifierInput)
         if (!isPermanentOwnerIdentifier(normalized)) {
-            errorMessage = "Password reset is restricted exclusively to the permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL)."
+            sendEmailErrorMessage =
+                "SEND EMAIL failure\nDetails: Password reset is restricted exclusively to the permanent Owner account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL)."
             return
         }
-        errorMessage = null
-        successMessage = null
+
+        resetLinkInput = ""
         isSending = true
         coroutineScope.launch {
             val result = GoogleAuthManager.sendOwnerPasswordResetEmail(
                 enteredIdentifier = normalized,
-                allowBypassCooldown = allowBypassCooldown
+                allowBypassCooldown = false
             )
-            result.onSuccess { msg ->
-                emailSentInstruction = msg
-                resetLinkInput = ""
+            result.onSuccess {
+                sendEmailSuccessMessage = "New password reset email sent to $PERMANENT_OWNER_EMAIL."
                 onResetSent()
             }.onFailure { err ->
-                errorMessage = err.message ?: "Unable to send password reset email."
+                sendEmailErrorMessage = err.message
+                    ?: "SEND EMAIL failure\nDetails: Unable to send password reset email."
                 onCooldownCleared()
             }
             isSending = false
@@ -209,72 +222,7 @@ fun OwnerPasswordResetDialog(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp)
                 ) {
-                    // Status Banners (Error / Success)
-                    if (errorMessage != null) {
-                        Surface(
-                            color = RoyalMaroonSoft,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.35f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("owner_recovery_error_banner")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = "Error",
-                                    tint = RoyalMaroon,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = errorMessage.orEmpty(),
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = RoyalMaroon
-                                )
-                            }
-                        }
-                    }
-
-                    if (successMessage != null) {
-                        Surface(
-                            color = SuccessGreenTint,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.4f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("owner_recovery_success_banner")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.Top
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CheckCircle,
-                                    contentDescription = "Success",
-                                    tint = SuccessGreen,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = successMessage.orEmpty(),
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    lineHeight = 17.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = DarkText
-                                )
-                            }
-                        }
-                    }
-
-                    // STEP 1: Request New Reset Link
+                    // STEP 1: Request New Reset Link (SEND EMAIL only)
                     Surface(
                         color = LightGreyBg,
                         shape = RoundedCornerShape(14.dp),
@@ -304,7 +252,7 @@ fun OwnerPasswordResetDialog(
                                 value = identifierInput,
                                 onValueChange = {
                                     identifierInput = it
-                                    errorMessage = null
+                                    sendEmailErrorMessage = null
                                 },
                                 label = { Text("Owner Username or Email", fontFamily = InterFontFamily) },
                                 placeholder = { Text(PERMANENT_OWNER_USERNAME, fontFamily = InterFontFamily) },
@@ -318,7 +266,7 @@ fun OwnerPasswordResetDialog(
                             )
 
                             Button(
-                                onClick = { requestResetEmail(allowBypassCooldown = false) },
+                                onClick = { requestResetEmail() },
                                 enabled = !isDialogBusy && cooldownSeconds == 0,
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.buttonColors(
@@ -338,7 +286,7 @@ fun OwnerPasswordResetDialog(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "Sending Reset Link...",
+                                        text = "Sending Reset Email...",
                                         fontFamily = PoppinsFontFamily,
                                         fontWeight = FontWeight.Medium,
                                         fontSize = 14.sp
@@ -363,36 +311,85 @@ fun OwnerPasswordResetDialog(
                                 }
                             }
 
-                            if ((hasSentResetBefore || emailSentInstruction != null) && cooldownSeconds > 0) {
-                                OutlinedButton(
-                                    onClick = { requestResetEmail(allowBypassCooldown = true) },
-                                    enabled = !isDialogBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, RoyalMaroon),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalMaroon),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("owner_recovery_expired_request_fresh_button")
-                                ) {
-                                    Text(
-                                        text = "Link Expired or Already Used? Request New Reset Link Now",
-                                        fontFamily = PoppinsFontFamily,
-                                        fontWeight = FontWeight.Medium,
-                                        fontSize = 12.sp,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                            }
-
-                            if (emailSentInstruction != null) {
+                            if (isSending) {
                                 Surface(
                                     color = PureWhite,
                                     shape = RoundedCornerShape(10.dp),
-                                    border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.5f)),
+                                    border = BorderStroke(1.dp, RoyalNavy.copy(alpha = 0.25f)),
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .testTag("owner_recovery_email_sent_instructions")
+                                        .testTag("owner_recovery_send_email_loading_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        CircularProgressIndicator(
+                                            color = RoyalNavy,
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = "Sending password reset email to $PERMANENT_OWNER_EMAIL...",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 12.sp,
+                                            color = DarkText
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Dedicated SEND EMAIL Failure Banner (separate from VERIFY LINK / CONFIRM PASSWORD)
+                            if (sendEmailErrorMessage != null) {
+                                Surface(
+                                    color = RoyalMaroonSoft,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("owner_recovery_send_email_error_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ErrorOutline,
+                                            contentDescription = "Send Email Failure",
+                                            tint = RoyalMaroon,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "SEND EMAIL Failure",
+                                                fontFamily = PoppinsFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = RoyalMaroon
+                                            )
+                                            Text(
+                                                text = sendEmailErrorMessage.orEmpty(),
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp,
+                                                color = RoyalMaroon
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Dedicated SEND EMAIL Success Banner
+                            if (sendEmailSuccessMessage != null) {
+                                Surface(
+                                    color = PureWhite,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.55f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("owner_recovery_send_email_success_banner")
                                 ) {
                                     Column(
                                         modifier = Modifier.padding(12.dp),
@@ -407,7 +404,7 @@ fun OwnerPasswordResetDialog(
                                             )
                                             Spacer(modifier = Modifier.width(6.dp))
                                             Text(
-                                                text = "Open the Newest Email Sent to $PERMANENT_OWNER_EMAIL",
+                                                text = sendEmailSuccessMessage.orEmpty(),
                                                 fontFamily = PoppinsFontFamily,
                                                 fontWeight = FontWeight.SemiBold,
                                                 fontSize = 12.sp,
@@ -415,7 +412,7 @@ fun OwnerPasswordResetDialog(
                                             )
                                         }
                                         Text(
-                                            text = emailSentInstruction.orEmpty(),
+                                            text = "Open the newest email sent to $PERMANENT_OWNER_EMAIL, copy the complete password reset link, and paste it in Step 2 below.",
                                             fontFamily = InterFontFamily,
                                             fontSize = 12.sp,
                                             lineHeight = 17.sp,
@@ -427,7 +424,7 @@ fun OwnerPasswordResetDialog(
                         }
                     }
 
-                    // STEP 2: Paste Link & Reset Password (Always Visible)
+                    // STEP 2: Paste Link & Reset Password (VERIFY LINK + CONFIRM PASSWORD)
                     Surface(
                         color = LightGreyBg,
                         shape = RoundedCornerShape(14.dp),
@@ -486,7 +483,7 @@ fun OwnerPasswordResetDialog(
                                 value = resetLinkInput,
                                 onValueChange = {
                                     resetLinkInput = it
-                                    errorMessage = null
+                                    verifyLinkErrorMessage = null
                                 },
                                 label = {
                                     Text(
@@ -511,11 +508,52 @@ fun OwnerPasswordResetDialog(
                                     .testTag("owner_recovery_reset_link_input")
                             )
 
+                            // Dedicated VERIFY LINK Failure Banner
+                            if (verifyLinkErrorMessage != null) {
+                                Surface(
+                                    color = RoyalMaroonSoft,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("owner_recovery_verify_link_error_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ErrorOutline,
+                                            contentDescription = "Verify Link Failure",
+                                            tint = RoyalMaroon,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "VERIFY LINK Failure",
+                                                fontFamily = PoppinsFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = RoyalMaroon
+                                            )
+                                            Text(
+                                                text = verifyLinkErrorMessage.orEmpty(),
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp,
+                                                color = RoyalMaroon
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             OutlinedTextField(
                                 value = newPasswordInput,
                                 onValueChange = {
                                     newPasswordInput = it
-                                    errorMessage = null
+                                    confirmPasswordErrorMessage = null
                                 },
                                 label = { Text("New Password", fontFamily = InterFontFamily) },
                                 supportingText = {
@@ -555,7 +593,7 @@ fun OwnerPasswordResetDialog(
                                 value = confirmPasswordInput,
                                 onValueChange = {
                                     confirmPasswordInput = it
-                                    errorMessage = null
+                                    confirmPasswordErrorMessage = null
                                 },
                                 label = { Text("Confirm New Password", fontFamily = InterFontFamily) },
                                 singleLine = true,
@@ -572,23 +610,103 @@ fun OwnerPasswordResetDialog(
                                     .testTag("owner_recovery_confirm_password_input")
                             )
 
+                            // Dedicated CONFIRM PASSWORD Failure Banner
+                            if (confirmPasswordErrorMessage != null) {
+                                Surface(
+                                    color = RoyalMaroonSoft,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.4f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("owner_recovery_confirm_password_error_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.ErrorOutline,
+                                            contentDescription = "Confirm Password Failure",
+                                            tint = RoyalMaroon,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "CONFIRM PASSWORD Failure",
+                                                fontFamily = PoppinsFontFamily,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = RoyalMaroon
+                                            )
+                                            Text(
+                                                text = confirmPasswordErrorMessage.orEmpty(),
+                                                fontFamily = InterFontFamily,
+                                                fontSize = 12.sp,
+                                                lineHeight = 17.sp,
+                                                color = RoyalMaroon
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Dedicated Password Reset Success Banner
+                            if (passwordResetSuccessMessage != null) {
+                                Surface(
+                                    color = SuccessGreenTint,
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(1.dp, SuccessGreen.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("owner_recovery_password_reset_success_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(12.dp),
+                                        verticalAlignment = Alignment.Top
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.CheckCircle,
+                                            contentDescription = "Password Reset Successful",
+                                            tint = SuccessGreen,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = passwordResetSuccessMessage.orEmpty(),
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 12.sp,
+                                            lineHeight = 17.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = DarkText
+                                        )
+                                    }
+                                }
+                            }
+
                             Button(
                                 onClick = {
                                     if (isDialogBusy) return@Button
+                                    verifyLinkErrorMessage = null
+                                    confirmPasswordErrorMessage = null
+                                    passwordResetSuccessMessage = null
+
                                     if (resetLinkInput.isBlank()) {
-                                        errorMessage = "Please paste the complete password reset link from the newest email sent to $PERMANENT_OWNER_EMAIL."
+                                        verifyLinkErrorMessage =
+                                            "VERIFY LINK failure\nDetails: Please paste the complete password reset link from the newest email sent to $PERMANENT_OWNER_EMAIL."
                                         return@Button
                                     }
                                     if (newPasswordInput.isBlank() || confirmPasswordInput.isBlank()) {
-                                        errorMessage = "Please enter and confirm your new password."
+                                        confirmPasswordErrorMessage =
+                                            "CONFIRM PASSWORD failure\nDetails: Please enter and confirm your new password."
                                         return@Button
                                     }
                                     if (newPasswordInput != confirmPasswordInput) {
-                                        errorMessage = "New Password and Confirm New Password do not match."
+                                        confirmPasswordErrorMessage =
+                                            "CONFIRM PASSWORD failure\nDetails: New Password and Confirm New Password do not match."
                                         return@Button
                                     }
-                                    errorMessage = null
-                                    successMessage = null
+
                                     isConfirmingReset = true
                                     coroutineScope.launch {
                                         val result = GoogleAuthManager.confirmOwnerPasswordReset(
@@ -596,13 +714,23 @@ fun OwnerPasswordResetDialog(
                                             newPassword = newPasswordInput
                                         )
                                         result.onSuccess { msg ->
-                                            successMessage = msg
+                                            passwordResetSuccessMessage = msg
                                             resetLinkInput = ""
                                             newPasswordInput = ""
                                             confirmPasswordInput = ""
                                             onPasswordChanged(msg)
                                         }.onFailure { err ->
-                                            errorMessage = err.message ?: "Unable to verify link and reset password."
+                                            val stage = (err as? GoogleAuthManager.OwnerPasswordResetStageException)?.stage
+                                            when (stage) {
+                                                GoogleAuthManager.OwnerPasswordResetStage.CONFIRM_PASSWORD -> {
+                                                    confirmPasswordErrorMessage = err.message
+                                                        ?: "CONFIRM PASSWORD failure."
+                                                }
+                                                else -> {
+                                                    verifyLinkErrorMessage = err.message
+                                                        ?: "VERIFY LINK failure."
+                                                }
+                                            }
                                             onCooldownCleared()
                                         }
                                         isConfirmingReset = false
