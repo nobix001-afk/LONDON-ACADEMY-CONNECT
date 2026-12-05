@@ -677,7 +677,7 @@ object GoogleAuthManager {
         val oobCode = extractPasswordResetCode(resetLinkOrCode)
             ?: return Result.failure(
                 IllegalArgumentException(
-                    "Invalid reset link or code. Paste the full password reset link from the newest email sent to $PERMANENT_OWNER_EMAIL."
+                    "Invalid password reset link. Copy the complete password reset link from the newest email sent to $PERMANENT_OWNER_EMAIL and paste it here."
                 )
             )
 
@@ -694,25 +694,26 @@ object GoogleAuthManager {
 
         if (!ownerPasswordConfirmInFlight.compareAndSet(false, true)) {
             return Result.failure(
-                IllegalStateException("Password reset confirmation is already in progress. Please wait.")
+                IllegalStateException("Password reset verification is already in progress. Please wait.")
             )
         }
 
         return try {
             withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
-                // Read-only verification first: guarantees this action code belongs strictly to
-                // PERMANENT_OWNER_EMAIL (nobix001@gmail.com) before consuming it.
+                // Step 1: Validate the Firebase oobCode via read-only verifyPasswordResetCode()
+                // and ensure it belongs exclusively to PERMANENT_OWNER_EMAIL (nobix001@gmail.com).
                 val verifiedEmail = Firebase.auth.verifyPasswordResetCode(oobCode).await().trim()
                 if (!verifiedEmail.equals(PERMANENT_OWNER_EMAIL, ignoreCase = true)) {
                     throw IllegalArgumentException(
-                        "This reset link does not belong to the permanent Owner email ($PERMANENT_OWNER_EMAIL)."
+                        "Invalid reset link: this link does not belong to the permanent Owner email ($PERMANENT_OWNER_EMAIL)."
                     )
                 }
+                // Step 2: Apply the new password only after verification succeeds.
                 Firebase.auth.confirmPasswordReset(oobCode, newPassword).await()
             }
             clearOwnerPasswordResetCooldownForExpiredLink()
             Result.success(
-                "Owner password changed successfully! Sign in now using username $PERMANENT_OWNER_USERNAME and your new password."
+                "Password reset successful! Your permanent Owner password has been updated. Sign in now using username $PERMANENT_OWNER_USERNAME and your new password."
             )
         } catch (_: TimeoutCancellationException) {
             Log.w(TAG, "Owner password reset confirmation timed out after 15s")
@@ -728,11 +729,11 @@ object GoogleAuthManager {
             clearOwnerPasswordResetCooldownForExpiredLink()
             val msg = when (e.errorCode) {
                 "ERROR_EXPIRED_ACTION_CODE" ->
-                    "This reset link has expired. Tap 'Request New Reset Link' above to send a fresh link to $PERMANENT_OWNER_EMAIL."
+                    "Expired reset link: this password reset link has expired. Tap 'Request New Reset Link' above to send a fresh email to $PERMANENT_OWNER_EMAIL."
                 "ERROR_INVALID_ACTION_CODE" ->
-                    "This reset link is invalid or has already been used. Tap 'Request New Reset Link' above to send a fresh link to $PERMANENT_OWNER_EMAIL."
+                    "Invalid or already-used reset link: this link has already been used, was replaced by a newer email, or is invalid. Tap 'Request New Reset Link' above and copy the link from the newest email in $PERMANENT_OWNER_EMAIL."
                 else ->
-                    "This reset link is expired or invalid (${e.errorCode}). Request a fresh reset link to $PERMANENT_OWNER_EMAIL."
+                    "Invalid or expired reset link (${e.errorCode}). Tap 'Request New Reset Link' above to send a fresh email to $PERMANENT_OWNER_EMAIL."
             }
             Result.failure(IllegalStateException(msg))
         } catch (e: FirebaseAuthException) {
@@ -740,11 +741,11 @@ object GoogleAuthManager {
             val msg = when (e.errorCode) {
                 "ERROR_EXPIRED_ACTION_CODE" -> {
                     clearOwnerPasswordResetCooldownForExpiredLink()
-                    "This reset link has expired. Tap 'Request New Reset Link' above to send a fresh link to $PERMANENT_OWNER_EMAIL."
+                    "Expired reset link: this password reset link has expired. Tap 'Request New Reset Link' above to send a fresh email to $PERMANENT_OWNER_EMAIL."
                 }
                 "ERROR_INVALID_ACTION_CODE" -> {
                     clearOwnerPasswordResetCooldownForExpiredLink()
-                    "This reset link is invalid or has already been used. Tap 'Request New Reset Link' above to send a fresh link to $PERMANENT_OWNER_EMAIL."
+                    "Invalid or already-used reset link: this link has already been used, was replaced by a newer email, or is invalid. Tap 'Request New Reset Link' above and copy the link from the newest email in $PERMANENT_OWNER_EMAIL."
                 }
                 "ERROR_WEAK_PASSWORD" ->
                     "Password is too weak. Choose at least 8 characters with both letters and numbers."
@@ -753,12 +754,12 @@ object GoogleAuthManager {
                 "ERROR_NETWORK_REQUEST_FAILED" ->
                     "Network error. Please check your internet connection and try again."
                 else ->
-                    "Could not complete password reset (${e.errorCode}). Request a fresh link and try again."
+                    "Could not verify link and reset password (${e.errorCode}). Request a fresh link and try again."
             }
             Result.failure(IllegalStateException(msg))
         } catch (t: Throwable) {
             Log.e(TAG, "Owner password reset confirmation error: ${t.javaClass.simpleName}", t)
-            Result.failure(IllegalStateException("Unable to update password. Please request a fresh reset link and try again."))
+            Result.failure(IllegalStateException("Unable to verify link and reset password. Please request a fresh reset link and try again."))
         } finally {
             ownerPasswordConfirmInFlight.set(false)
         }
