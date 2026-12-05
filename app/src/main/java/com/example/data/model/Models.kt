@@ -33,7 +33,8 @@ data class EmployeeEntity(
     val canManageStudents: Boolean = false,
     val canViewFees: Boolean = false,
     val canMarkAttendance: Boolean = true,
-    val photoUri: String = ""
+    val photoUri: String = "",
+    val authUid: String = ""
 )
 
 @Entity(tableName = "students")
@@ -62,7 +63,9 @@ data class StudentEntity(
     val userId: String,
     val nextDueDate: String = "",
     val monthlyFeeAmount: Double = 0.0,
-    val status: String = "ACTIVE"
+    val status: String = "ACTIVE",
+    val portalAuthUid: String = "",
+    val assignedTeacherUid: String = ""
 )
 
 @Entity(tableName = "employee_attendance")

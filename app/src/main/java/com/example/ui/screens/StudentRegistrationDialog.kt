@@ -4,6 +4,7 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -22,14 +23,16 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
-import com.example.data.PasswordHasher
+import com.example.ui.theme.BorderGrey
+import com.example.ui.theme.DarkText
 import com.example.ui.theme.ErrorRed
+import com.example.ui.theme.LightGreyBg
 import com.example.ui.theme.PrimaryBlue
+import com.example.ui.theme.RoyalNavy
 import com.example.ui.theme.SecondaryTeal
 import com.example.ui.theme.SuccessGreen
 import com.example.ui.viewmodel.EduViewModel
@@ -158,9 +161,10 @@ fun StudentRegistrationDialog(
     var nextDueDate by remember { mutableStateOf(defaultNextDue) }
     var installmentAmountText by remember { mutableStateOf("") }
 
-    // 4. Student Login Credentials
+    // 4. Student Login Credentials (provisioned via server createMember with DEFAULT_TEMP_PASSWORD)
     var studentUserId by remember { mutableStateOf("") }
-    var studentPassword by remember { mutableStateOf("") }
+    var isSubmitting by remember { mutableStateOf(false) }
+    var createdConfirmation by remember { mutableStateOf<AccountCreatedConfirmationPayload?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     // 5. Optional Interview / Placement Details at Admission
@@ -818,30 +822,43 @@ fun StudentRegistrationDialog(
 
                     OutlinedTextField(
                         value = studentUserId,
-                        onValueChange = { studentUserId = it },
+                        onValueChange = {
+                            studentUserId = it
+                            errorMessage = null
+                        },
                         label = { Text("Student User ID *") },
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("input_student_userid"),
                         singleLine = true,
+                        enabled = !isSubmitting,
                         leadingIcon = { Icon(Icons.Default.AccountCircle, contentDescription = null) }
                     )
 
-                    OutlinedTextField(
-                        value = studentPassword,
-                        onValueChange = {
-                            studentPassword = it
-                            errorMessage = null
-                        },
-                        label = { Text("Password *") },
-                        placeholder = { Text("Min 8 chars, letters & numbers") },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("input_student_password"),
-                        visualTransformation = PasswordVisualTransformation(),
-                        singleLine = true,
-                        leadingIcon = { Icon(Icons.Default.Lock, contentDescription = null) }
-                    )
+                    Surface(
+                        color = LightGreyBg,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, BorderGrey),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Key,
+                                contentDescription = "Server temporary password",
+                                tint = RoyalNavy,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "A Firebase STUDENT login account is created automatically using the server-configured temporary password. The student must set a personal password on first sign-in.",
+                                fontSize = 11.sp,
+                                color = DarkText
+                            )
+                        }
+                    }
 
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
 
@@ -1034,13 +1051,9 @@ fun StudentRegistrationDialog(
 
                 Button(
                     onClick = {
+                        if (isSubmitting) return@Button
                         if (name.isBlank() || contact.isBlank() || admissionNo.isBlank() || studentUserId.isBlank() || effectiveCourseName.isBlank() || duration.isBlank() || doj.isBlank()) {
                             errorMessage = "Please fill all required fields marked with *"
-                            return@Button
-                        }
-                        val pwdError = PasswordHasher.validateStrength(studentPassword)
-                        if (pwdError != null) {
-                            errorMessage = pwdError
                             return@Button
                         }
                         if (totalFees <= 0.0) {
@@ -1053,6 +1066,7 @@ fun StudentRegistrationDialog(
                             return@Button
                         }
                         errorMessage = null
+                        isSubmitting = true
                         if (selectedCourseOption == "Other / Custom Course" && effectiveCourseName.isNotBlank()) {
                             viewModel.addCourse(effectiveCourseName, duration, totalFees)
                         }
@@ -1081,10 +1095,10 @@ fun StudentRegistrationDialog(
                             assignedTeacherId = trainer.employeeId,
                             assignedTeacherName = trainer.name,
                             userId = studentUserId,
-                            userPass = studentPassword,
                             monthlyAmount = installmentAmountText.toDoubleOrNull() ?: 0.0,
                             nextDueDate = nextDueDate
-                        ) { success, msg ->
+                        ) { success, msg, createdMember ->
+                            isSubmitting = false
                             if (success) {
                                 val allDrafts = buildList {
                                     addAll(pendingInterviews)
@@ -1114,19 +1128,40 @@ fun StudentRegistrationDialog(
                                         remarks = iv.remarks
                                     )
                                 }
-                                onDismiss()
+                                if (createdMember != null) {
+                                    createdConfirmation = AccountCreatedConfirmationPayload(
+                                        title = "Student Registered & Login Created",
+                                        displayName = createdMember.displayName,
+                                        role = createdMember.role,
+                                        loginId = createdMember.portalUserId,
+                                        notice = "Student admission #${admissionNo.trim()} is saved and linked to Firebase Authentication. Share the Login ID below; they must sign in with the academy temporary password and set a personal password on first login."
+                                    )
+                                } else {
+                                    onDismiss()
+                                }
                             } else {
                                 errorMessage = msg
                             }
                         }
                     },
+                    enabled = !isSubmitting,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
                         .testTag("submit_student_button"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text("Save & Add Student", fontWeight = FontWeight.Bold)
+                    if (isSubmitting) {
+                        CircularProgressIndicator(
+                            color = MaterialTheme.colorScheme.onPrimary,
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Provisioning Student Login...", fontWeight = FontWeight.Bold)
+                    } else {
+                        Text("Save & Add Student", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
         }
@@ -1151,6 +1186,16 @@ fun StudentRegistrationDialog(
                 showManageBranches = false
             },
             onDismiss = { showManageBranches = false }
+        )
+    }
+
+    createdConfirmation?.let { payload ->
+        AccountCreatedConfirmationDialog(
+            payload = payload,
+            onDismiss = {
+                createdConfirmation = null
+                onDismiss()
+            }
         )
     }
 }

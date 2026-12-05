@@ -11,6 +11,8 @@ export {
   createMember,
   deleteMember,
   ensureOwnerAccount,
+  provisionEmployeeLoginAccount,
+  provisionStudentLoginAccount,
   resetMemberPassword,
   setMemberActive,
   updateMemberPermissions,

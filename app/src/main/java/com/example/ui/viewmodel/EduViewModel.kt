@@ -11,8 +11,12 @@ import com.example.data.AppMediaStorage
 import com.example.data.ExcelExporter
 import com.example.data.ExcelExporter.ExcelSheet
 import com.example.data.PasswordHasher
+import com.example.data.firebase.CreatedMemberResponse
+import com.example.data.firebase.EMPLOYEE_PROVISIONABLE_ROLES
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
+import com.example.data.firebase.FunctionsCallResult
+import com.example.data.firebase.FunctionsClient
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.PERMANENT_OWNER_USERNAME
 import com.example.data.firebase.handleFirestoreError
@@ -1016,7 +1020,7 @@ class EduViewModel(
         )
     }
 
-    // Add Student
+    // Add Student + provision real Firebase Authentication STUDENT login account via server createMember
     fun registerStudent(
         name: String,
         contact: String,
@@ -1038,66 +1042,184 @@ class EduViewModel(
         assignedTeacherId: String,
         assignedTeacherName: String,
         userId: String,
-        userPass: String,
         monthlyAmount: Double = 0.0,
         nextDueDate: String = "",
-        onResult: (Boolean, String) -> Unit
+        onResult: (Boolean, String, CreatedMemberResponse?) -> Unit
     ) {
         viewModelScope.launch {
-            val existing = allStudents.value.firstOrNull { it.admissionNo.equals(admissionNo.trim(), ignoreCase = true) }
+            val caller = authenticatedMember
+            if (caller == null || !caller.canCreateRole("STUDENT")) {
+                onResult(false, "You are not authorized to register student accounts.", null)
+                return@launch
+            }
+
+            val cleanAdmissionNo = admissionNo.trim()
+            val existing = allStudents.value.firstOrNull { it.admissionNo.equals(cleanAdmissionNo, ignoreCase = true) }
             if (existing != null) {
-                onResult(false, "Admission number $admissionNo already exists! Must be unique.")
+                onResult(false, "Admission number $cleanAdmissionNo already exists! Must be unique.", null)
                 return@launch
             }
 
             val normalizedUserId = normalizeUsername(userId)
+            if (normalizedUserId.isBlank()) {
+                onResult(false, "Student User ID is required.", null)
+                return@launch
+            }
             if (isPermanentOwnerIdentifier(normalizedUserId)) {
-                onResult(false, "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account.")
+                onResult(false, "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account.", null)
                 return@launch
             }
 
             val existingUser = allUsers.value.firstOrNull { normalizeUsername(it.userId) == normalizedUserId }
             if (existingUser != null) {
-                onResult(false, "Student User ID $normalizedUserId is already taken!")
+                onResult(false, "Student User ID $normalizedUserId is already taken!", null)
                 return@launch
             }
 
-            PasswordHasher.validateStrength(userPass)?.let { passErr ->
-                onResult(false, passErr)
+            // Provision the Firebase Auth account & /academy/main/members/{uid} on the server first
+            // using DEFAULT_TEMP_PASSWORD + mustChangePassword = true. If provisioning fails
+            // (duplicate username, unauthorized caller, or missing secret), do not create an unlinked student.
+            when (
+                val provisionResult = FunctionsClient.createMember(
+                    role = "STUDENT",
+                    portalUserId = normalizedUserId,
+                    displayName = name.trim(),
+                    linkedEntityId = cleanAdmissionNo
+                )
+            ) {
+                is FunctionsCallResult.Error -> {
+                    showMessage(provisionResult.message, isError = true)
+                    onResult(false, provisionResult.message, null)
+                    return@launch
+                }
+                is FunctionsCallResult.Success -> {
+                    val createdMember = provisionResult.data
+                    val pending = max(0.0, totalFees - paidFees)
+                    val assignedTeacherUid = allEmployees.value
+                        .firstOrNull { it.employeeId == assignedTeacherId }
+                        ?.authUid
+                        .orEmpty()
+                    val student = StudentEntity(
+                        admissionNo = cleanAdmissionNo,
+                        name = name.trim(),
+                        contactNo = contact.trim(),
+                        address = address.trim(),
+                        fatherName = fatherName.trim(),
+                        motherName = motherName.trim(),
+                        aadhaarCardUri = aadhaarCardUri.trim(),
+                        courseName = courseName.trim(),
+                        branchName = branchName.trim().ifBlank { "Main Campus (Delhi)" },
+                        batchName = batchName.trim(),
+                        batchTiming = batchTiming.trim(),
+                        dateOfJoining = doj.trim(),
+                        courseDuration = duration.trim(),
+                        totalFees = totalFees,
+                        paidFees = paidFees,
+                        pendingFees = pending,
+                        paymentPlan = paymentPlan,
+                        installmentCount = installmentCount.coerceAtLeast(1),
+                        assignedTeacherId = assignedTeacherId,
+                        assignedTeacherName = assignedTeacherName,
+                        userId = createdMember.portalUserId.ifBlank { normalizedUserId },
+                        monthlyFeeAmount = monthlyAmount,
+                        nextDueDate = nextDueDate.trim(),
+                        portalAuthUid = createdMember.uid,
+                        assignedTeacherUid = assignedTeacherUid
+                    )
+
+                    val creator = _currentUser.value?.userId ?: "ADMIN"
+                    repository.insertStudent(student, creatorId = creator)
+                    showMessage("Student registered & Firebase login provisioned for Admission #$cleanAdmissionNo")
+                    onResult(true, "Student registered successfully", createdMember)
+                }
+            }
+        }
+    }
+
+    /**
+     * Provisions a Firebase Authentication login account for an existing employee record
+     * without an authUid. Strictly restricted to permanent Admin Main Account (OWNER)
+     * and active ADMIN, requiring explicit role selection (SUB_ADMIN, TEACHER, or STAFF).
+     */
+    fun provisionEmployeeLoginAccount(
+        employee: EmployeeEntity,
+        role: String,
+        portalUserId: String,
+        permissions: Map<String, Boolean>? = null,
+        onResult: (FunctionsCallResult<CreatedMemberResponse>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val caller = authenticatedMember
+            if (caller == null || !caller.canProvisionEmployeeLogin(employee)) {
+                val msg = if (employee.authUid.isNotBlank()) {
+                    "This employee already has a linked Firebase login account."
+                } else {
+                    "Only Admin Main Account or an active Admin can create login accounts for existing employees."
+                }
+                onResult(FunctionsCallResult.Error(msg))
                 return@launch
             }
 
-            val pending = max(0.0, totalFees - paidFees)
-            val student = StudentEntity(
-                admissionNo = admissionNo.trim(),
-                name = name.trim(),
-                contactNo = contact.trim(),
-                address = address.trim(),
-                fatherName = fatherName.trim(),
-                motherName = motherName.trim(),
-                aadhaarCardUri = aadhaarCardUri.trim(),
-                courseName = courseName.trim(),
-                branchName = branchName.trim().ifBlank { "Main Campus (Delhi)" },
-                batchName = batchName.trim(),
-                batchTiming = batchTiming.trim(),
-                dateOfJoining = doj.trim(),
-                courseDuration = duration.trim(),
-                totalFees = totalFees,
-                paidFees = paidFees,
-                pendingFees = pending,
-                paymentPlan = paymentPlan,
-                installmentCount = installmentCount.coerceAtLeast(1),
-                assignedTeacherId = assignedTeacherId,
-                assignedTeacherName = assignedTeacherName,
-                userId = normalizedUserId,
-                monthlyFeeAmount = monthlyAmount,
-                nextDueDate = nextDueDate.trim()
+            val cleanRole = role.trim().uppercase()
+            if (cleanRole !in EMPLOYEE_PROVISIONABLE_ROLES) {
+                onResult(
+                    FunctionsCallResult.Error(
+                        "Please select a valid role: SUB_ADMIN, TEACHER, or STAFF."
+                    )
+                )
+                return@launch
+            }
+
+            val result = FunctionsClient.provisionEmployeeLoginAccount(
+                employeeId = employee.employeeId,
+                role = cleanRole,
+                portalUserId = portalUserId,
+                displayName = employee.name,
+                permissions = permissions
             )
+            if (result is FunctionsCallResult.Success) {
+                repository.updateEmployeeAuthUidLocal(employee.employeeId, result.data.uid)
+                showMessage("Login account '${result.data.portalUserId}' (${result.data.role}) linked to ${employee.name}!")
+            }
+            onResult(result)
+        }
+    }
 
-            val creator = _currentUser.value?.userId ?: "ADMIN"
-            repository.insertStudent(student, userPass, creator)
-            showMessage("Student registered successfully with Admission #$admissionNo")
-            onResult(true, "Student registered successfully")
+    /**
+     * Provisions a Firebase Authentication STUDENT login account for an existing student
+     * record without a portalAuthUid. Allowed for OWNER, active ADMIN, and active SUB_ADMIN.
+     */
+    fun provisionStudentLoginAccount(
+        student: StudentEntity,
+        portalUserId: String,
+        onResult: (FunctionsCallResult<CreatedMemberResponse>) -> Unit
+    ) {
+        viewModelScope.launch {
+            val caller = authenticatedMember
+            if (caller == null || !caller.canProvisionStudentLogin(student)) {
+                val msg = if (student.portalAuthUid.isNotBlank()) {
+                    "This student already has a linked Firebase login account."
+                } else {
+                    "You are not authorized to create a login account for this student."
+                }
+                onResult(FunctionsCallResult.Error(msg))
+                return@launch
+            }
+
+            val result = FunctionsClient.provisionStudentLoginAccount(
+                admissionNo = student.admissionNo,
+                portalUserId = portalUserId,
+                displayName = student.name
+            )
+            if (result is FunctionsCallResult.Success) {
+                repository.updateStudentPortalAuthLocal(
+                    admissionNo = student.admissionNo,
+                    portalAuthUid = result.data.uid,
+                    portalUserId = result.data.portalUserId
+                )
+                showMessage("Student login '${result.data.portalUserId}' linked to ${student.name}!")
+            }
+            onResult(result)
         }
     }
 
@@ -1617,7 +1739,7 @@ class EduViewModel(
         }
     }
 
-    // Add Employee
+    // Add Employee profile record (Firebase login credentials are provisioned explicitly via 'Create Login Account')
     fun addEmployee(
         employeeId: String,
         name: String,
@@ -1626,28 +1748,22 @@ class EduViewModel(
         department: String,
         branchName: String = "Main Campus (Delhi)",
         doj: String,
-        initialPass: String,
         canManageStudents: Boolean,
         canViewFees: Boolean,
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
         viewModelScope.launch {
-            val existing = allEmployees.value.firstOrNull { it.employeeId.equals(employeeId.trim(), ignoreCase = true) }
+            val cleanEmployeeId = employeeId.trim()
+            val existing = allEmployees.value.firstOrNull { it.employeeId.equals(cleanEmployeeId, ignoreCase = true) }
             if (existing != null) {
-                val msg = "Employee ID $employeeId already exists!"
+                val msg = "Employee ID $cleanEmployeeId already exists!"
                 showMessage(msg, isError = true)
                 onResult(false, msg)
                 return@launch
             }
 
-            PasswordHasher.validateStrength(initialPass)?.let { passErr ->
-                showMessage(passErr, isError = true)
-                onResult(false, passErr)
-                return@launch
-            }
-
             val emp = EmployeeEntity(
-                employeeId = employeeId.trim(),
+                employeeId = cleanEmployeeId,
                 name = name.trim(),
                 contactNo = contact.trim(),
                 email = email.trim(),
@@ -1658,8 +1774,8 @@ class EduViewModel(
                 canViewFees = canViewFees,
                 canMarkAttendance = true
             )
-            repository.insertEmployee(emp, initialPass)
-            val msg = "Employee ${emp.name} created successfully in ${emp.branchName}!"
+            repository.insertEmployee(emp)
+            val msg = "Employee ${emp.name} added in ${emp.branchName}. Use 'Create Login Account' on their card to assign Firebase login credentials."
             showMessage(msg)
             onResult(true, msg)
         }

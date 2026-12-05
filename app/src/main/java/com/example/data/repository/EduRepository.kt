@@ -157,11 +157,12 @@ class EduRepository(
 
     suspend fun insertEmployee(employee: EmployeeEntity, initialPass: String = "") {
         dao.insertEmployee(employee)
-        val isSubAdmin = employee.department.equals("Sub-Admin", ignoreCase = true)
+        // Never infer privileged roles (e.g., SUB_ADMIN) from department strings.
+        // Real login roles are assigned exclusively via Firebase Auth + /academy/main/members/{uid}.
         val user = UserEntity(
             userId = normalizeUsername(employee.employeeId),
             name = employee.name,
-            role = if (isSubAdmin) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
+            role = UserRole.EMPLOYEE,
             contactNo = employee.contactNo,
             email = normalizeUsername(employee.email),
             isActive = true
@@ -175,6 +176,26 @@ class EduRepository(
         dao.updateEmployee(employee)
         syncCloud { fs, uid -> fs.saveEmployee(uid, employee) }
         logAudit("ADMIN", "ADMIN", "EMPLOYEE_UPDATED", "Updated employee: ${employee.employeeId}")
+    }
+
+    suspend fun updateEmployeeAuthUidLocal(employeeId: String, authUid: String) {
+        val existing = dao.getEmployeeById(employeeId) ?: return
+        dao.updateEmployee(existing.copy(authUid = authUid.trim()))
+    }
+
+    suspend fun updateStudentPortalAuthLocal(
+        admissionNo: String,
+        portalAuthUid: String,
+        portalUserId: String
+    ) {
+        val existing = dao.getStudentByAdmissionNo(admissionNo) ?: return
+        val normalizedUserId = normalizeUsername(portalUserId).ifBlank { existing.userId }
+        dao.updateStudent(
+            existing.copy(
+                portalAuthUid = portalAuthUid.trim(),
+                userId = normalizedUserId
+            )
+        )
     }
 
     suspend fun deleteEmployee(employeeId: String, actorId: String = "ADMIN") {
@@ -581,17 +602,25 @@ class EduRepository(
     suspend fun upsertBranchFromCloud(branch: BranchEntity) = dao.insertBranch(branch)
     suspend fun upsertCourseFromCloud(course: CourseEntity) = dao.insertCourse(course)
     suspend fun upsertEmployeeFromCloud(employee: EmployeeEntity) {
-        dao.insertEmployee(employee)
-        val normalizedEmpId = normalizeUsername(employee.employeeId)
+        val existingLocal = dao.getEmployeeById(employee.employeeId)
+        val mergedEmployee = if (existingLocal != null) {
+            employee.copy(
+                authUid = employee.authUid.ifBlank { existingLocal.authUid }
+            )
+        } else {
+            employee
+        }
+        dao.insertEmployee(mergedEmployee)
+        val normalizedEmpId = normalizeUsername(mergedEmployee.employeeId)
         if (dao.getUserById(normalizedEmpId) == null) {
             dao.insertUser(
                 UserEntity(
                     userId = normalizedEmpId,
-                    name = employee.name,
-                    role = if (employee.department.equals("Sub-Admin", ignoreCase = true)) UserRole.SUB_ADMIN else UserRole.EMPLOYEE,
-                    contactNo = employee.contactNo,
-                    email = normalizeUsername(employee.email),
-                    isActive = true
+                    name = mergedEmployee.name,
+                    role = UserRole.EMPLOYEE,
+                    contactNo = mergedEmployee.contactNo,
+                    email = normalizeUsername(mergedEmployee.email),
+                    isActive = mergedEmployee.authUid.isNotBlank()
                 )
             )
         }
@@ -604,7 +633,9 @@ class EduRepository(
             student.copy(
                 userId = normalizedUserId,
                 aadhaarCardUri = student.aadhaarCardUri.ifBlank { existingLocal.aadhaarCardUri },
-                studentPhotoUri = student.studentPhotoUri.ifBlank { existingLocal.studentPhotoUri }
+                studentPhotoUri = student.studentPhotoUri.ifBlank { existingLocal.studentPhotoUri },
+                portalAuthUid = student.portalAuthUid.ifBlank { existingLocal.portalAuthUid },
+                assignedTeacherUid = student.assignedTeacherUid.ifBlank { existingLocal.assignedTeacherUid }
             )
         } else {
             student.copy(userId = normalizedUserId)
@@ -617,7 +648,7 @@ class EduRepository(
                     name = mergedStudent.name,
                     role = UserRole.STUDENT,
                     contactNo = mergedStudent.contactNo,
-                    isActive = true
+                    isActive = mergedStudent.portalAuthUid.isNotBlank()
                 )
             )
         }

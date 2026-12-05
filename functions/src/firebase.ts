@@ -31,3 +31,11 @@ export function auditLogsCol() {
 export function privateAuthStateCol() {
   return academyRoot().collection("private_auth_state");
 }
+
+export function employeesCol() {
+  return academyRoot().collection("employees");
+}
+
+export function studentsCol() {
+  return academyRoot().collection("students");
+}

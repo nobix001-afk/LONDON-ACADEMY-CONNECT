@@ -80,6 +80,9 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     var studentToRemove by remember { mutableStateOf<StudentEntity?>(null) }
     var studentForInterviews by remember { mutableStateOf<StudentEntity?>(null) }
     var resetPasswordTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
+    var employeeToProvisionLogin by remember { mutableStateOf<EmployeeEntity?>(null) }
+    var studentToProvisionLogin by remember { mutableStateOf<StudentEntity?>(null) }
+    var provisionedConfirmation by remember { mutableStateOf<AccountCreatedConfirmationPayload?>(null) }
     var reportSubTab by remember { mutableIntStateOf(0) } // 0 = Staff, 1 = Students, 2 = Exports & Logs
     var selectedReportMonth by remember { mutableStateOf(viewModel.currentMonthKey()) }
 
@@ -727,6 +730,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                         }
                         items(filteredEmployees) { emp ->
                             val stats = viewModel.getEmployeeAttendanceStats(emp)
+                            val canCreateEmpLogin = viewModel.authenticatedMember?.canProvisionEmployeeLogin(emp) == true
                             EmployeeAdminCard(
                                 employee = emp,
                                 workingDays = stats["workingDays"] as? Int ?: 0,
@@ -738,6 +742,11 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                 totalWorkedLabel = viewModel.formatMinutes(stats["totalWorkedMinutes"] as? Int ?: 0),
                                 leaveDays = stats["leaveDays"] as? Int ?: 0,
                                 onClick = { inspectingEmployee = emp },
+                                onCreateLoginAccount = if (canCreateEmpLogin) {
+                                    { employeeToProvisionLogin = emp }
+                                } else {
+                                    null
+                                },
                                 onResetPassword = { resetPasswordTarget = emp.employeeId to emp.name },
                                 onRemove = { employeeToRemove = emp }
                             )
@@ -852,6 +861,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                         items(filteredStudents) { student ->
                             val stuReport = viewModel.getStudentWorkReport(student, viewModel.currentMonthKey())
                             val stuInterviews = allInterviews.filter { it.admissionNo == student.admissionNo }
+                            val canCreateStudentLogin = viewModel.authenticatedMember?.canProvisionStudentLogin(student) == true
                             StudentAdminCard(
                                 student = student,
                                 daysAttended = stuReport.daysAttended,
@@ -860,6 +870,11 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                 paymentCount = stuReport.payments.size,
                                 interviews = stuInterviews,
                                 onClick = { inspectingStudent = student },
+                                onCreateLoginAccount = if (canCreateStudentLogin) {
+                                    { studentToProvisionLogin = student }
+                                } else {
+                                    null
+                                },
                                 onManageInterviews = { studentForInterviews = student },
                                 onResetPassword = {
                                     val uid = student.userId.ifBlank { student.admissionNo.lowercase().replace("-", "") }
@@ -1276,6 +1291,49 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
         InviteShareAppDialog(onDismiss = { showInviteShareDialog = false })
     }
 
+    employeeToProvisionLogin?.let { emp ->
+        ProvisionEmployeeLoginDialog(
+            employee = emp,
+            viewModel = viewModel,
+            onProvisioned = { created ->
+                employeeToProvisionLogin = null
+                provisionedConfirmation = AccountCreatedConfirmationPayload(
+                    title = "Employee Login Account Created",
+                    displayName = created.displayName,
+                    role = created.role,
+                    loginId = created.portalUserId,
+                    notice = "Firebase login account linked to existing employee ${emp.employeeId}. Share the Login ID below; they must sign in with the academy temporary password and set a personal password on first login."
+                )
+            },
+            onDismiss = { employeeToProvisionLogin = null }
+        )
+    }
+
+    studentToProvisionLogin?.let { stu ->
+        ProvisionStudentLoginDialog(
+            student = stu,
+            viewModel = viewModel,
+            onProvisioned = { created ->
+                studentToProvisionLogin = null
+                provisionedConfirmation = AccountCreatedConfirmationPayload(
+                    title = "Student Login Account Created",
+                    displayName = created.displayName,
+                    role = created.role,
+                    loginId = created.portalUserId,
+                    notice = "Firebase login account linked to existing student ${stu.admissionNo} while preserving all fee and attendance records. Share the Login ID below; they must sign in with the academy temporary password and set a personal password on first login."
+                )
+            },
+            onDismiss = { studentToProvisionLogin = null }
+        )
+    }
+
+    provisionedConfirmation?.let { payload ->
+        AccountCreatedConfirmationDialog(
+            payload = payload,
+            onDismiss = { provisionedConfirmation = null }
+        )
+    }
+
     inspectingEmployee?.let { emp ->
         EmployeeDetailReportDialog(
             employee = emp,
@@ -1403,6 +1461,7 @@ fun EmployeeAdminCard(
     totalWorkedLabel: String = "0m",
     leaveDays: Int = 0,
     onClick: (() -> Unit)? = null,
+    onCreateLoginAccount: (() -> Unit)? = null,
     onResetPassword: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null
 ) {
@@ -1488,6 +1547,55 @@ fun EmployeeAdminCard(
 
             Spacer(modifier = Modifier.height(6.dp))
 
+            // Firebase Login provisioning status / action strip
+            if (employee.authUid.isNotBlank()) {
+                Surface(
+                    color = SuccessGreen.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("employee_login_linked_badge_${employee.employeeId}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = "Firebase login linked",
+                            tint = SuccessGreen,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Firebase Login Linked",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SuccessGreen
+                        )
+                    }
+                }
+            } else if (onCreateLoginAccount != null) {
+                OutlinedButton(
+                    onClick = onCreateLoginAccount,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("create_login_employee_${employee.employeeId}"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalMaroon),
+                    border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.5f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PersonAdd,
+                        contentDescription = "Create Login Account for ${employee.name}",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Create Login Account", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -1546,6 +1654,7 @@ fun StudentAdminCard(
     paymentCount: Int = 0,
     interviews: List<StudentInterviewEntity> = emptyList(),
     onClick: (() -> Unit)? = null,
+    onCreateLoginAccount: (() -> Unit)? = null,
     onManageInterviews: (() -> Unit)? = null,
     onResetPassword: (() -> Unit)? = null,
     onRemove: (() -> Unit)? = null
@@ -1652,6 +1761,54 @@ fun StudentAdminCard(
                     onManageClick = onManageInterviews,
                     modifier = Modifier.testTag("admin_interview_strip_${student.admissionNo}")
                 )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (student.portalAuthUid.isNotBlank()) {
+                Surface(
+                    color = SuccessGreen.copy(alpha = 0.12f),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.testTag("student_login_linked_badge_${student.admissionNo}")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.VerifiedUser,
+                            contentDescription = "Student Firebase login linked",
+                            tint = SuccessGreen,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "Login Linked (${student.userId.ifBlank { student.admissionNo }})",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = SuccessGreen
+                        )
+                    }
+                }
+            } else if (onCreateLoginAccount != null) {
+                OutlinedButton(
+                    onClick = onCreateLoginAccount,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("create_login_student_${student.admissionNo}"),
+                    shape = RoundedCornerShape(10.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalMaroon),
+                    border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.5f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PersonAdd,
+                        contentDescription = "Create Login Account for ${student.name}",
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Create Login Account", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                }
             }
 
             if (onClick != null || onRemove != null || onManageInterviews != null || onResetPassword != null) {
@@ -2114,7 +2271,6 @@ fun AddEmployeeDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
     var customBranchName by remember { mutableStateOf("") }
     var showManageBranches by remember { mutableStateOf(false) }
     var doj by remember { mutableStateOf(today) }
-    var initialPass by remember { mutableStateOf("") }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var canManageStudents by remember { mutableStateOf(true) }
     val canViewFees = false
@@ -2140,7 +2296,7 @@ fun AddEmployeeDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
             ) {
                 Text("Add New Employee", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
 
-                OutlinedTextField(value = empId, onValueChange = { empId = it }, label = { Text("Employee ID") }, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = empId, onValueChange = { empId = it }, label = { Text("Employee ID *") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Full Name *") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = contact, onValueChange = { contact = it }, label = { Text("Contact Number *") }, modifier = Modifier.fillMaxWidth())
                 OutlinedTextField(value = email, onValueChange = { email = it }, label = { Text("Email Address") }, modifier = Modifier.fillMaxWidth())
@@ -2189,20 +2345,31 @@ fun AddEmployeeDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
                 }
 
                 OutlinedTextField(value = doj, onValueChange = { doj = it }, label = { Text("Date of Joining (DOJ)") }, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(
-                    value = initialPass,
-                    onValueChange = {
-                        initialPass = it
-                        errorMessage = null
-                    },
-                    label = { Text("Initial Login Password *") },
-                    placeholder = { Text("Min 8 chars, letters & numbers") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("input_employee_password")
-                )
+
+                Surface(
+                    color = LightGreyBg,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Key,
+                            contentDescription = "Login account provisioning info",
+                            tint = RoyalNavy,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "After saving this employee profile, tap 'Create Login Account' on their Staff card to assign Firebase credentials with an explicit role (SUB_ADMIN, TEACHER, or STAFF).",
+                            fontSize = 11.sp,
+                            color = DarkText
+                        )
+                    }
+                }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Checkbox(checked = canManageStudents, onCheckedChange = { canManageStudents = it })
@@ -2224,11 +2391,6 @@ fun AddEmployeeDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
                             errorMessage = "Please fill Employee ID, Full Name, and Contact Number."
                             return@Button
                         }
-                        val pwdErr = PasswordHasher.validateStrength(initialPass)
-                        if (pwdErr != null) {
-                            errorMessage = pwdErr
-                            return@Button
-                        }
                         val effectiveBranch = if (selectedBranchOption == "Other / Custom Branch") {
                             customBranchName.trim().ifBlank { "Main Campus (Delhi)" }
                         } else {
@@ -2245,7 +2407,6 @@ fun AddEmployeeDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
                             department = selectedDept,
                             branchName = effectiveBranch,
                             doj = doj,
-                            initialPass = initialPass,
                             canManageStudents = canManageStudents,
                             canViewFees = canViewFees
                         ) { ok, msg ->
@@ -2257,7 +2418,7 @@ fun AddEmployeeDialog(viewModel: EduViewModel, onDismiss: () -> Unit) {
                         .height(48.dp)
                         .testTag("submit_employee_button")
                 ) {
-                    Text("Create Employee Account")
+                    Text("Save Employee Profile")
                 }
             }
         }

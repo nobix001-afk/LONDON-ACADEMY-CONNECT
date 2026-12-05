@@ -4,6 +4,7 @@ const {
   assertSucceeds,
 } = require("@firebase/rules-unit-testing");
 const { test, before, after, beforeEach } = require("node:test");
+const assert = require("node:assert/strict");
 const fs = require("node:fs");
 
 const serverTimestamp = () => new Date(Date.now() - 1000);
@@ -1201,4 +1202,193 @@ test("First-time login mustChangePassword gate blocks protected data and self-cl
   await assertSucceeds(academy(ownerWithStaleClaim).collection("students").doc("LA10025").get());
   await assertSucceeds(academy(ownerWithStaleClaim).collection("members").get());
 });
+
+// =============================================================================
+// 9. GENERALIZED EXISTING EMPLOYEE & STUDENT LOGIN LINKING (NO DUPLICATES)
+// =============================================================================
+test("Linking existing employee (authUid) and student (portalAuthUid) preserves records, enforces mustChangePassword, and blocks unauthorized access", async () => {
+  await seedCoreMembers();
+  const owner = ownerDb();
+  const admin1 = admin1Db();
+  const subAdmin = subAdminDb();
+  const teacher = teacherDb();
+  const staff = staffDb();
+  const student1 = student1Db();
+
+  // 1. Seed existing unlinked Employee (HARSHLA004) and Student (STU-2026-501) records
+  await assertSucceeds(
+    academy(owner).collection("employees").doc("HARSHLA004").set({
+      employeeId: "HARSHLA004",
+      name: "Harsh Sharma",
+      department: "Operations",
+      branchName: "Main Campus (Delhi)",
+      dateOfJoining: "2026-01-15",
+      canManageStudents: true,
+      canViewFees: false,
+      canMarkAttendance: true,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    })
+  );
+
+  await assertSucceeds(
+    academy(admin1).collection("students").doc("STU-2026-501").set(
+      validStudentPayload({
+        admissionNo: "STU-2026-501",
+        name: "Aarav Verma",
+        totalFees: 55000,
+        paidFees: 20000,
+        pendingFees: 35000,
+        portalUserId: "aarav501",
+      })
+    )
+  );
+
+  // 2. Simulate atomic Cloud Function provisioning (provisionEmployeeLoginAccount & provisionStudentLoginAccount)
+  // linking existing docs without creating duplicate employee/student documents
+  const linkedEmpUid = "linked_harsh_uid";
+  const linkedStuUid = "linked_aarav_uid";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = academy(ctx.firestore());
+    await root.collection("members").doc(linkedEmpUid).set({
+      uid: linkedEmpUid,
+      role: "SUB_ADMIN",
+      isActive: true,
+      mustChangePassword: true,
+      email: "harshla004@portal.londonacademy.internal",
+      portalUserId: "harshla004",
+      displayName: "Harsh Sharma",
+      linkedEntityId: "HARSHLA004",
+      permissions: {
+        canCreateAdmins: false,
+        canCreateSubAdmins: false,
+        canCreateTeachers: true,
+        canCreateStaff: true,
+        canCreateStudents: true,
+        canEditStudents: false,
+        canViewFees: false,
+        canMarkAttendance: false,
+      },
+      createdByUid: OWNER_UID,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await root.collection("employees").doc("HARSHLA004").update({
+      authUid: linkedEmpUid,
+      updatedAt: serverTimestamp(),
+    });
+
+    await root.collection("members").doc(linkedStuUid).set({
+      uid: linkedStuUid,
+      role: "STUDENT",
+      isActive: true,
+      mustChangePassword: true,
+      email: "aarav501@portal.londonacademy.internal",
+      portalUserId: "aarav501",
+      displayName: "Aarav Verma",
+      linkedEntityId: "STU-2026-501",
+      permissions: null,
+      createdByUid: ADMIN1_UID,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await root.collection("students").doc("STU-2026-501").update({
+      portalAuthUid: linkedStuUid,
+      portalUserId: "aarav501",
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  // 3. Before completing mandatory first-login password change, both accounts are blocked from academy data
+  const pendingEmpDb = testEnv
+    .authenticatedContext(linkedEmpUid, {
+      email: "harshla004@portal.londonacademy.internal",
+      mustChangePassword: true,
+    })
+    .firestore();
+  const pendingStuDb = testEnv
+    .authenticatedContext(linkedStuUid, {
+      email: "aarav501@portal.londonacademy.internal",
+      mustChangePassword: true,
+    })
+    .firestore();
+
+  await assertSucceeds(academy(pendingEmpDb).collection("members").doc(linkedEmpUid).get());
+  await assertFails(academy(pendingEmpDb).collection("employees").doc("HARSHLA004").get());
+  await assertSucceeds(academy(pendingStuDb).collection("members").doc(linkedStuUid).get());
+  await assertFails(academy(pendingStuDb).collection("students").doc("STU-2026-501").get());
+
+  // 4. After server clears mustChangePassword, linked accounts access their preserved records cleanly
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = academy(ctx.firestore());
+    await root.collection("members").doc(linkedEmpUid).update({ mustChangePassword: false });
+    await root.collection("members").doc(linkedStuUid).update({ mustChangePassword: false });
+  });
+
+  const activeEmpDb = testEnv
+    .authenticatedContext(linkedEmpUid, {
+      email: "harshla004@portal.londonacademy.internal",
+      mustChangePassword: false,
+    })
+    .firestore();
+  const activeStuDb = testEnv
+    .authenticatedContext(linkedStuUid, {
+      email: "aarav501@portal.londonacademy.internal",
+      mustChangePassword: false,
+    })
+    .firestore();
+
+  const empDocSnap = await assertSucceeds(
+    academy(activeEmpDb).collection("employees").doc("HARSHLA004").get()
+  );
+  assert.equal(empDocSnap.data().name, "Harsh Sharma");
+  assert.equal(empDocSnap.data().department, "Operations");
+  assert.equal(empDocSnap.data().authUid, linkedEmpUid);
+
+  const stuDocSnap = await assertSucceeds(
+    academy(activeStuDb).collection("students").doc("STU-2026-501").get()
+  );
+  assert.equal(stuDocSnap.data().name, "Aarav Verma");
+  assert.equal(stuDocSnap.data().totalFees, 55000);
+  assert.equal(stuDocSnap.data().paidFees, 20000);
+  assert.equal(stuDocSnap.data().pendingFees, 35000);
+  assert.equal(stuDocSnap.data().portalAuthUid, linkedStuUid);
+
+  // Verify no duplicate employee or student documents were created
+  const allEmployeesSnap = await assertSucceeds(academy(owner).collection("employees").get());
+  assert.equal(allEmployeesSnap.size, 1);
+  const allStudentsSnap = await assertSucceeds(academy(owner).collection("students").get());
+  assert.equal(allStudentsSnap.size, 1);
+
+  // 5. Unauthorized account creation / tampering remains strictly blocked
+  await assertFails(
+    academy(subAdmin).collection("employees").doc("HARSHLA004").update({
+      authUid: "spoof_uid",
+      updatedAt: serverTimestamp(),
+    })
+  );
+  for (const unauthorizedDb of [teacher, staff, student1, activeStuDb]) {
+    await assertFails(
+      academy(unauthorizedDb).collection("members").doc("unauth_new").set({
+        uid: "unauth_new",
+        role: "STUDENT",
+        isActive: true,
+        email: "unauth@portal.londonacademy.internal",
+        portalUserId: "unauth",
+        displayName: "Unauthorized",
+        createdByUid: "spoof",
+        createdAt: serverTimestamp(),
+      })
+    );
+  }
+  // Linked student still cannot alter their own fees
+  await assertFails(
+    academy(activeStuDb).collection("students").doc("STU-2026-501").update({
+      paidFees: 55000,
+      pendingFees: 0,
+      updatedAt: serverTimestamp(),
+    })
+  );
+});
+
 

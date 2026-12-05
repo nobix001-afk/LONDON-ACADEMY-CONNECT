@@ -15,8 +15,11 @@ import {
 import {
   adminInvitesCol,
   auth,
+  db,
+  employeesCol,
   membersCol,
   privateAuthStateCol,
+  studentsCol,
 } from "./firebase";
 import {
   assertCallerCanCreateRole,
@@ -913,6 +916,628 @@ export const updateMemberPermissions = onCall(
       uid: targetUid,
       role: targetRole,
       permissions: sanitizedPermissions,
+    };
+  }
+);
+
+const EMPLOYEE_PROVISIONABLE_ROLES = [
+  "SUB_ADMIN",
+  "TEACHER",
+  "STAFF",
+] as const;
+
+type EmployeeProvisionableRole = (typeof EMPLOYEE_PROVISIONABLE_ROLES)[number];
+
+function validateEmployeeProvisionableRole(
+  raw: unknown
+): EmployeeProvisionableRole {
+  if (typeof raw !== "string" || !raw.trim()) {
+    throw new HttpsError(
+      "invalid-argument",
+      "Explicit role selection is required. Allowed roles for existing employees: SUB_ADMIN, TEACHER, STAFF."
+    );
+  }
+  const upper = raw.trim().toUpperCase();
+  if (upper === "OWNER") {
+    throw new HttpsError(
+      "permission-denied",
+      "OWNER accounts cannot be created or assigned."
+    );
+  }
+  if (!(EMPLOYEE_PROVISIONABLE_ROLES as readonly string[]).includes(upper)) {
+    throw new HttpsError(
+      "invalid-argument",
+      `Unsupported employee login role '${upper}'. Allowed roles: ${EMPLOYEE_PROVISIONABLE_ROLES.join(", ")}.`
+    );
+  }
+  return upper as EmployeeProvisionableRole;
+}
+
+function validateRecordEntityId(raw: unknown, fieldLabel: string): string {
+  if (typeof raw !== "string") {
+    throw new HttpsError("invalid-argument", `${fieldLabel} must be a string.`);
+  }
+  const trimmed = raw.trim();
+  if (
+    trimmed.length < 1 ||
+    trimmed.length > 128 ||
+    trimmed.includes("/") ||
+    trimmed.includes("..")
+  ) {
+    throw new HttpsError("invalid-argument", `Invalid ${fieldLabel} format.`);
+  }
+  return trimmed;
+}
+
+function sanitizeEntityDocId(raw: string): string {
+  return raw
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 120);
+}
+
+/**
+ * Provisions a Firebase Authentication account and /academy/main/members/{uid} document
+ * for ANY existing employee record in /academy/main/employees/{employeeId} that does not
+ * yet have a linked authUid.
+ * - Strictly restricted to permanent Admin Main Account (OWNER) and active ADMIN.
+ * - Requires explicit role selection (SUB_ADMIN, TEACHER, or STAFF); never infers role
+ *   from employee.department.
+ * - Assigns the server-configured DEFAULT_TEMP_PASSWORD secret and sets mustChangePassword = true.
+ * - Atomically links authUid onto the existing employee record via Firestore transaction,
+ *   preserving all existing employee fields without creating duplicates.
+ * - Rolls back the Firebase Auth user if the Firestore transaction fails.
+ */
+export const provisionEmployeeLoginAccount = onCall(
+  TEMP_PASSWORD_CALLABLE_OPTIONS,
+  async (request) => {
+    const caller = await resolveCallerContext(request);
+    if (!isAdminOrOwnerCaller(caller)) {
+      throw new HttpsError(
+        "permission-denied",
+        "Only Admin Main Account or an active Admin can create login accounts for existing employees."
+      );
+    }
+
+    if (!isRecord(request.data)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Request payload must be an object."
+      );
+    }
+
+    const rawEmployeeId = validateRecordEntityId(
+      request.data.employeeId,
+      "employeeId"
+    );
+    const role = validateEmployeeProvisionableRole(request.data.role);
+    assertCallerCanCreateRole(caller, role);
+
+    // Resolve the existing employee document without creating duplicates
+    const sanitizedDocId = sanitizeEntityDocId(rawEmployeeId);
+    let employeeRef = employeesCol().doc(rawEmployeeId);
+    let employeeSnap = await employeeRef.get();
+    if (!employeeSnap.exists && sanitizedDocId && sanitizedDocId !== rawEmployeeId) {
+      employeeRef = employeesCol().doc(sanitizedDocId);
+      employeeSnap = await employeeRef.get();
+    }
+    if (!employeeSnap.exists) {
+      throw new HttpsError(
+        "not-found",
+        `Employee record '${rawEmployeeId}' does not exist.`
+      );
+    }
+
+    const employeeData = (employeeSnap.data() ?? {}) as Record<string, unknown>;
+    const existingAuthUid =
+      typeof employeeData.authUid === "string"
+        ? employeeData.authUid.trim()
+        : "";
+    if (existingAuthUid.length > 0) {
+      throw new HttpsError(
+        "already-exists",
+        "This employee already has a linked Firebase login account."
+      );
+    }
+
+    const canonicalEmployeeId =
+      typeof employeeData.employeeId === "string" &&
+      employeeData.employeeId.trim().length > 0
+        ? employeeData.employeeId.trim()
+        : employeeSnap.id;
+
+    const requestedPortalUserId =
+      typeof request.data.portalUserId === "string" &&
+      request.data.portalUserId.trim().length > 0
+        ? request.data.portalUserId
+        : canonicalEmployeeId;
+    const portalUserId = normalizeAndValidatePortalUserId(
+      requestedPortalUserId
+    );
+    const syntheticEmail = buildSyntheticEmail(portalUserId);
+
+    if (
+      isPermanentOwnerUsername(portalUserId) ||
+      isPermanentOwnerEmail(syntheticEmail)
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        `Username '${PERMANENT_OWNER_USERNAME}' is reserved for Admin Main Account and cannot be assigned.`
+      );
+    }
+
+    const displayNameInput =
+      typeof request.data.displayName === "string" &&
+      request.data.displayName.trim().length > 0
+        ? request.data.displayName
+        : employeeData.name;
+    const displayName = validateDisplayName(displayNameInput);
+
+    const temporaryPassword = resolveDefaultTempPasswordSecret(
+      DEFAULT_TEMP_PASSWORD.value()
+    );
+    const permissions = sanitizeMemberPermissions(
+      role,
+      request.data.permissions,
+      caller
+    );
+
+    // Prevent duplicate usernames, Firebase Auth accounts, or duplicate linked members
+    const [
+      existingByPortalId,
+      existingBySyntheticEmail,
+      existingByLinkedEntity,
+      existingAuthByEmail,
+    ] = await Promise.all([
+      membersCol().where("portalUserId", "==", portalUserId).limit(1).get(),
+      membersCol().where("email", "==", syntheticEmail).limit(1).get(),
+      membersCol()
+        .where("linkedEntityId", "==", canonicalEmployeeId)
+        .limit(1)
+        .get(),
+      getAuthUserByEmailOrNull(syntheticEmail),
+    ]);
+
+    if (!existingByLinkedEntity.empty) {
+      throw new HttpsError(
+        "already-exists",
+        `Employee '${canonicalEmployeeId}' is already linked to an existing login account.`
+      );
+    }
+    if (
+      !existingByPortalId.empty ||
+      !existingBySyntheticEmail.empty ||
+      existingAuthByEmail !== null
+    ) {
+      throw new HttpsError(
+        "already-exists",
+        `User ID '${portalUserId}' is already in use.`
+      );
+    }
+
+    let createdUser: UserRecord;
+    try {
+      createdUser = await auth.createUser({
+        email: syntheticEmail,
+        password: temporaryPassword,
+        displayName,
+        emailVerified: false,
+        disabled: false,
+      });
+    } catch (err: unknown) {
+      const code = getAuthErrorCode(err);
+      if (code === "auth/email-already-exists") {
+        throw new HttpsError(
+          "already-exists",
+          `User ID '${portalUserId}' is already registered.`
+        );
+      }
+      if (code === "auth/invalid-password" || code === "auth/weak-password") {
+        throw new HttpsError(
+          "failed-precondition",
+          "Configured server temporary password does not meet Firebase security requirements."
+        );
+      }
+      logger.error("Failed to create Firebase Auth user for employee", {
+        callerUid: caller.uid,
+        employeeId: canonicalEmployeeId,
+        role,
+        code,
+      });
+      throw new HttpsError(
+        "internal",
+        "Failed to create authentication account."
+      );
+    }
+
+    try {
+      const freshAuthUser = await auth.getUser(createdUser.uid);
+      const requiredChangeFingerprint =
+        computeAuthPasswordFingerprint(freshAuthUser);
+
+      await auth.setCustomUserClaims(createdUser.uid, {
+        role,
+        portalUserId,
+        mustChangePassword: true,
+      });
+
+      const now = FieldValue.serverTimestamp();
+      const memberDoc: MemberDocument = {
+        uid: createdUser.uid,
+        role,
+        isActive: true,
+        email: syntheticEmail,
+        portalUserId,
+        displayName,
+        linkedEntityId: canonicalEmployeeId,
+        permissions,
+        mustChangePassword: true,
+        createdByUid: caller.uid,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db.runTransaction(async (tx) => {
+        const txEmpSnap = await tx.get(employeeRef);
+        if (!txEmpSnap.exists) {
+          throw new HttpsError(
+            "not-found",
+            `Employee record '${canonicalEmployeeId}' no longer exists.`
+          );
+        }
+        const txEmpData = (txEmpSnap.data() ?? {}) as Record<string, unknown>;
+        if (
+          typeof txEmpData.authUid === "string" &&
+          txEmpData.authUid.trim().length > 0
+        ) {
+          throw new HttpsError(
+            "already-exists",
+            "This employee already has a linked Firebase login account."
+          );
+        }
+
+        tx.set(membersCol().doc(createdUser.uid), memberDoc);
+        tx.set(privateAuthStateCol().doc(createdUser.uid), {
+          requiredChangeFingerprint,
+          updatedAt: now,
+        });
+        tx.update(employeeRef, {
+          authUid: createdUser.uid,
+          updatedAt: now,
+        });
+      });
+    } catch (err: unknown) {
+      await Promise.all([
+        auth.deleteUser(createdUser.uid).catch((cleanupErr: unknown) => {
+          logger.error("Rollback deleteUser failed for employee provisioning", {
+            uid: createdUser.uid,
+            code: getAuthErrorCode(cleanupErr),
+          });
+        }),
+        privateAuthStateCol()
+          .doc(createdUser.uid)
+          .delete()
+          .catch(() => undefined),
+      ]);
+      if (err instanceof HttpsError) {
+        throw err;
+      }
+      logger.error(
+        "Failed to link employee login transactionally; rolled back Auth user",
+        {
+          callerUid: caller.uid,
+          employeeId: canonicalEmployeeId,
+          role,
+          uid: createdUser.uid,
+        }
+      );
+      throw new HttpsError(
+        "internal",
+        "Failed to finalize employee login account provisioning."
+      );
+    }
+
+    await writeAuditLog({
+      caller,
+      action: "EMPLOYEE_LOGIN_PROVISIONED",
+      details: `Linked existing employee '${canonicalEmployeeId}' to ${role} login '${portalUserId}' (uid=${createdUser.uid}) with mandatory first-login password change`,
+    });
+
+    logger.info("Existing employee linked to new Firebase login account", {
+      callerUid: caller.uid,
+      employeeId: canonicalEmployeeId,
+      targetUid: createdUser.uid,
+      role,
+      portalUserId,
+    });
+
+    return {
+      uid: createdUser.uid,
+      role,
+      portalUserId,
+      email: syntheticEmail,
+      displayName,
+      linkedEntityId: canonicalEmployeeId,
+      isActive: true,
+      mustChangePassword: true,
+      ...(permissions ? { permissions } : {}),
+    };
+  }
+);
+
+/**
+ * Provisions a Firebase Authentication account and /academy/main/members/{uid} document
+ * (role = STUDENT) for ANY existing student record in /academy/main/students/{admissionNo}
+ * that does not yet have a linked portalAuthUid.
+ * - Allowed for permanent Admin Main Account (OWNER), active ADMIN, and active SUB_ADMIN.
+ * - Strictly denied for TEACHER, STAFF, and STUDENT.
+ * - Assigns the server-configured DEFAULT_TEMP_PASSWORD secret and sets mustChangePassword = true.
+ * - Atomically links portalAuthUid (and normalized portalUserId) onto the existing student record
+ *   via Firestore transaction, preserving all existing fees, attendance, and admission details.
+ * - Rolls back the Firebase Auth user if the Firestore transaction fails.
+ */
+export const provisionStudentLoginAccount = onCall(
+  TEMP_PASSWORD_CALLABLE_OPTIONS,
+  async (request) => {
+    const caller = await resolveCallerContext(request);
+    assertCallerCanCreateRole(caller, "STUDENT");
+
+    if (!isRecord(request.data)) {
+      throw new HttpsError(
+        "invalid-argument",
+        "Request payload must be an object."
+      );
+    }
+
+    const rawAdmissionNo = validateRecordEntityId(
+      request.data.admissionNo,
+      "admissionNo"
+    );
+
+    // Resolve the existing student document without creating duplicates
+    const sanitizedDocId = sanitizeEntityDocId(rawAdmissionNo);
+    let studentRef = studentsCol().doc(rawAdmissionNo);
+    let studentSnap = await studentRef.get();
+    if (!studentSnap.exists && sanitizedDocId && sanitizedDocId !== rawAdmissionNo) {
+      studentRef = studentsCol().doc(sanitizedDocId);
+      studentSnap = await studentRef.get();
+    }
+    if (!studentSnap.exists) {
+      throw new HttpsError(
+        "not-found",
+        `Student record '${rawAdmissionNo}' does not exist.`
+      );
+    }
+
+    const studentData = (studentSnap.data() ?? {}) as Record<string, unknown>;
+    const existingPortalAuthUid =
+      typeof studentData.portalAuthUid === "string"
+        ? studentData.portalAuthUid.trim()
+        : "";
+    if (existingPortalAuthUid.length > 0) {
+      throw new HttpsError(
+        "already-exists",
+        "This student already has a linked Firebase login account."
+      );
+    }
+
+    const canonicalAdmissionNo =
+      typeof studentData.admissionNo === "string" &&
+      studentData.admissionNo.trim().length > 0
+        ? studentData.admissionNo.trim()
+        : studentSnap.id;
+
+    const requestedPortalUserId =
+      typeof request.data.portalUserId === "string" &&
+      request.data.portalUserId.trim().length > 0
+        ? request.data.portalUserId
+        : typeof studentData.portalUserId === "string" &&
+            studentData.portalUserId.trim().length > 0
+          ? studentData.portalUserId
+          : canonicalAdmissionNo;
+
+    const portalUserId = normalizeAndValidatePortalUserId(
+      requestedPortalUserId
+    );
+    const syntheticEmail = buildSyntheticEmail(portalUserId);
+
+    if (
+      isPermanentOwnerUsername(portalUserId) ||
+      isPermanentOwnerEmail(syntheticEmail)
+    ) {
+      throw new HttpsError(
+        "permission-denied",
+        `Username '${PERMANENT_OWNER_USERNAME}' is reserved for Admin Main Account and cannot be assigned.`
+      );
+    }
+
+    const displayNameInput =
+      typeof request.data.displayName === "string" &&
+      request.data.displayName.trim().length > 0
+        ? request.data.displayName
+        : studentData.name;
+    const displayName = validateDisplayName(displayNameInput);
+
+    const temporaryPassword = resolveDefaultTempPasswordSecret(
+      DEFAULT_TEMP_PASSWORD.value()
+    );
+
+    const [
+      existingByPortalId,
+      existingBySyntheticEmail,
+      existingByLinkedEntity,
+      existingAuthByEmail,
+    ] = await Promise.all([
+      membersCol().where("portalUserId", "==", portalUserId).limit(1).get(),
+      membersCol().where("email", "==", syntheticEmail).limit(1).get(),
+      membersCol()
+        .where("linkedEntityId", "==", canonicalAdmissionNo)
+        .limit(1)
+        .get(),
+      getAuthUserByEmailOrNull(syntheticEmail),
+    ]);
+
+    if (!existingByLinkedEntity.empty) {
+      throw new HttpsError(
+        "already-exists",
+        `Student '${canonicalAdmissionNo}' is already linked to an existing login account.`
+      );
+    }
+    if (
+      !existingByPortalId.empty ||
+      !existingBySyntheticEmail.empty ||
+      existingAuthByEmail !== null
+    ) {
+      throw new HttpsError(
+        "already-exists",
+        `User ID '${portalUserId}' is already in use.`
+      );
+    }
+
+    let createdUser: UserRecord;
+    try {
+      createdUser = await auth.createUser({
+        email: syntheticEmail,
+        password: temporaryPassword,
+        displayName,
+        emailVerified: false,
+        disabled: false,
+      });
+    } catch (err: unknown) {
+      const code = getAuthErrorCode(err);
+      if (code === "auth/email-already-exists") {
+        throw new HttpsError(
+          "already-exists",
+          `User ID '${portalUserId}' is already registered.`
+        );
+      }
+      if (code === "auth/invalid-password" || code === "auth/weak-password") {
+        throw new HttpsError(
+          "failed-precondition",
+          "Configured server temporary password does not meet Firebase security requirements."
+        );
+      }
+      logger.error("Failed to create Firebase Auth user for student", {
+        callerUid: caller.uid,
+        admissionNo: canonicalAdmissionNo,
+        code,
+      });
+      throw new HttpsError(
+        "internal",
+        "Failed to create authentication account."
+      );
+    }
+
+    try {
+      const freshAuthUser = await auth.getUser(createdUser.uid);
+      const requiredChangeFingerprint =
+        computeAuthPasswordFingerprint(freshAuthUser);
+
+      await auth.setCustomUserClaims(createdUser.uid, {
+        role: "STUDENT",
+        portalUserId,
+        mustChangePassword: true,
+      });
+
+      const now = FieldValue.serverTimestamp();
+      const memberDoc: MemberDocument = {
+        uid: createdUser.uid,
+        role: "STUDENT",
+        isActive: true,
+        email: syntheticEmail,
+        portalUserId,
+        displayName,
+        linkedEntityId: canonicalAdmissionNo,
+        permissions: null,
+        mustChangePassword: true,
+        createdByUid: caller.uid,
+        createdAt: now,
+        updatedAt: now,
+      };
+
+      await db.runTransaction(async (tx) => {
+        const txStuSnap = await tx.get(studentRef);
+        if (!txStuSnap.exists) {
+          throw new HttpsError(
+            "not-found",
+            `Student record '${canonicalAdmissionNo}' no longer exists.`
+          );
+        }
+        const txStuData = (txStuSnap.data() ?? {}) as Record<string, unknown>;
+        if (
+          typeof txStuData.portalAuthUid === "string" &&
+          txStuData.portalAuthUid.trim().length > 0
+        ) {
+          throw new HttpsError(
+            "already-exists",
+            "This student already has a linked Firebase login account."
+          );
+        }
+
+        tx.set(membersCol().doc(createdUser.uid), memberDoc);
+        tx.set(privateAuthStateCol().doc(createdUser.uid), {
+          requiredChangeFingerprint,
+          updatedAt: now,
+        });
+        tx.update(studentRef, {
+          portalAuthUid: createdUser.uid,
+          portalUserId,
+          updatedAt: now,
+        });
+      });
+    } catch (err: unknown) {
+      await Promise.all([
+        auth.deleteUser(createdUser.uid).catch((cleanupErr: unknown) => {
+          logger.error("Rollback deleteUser failed for student provisioning", {
+            uid: createdUser.uid,
+            code: getAuthErrorCode(cleanupErr),
+          });
+        }),
+        privateAuthStateCol()
+          .doc(createdUser.uid)
+          .delete()
+          .catch(() => undefined),
+      ]);
+      if (err instanceof HttpsError) {
+        throw err;
+      }
+      logger.error(
+        "Failed to link student login transactionally; rolled back Auth user",
+        {
+          callerUid: caller.uid,
+          admissionNo: canonicalAdmissionNo,
+          uid: createdUser.uid,
+        }
+      );
+      throw new HttpsError(
+        "internal",
+        "Failed to finalize student login account provisioning."
+      );
+    }
+
+    await writeAuditLog({
+      caller,
+      action: "STUDENT_LOGIN_PROVISIONED",
+      details: `Linked existing student '${canonicalAdmissionNo}' to STUDENT login '${portalUserId}' (uid=${createdUser.uid}) with mandatory first-login password change`,
+    });
+
+    logger.info("Existing student linked to new Firebase login account", {
+      callerUid: caller.uid,
+      admissionNo: canonicalAdmissionNo,
+      targetUid: createdUser.uid,
+      portalUserId,
+    });
+
+    return {
+      uid: createdUser.uid,
+      role: "STUDENT",
+      portalUserId,
+      email: syntheticEmail,
+      displayName,
+      linkedEntityId: canonicalAdmissionNo,
+      isActive: true,
+      mustChangePassword: true,
     };
   }
 );

@@ -44,12 +44,20 @@ private val SUB_ADMIN_CREATABLE_ROLES = listOf("TEACHER", "STAFF", "STUDENT")
 fun SubAdminDashboardScreen(viewModel: EduViewModel) {
     val coroutineScope = rememberCoroutineScope()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
+    val allStudents by viewModel.allStudents.collectAsStateWithLifecycle()
     val authenticatedMember = viewModel.authenticatedMember
 
     // Fail-closed: SUB_ADMIN may create ONLY TEACHER, STAFF, and STUDENT (never ADMIN, SUB_ADMIN, or OWNER)
     val allowedRoles = remember(authenticatedMember) {
         val memberRoles = authenticatedMember?.allowedCreatableRoles().orEmpty()
         memberRoles.filter { it in SUB_ADMIN_CREATABLE_ROLES }
+    }
+    val unlinkedStudents = remember(allStudents, authenticatedMember) {
+        if (authenticatedMember?.canCreateRole("STUDENT") == true) {
+            allStudents.filter { it.portalAuthUid.isBlank() }
+        } else {
+            emptyList()
+        }
     }
 
     var selectedRole by remember(allowedRoles) {
@@ -66,6 +74,7 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
     var isCreating by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var createdConfirmation by remember { mutableStateOf<AccountCreatedConfirmationPayload?>(null) }
+    var studentToProvisionLogin by remember { mutableStateOf<com.example.data.model.StudentEntity?>(null) }
 
     val roleDisplayLabel = when (selectedRole) {
         "TEACHER" -> "Teacher"
@@ -471,9 +480,85 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                             }
                         }
                     }
+
+                    if (unlinkedStudents.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        SectionHeader(
+                            title = "Students Without Login (${unlinkedStudents.size})",
+                            subtitle = "Link existing enrolled students to Firebase STUDENT accounts"
+                        )
+                        unlinkedStudents.forEach { stu ->
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = PureWhite),
+                                border = BorderStroke(1.dp, BorderGrey)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stu.name,
+                                            fontFamily = PoppinsFontFamily,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp,
+                                            color = RoyalNavy
+                                        )
+                                        Text(
+                                            text = "Adm #: ${stu.admissionNo} • ${stu.courseName}",
+                                            fontFamily = InterFontFamily,
+                                            fontSize = 12.sp,
+                                            color = MutedText
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    OutlinedButton(
+                                        onClick = { studentToProvisionLogin = stu },
+                                        modifier = Modifier
+                                            .heightIn(min = 48.dp)
+                                            .testTag("subadmin_create_login_student_${stu.admissionNo}"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalMaroon),
+                                        border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.5f))
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.PersonAdd,
+                                            contentDescription = "Create Login Account for ${stu.name}",
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text("Create Login", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+
+    studentToProvisionLogin?.let { stu ->
+        ProvisionStudentLoginDialog(
+            student = stu,
+            viewModel = viewModel,
+            onProvisioned = { created ->
+                studentToProvisionLogin = null
+                createdConfirmation = AccountCreatedConfirmationPayload(
+                    title = "Student Login Account Created",
+                    displayName = created.displayName,
+                    role = created.role,
+                    loginId = created.portalUserId,
+                    notice = "Firebase login account linked to existing student ${stu.admissionNo} while preserving all fee and attendance records. Share the Login ID below; they must sign in with the academy temporary password and set a personal password on first login."
+                )
+            },
+            onDismiss = { studentToProvisionLogin = null }
+        )
     }
 
     createdConfirmation?.let { payload ->

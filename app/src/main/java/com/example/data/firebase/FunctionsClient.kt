@@ -24,7 +24,8 @@ data class CreatedMemberResponse(
     val email: String,
     val displayName: String,
     val isActive: Boolean,
-    val mustChangePassword: Boolean
+    val mustChangePassword: Boolean,
+    val linkedEntityId: String = ""
 )
 
 data class ResetPasswordResponse(
@@ -110,7 +111,107 @@ object FunctionsClient {
                 email = (data["email"] as? String).orEmpty(),
                 displayName = (data["displayName"] as? String) ?: cleanName,
                 isActive = (data["isActive"] as? Boolean) ?: true,
-                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: true
+                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: true,
+                linkedEntityId = (data["linkedEntityId"] as? String) ?: linkedEntityId.orEmpty()
+            )
+        }
+    }
+
+    /**
+     * Provisions a Firebase Authentication account and linked /academy/main/members/{uid}
+     * record for an existing employee without an authUid, using the server-configured
+     * DEFAULT_TEMP_PASSWORD secret and mandatory first-login password change.
+     * Allowed roles: SUB_ADMIN, TEACHER, STAFF (explicitly chosen by OWNER or active ADMIN).
+     */
+    suspend fun provisionEmployeeLoginAccount(
+        employeeId: String,
+        role: String,
+        portalUserId: String,
+        displayName: String,
+        permissions: Map<String, Boolean>? = null
+    ): FunctionsCallResult<CreatedMemberResponse> {
+        val cleanEmployeeId = employeeId.trim()
+        val cleanRole = role.trim().uppercase()
+        val cleanId = normalizeUsername(portalUserId)
+        val cleanName = displayName.trim()
+
+        if (cleanEmployeeId.isBlank()) {
+            return FunctionsCallResult.Error("Employee ID is required.")
+        }
+        if (cleanRole == "OWNER" || cleanId.isNotBlank() && isPermanentOwnerIdentifier(cleanId)) {
+            return FunctionsCallResult.Error(
+                "Admin Main Account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL) is reserved and cannot be created or modified."
+            )
+        }
+        if (cleanRole !in EMPLOYEE_PROVISIONABLE_ROLES) {
+            return FunctionsCallResult.Error(
+                "Please select an allowed role: SUB_ADMIN, TEACHER, or STAFF."
+            )
+        }
+
+        val payload = buildMap<String, Any> {
+            put("employeeId", cleanEmployeeId)
+            put("role", cleanRole)
+            put("portalUserId", cleanId)
+            put("displayName", cleanName)
+            if (permissions != null) {
+                put("permissions", permissions)
+            }
+        }
+
+        return callFunction("provisionEmployeeLoginAccount", payload) { data ->
+            CreatedMemberResponse(
+                uid = (data["uid"] as? String).orEmpty(),
+                role = (data["role"] as? String) ?: cleanRole,
+                portalUserId = (data["portalUserId"] as? String) ?: cleanId,
+                email = (data["email"] as? String).orEmpty(),
+                displayName = (data["displayName"] as? String) ?: cleanName,
+                isActive = (data["isActive"] as? Boolean) ?: true,
+                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: true,
+                linkedEntityId = (data["linkedEntityId"] as? String) ?: cleanEmployeeId
+            )
+        }
+    }
+
+    /**
+     * Provisions a Firebase Authentication account and linked /academy/main/members/{uid}
+     * record (role = STUDENT) for an existing student without a portalAuthUid, using the
+     * server-configured DEFAULT_TEMP_PASSWORD secret and mandatory first-login password change.
+     */
+    suspend fun provisionStudentLoginAccount(
+        admissionNo: String,
+        portalUserId: String,
+        displayName: String
+    ): FunctionsCallResult<CreatedMemberResponse> {
+        val cleanAdmissionNo = admissionNo.trim()
+        val cleanId = normalizeUsername(portalUserId)
+        val cleanName = displayName.trim()
+
+        if (cleanAdmissionNo.isBlank()) {
+            return FunctionsCallResult.Error("Admission number is required.")
+        }
+        if (cleanId.isNotBlank() && isPermanentOwnerIdentifier(cleanId)) {
+            return FunctionsCallResult.Error(
+                "Admin Main Account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL) is reserved and cannot be assigned."
+            )
+        }
+
+        val payload = mapOf<String, Any>(
+            "admissionNo" to cleanAdmissionNo,
+            "portalUserId" to cleanId,
+            "displayName" to cleanName
+        )
+
+        return callFunction("provisionStudentLoginAccount", payload) { data ->
+            CreatedMemberResponse(
+                uid = (data["uid"] as? String).orEmpty(),
+                role = (data["role"] as? String) ?: "STUDENT",
+                portalUserId = (data["portalUserId"] as? String) ?: cleanId,
+                email = (data["email"] as? String).orEmpty(),
+                displayName = (data["displayName"] as? String) ?: cleanName,
+                isActive = (data["isActive"] as? Boolean) ?: true,
+                mustChangePassword = (data["mustChangePassword"] as? Boolean) ?: true,
+                linkedEntityId = (data["linkedEntityId"] as? String) ?: cleanAdmissionNo
             )
         }
     }

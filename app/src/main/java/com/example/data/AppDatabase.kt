@@ -28,7 +28,7 @@ import com.example.data.model.*
         BranchEntity::class,
         StudentInterviewEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -112,10 +112,24 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Non-destructive migration from v11 to v12: adds Firebase Auth link columns
+         * (`authUid` on employees; `portalAuthUid` and `assignedTeacherUid` on students)
+         * while preserving all existing employee, student, fee, and attendance records.
+         */
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `employees` ADD COLUMN `authUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `students` ADD COLUMN `portalAuthUid` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `students` ADD COLUMN `assignedTeacherUid` TEXT NOT NULL DEFAULT ''")
+            }
+        }
+
         val ALL_MIGRATIONS: Array<Migration> = arrayOf(
             MIGRATION_8_9,
             MIGRATION_9_10,
-            MIGRATION_10_11
+            MIGRATION_10_11,
+            MIGRATION_11_12
         )
 
         fun getDatabase(context: Context): AppDatabase {

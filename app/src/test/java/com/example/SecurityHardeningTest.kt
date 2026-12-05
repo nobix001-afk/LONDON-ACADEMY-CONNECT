@@ -375,6 +375,244 @@ class SecurityHardeningTest {
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         assertEquals(expectedUrl, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
     }
+
+    @Test
+    fun `employee and student login provisioning rules enforce explicit roles and never infer role from department`() = runBlocking {
+        val owner = FirestoreAcademyMember(
+            uid = "h0e9Ei4q5GRb8hEarHmWhptnlBw1",
+            role = "OWNER",
+            isActive = true,
+            email = PERMANENT_OWNER_EMAIL,
+            portalUserId = PERMANENT_OWNER_USERNAME,
+            displayName = PERMANENT_OWNER_DISPLAY_NAME
+        )
+        val admin = FirestoreAcademyMember(uid = "admin_1", role = "ADMIN", isActive = true)
+        val subAdmin = FirestoreAcademyMember(uid = "sub_1", role = "SUB_ADMIN", isActive = true)
+        val teacher = FirestoreAcademyMember(uid = "t_1", role = "TEACHER", isActive = true)
+        val staff = FirestoreAcademyMember(uid = "s_1", role = "STAFF", isActive = true)
+        val studentMember = FirestoreAcademyMember(uid = "stu_1", role = "STUDENT", isActive = true)
+
+        val unlinkedEmp = EmployeeEntity(
+            employeeId = "HARSHLA004",
+            name = "Harsh Sharma",
+            contactNo = "9876543210",
+            department = "Sub-Admin",
+            dateOfJoining = "2026-01-10",
+            authUid = ""
+        )
+        val linkedEmp = unlinkedEmp.copy(authUid = "firebase_uid_harsh")
+
+        val unlinkedStudent = StudentEntity(
+            admissionNo = "STU-2026-501",
+            name = "Aarav Verma",
+            contactNo = "9876500000",
+            address = "Delhi",
+            courseName = "Full Stack Web Development",
+            dateOfJoining = "2026-01-20",
+            courseDuration = "6 Months",
+            totalFees = 50000.0,
+            paidFees = 15000.0,
+            pendingFees = 35000.0,
+            paymentPlan = "PART PAYMENT",
+            assignedTeacherId = "HARSHLA004",
+            assignedTeacherName = "Harsh Sharma",
+            userId = "aarav501",
+            portalAuthUid = ""
+        )
+        val linkedStudent = unlinkedStudent.copy(portalAuthUid = "firebase_uid_aarav")
+
+        // Allowed roles for existing employee login provisioning are strictly SUB_ADMIN, TEACHER, STAFF
+        assertEquals(listOf("SUB_ADMIN", "TEACHER", "STAFF"), com.example.data.firebase.EMPLOYEE_PROVISIONABLE_ROLES)
+
+        // Employee provisioning: ONLY OWNER and active ADMIN, and ONLY when authUid is blank
+        assertTrue(owner.canProvisionEmployeeLogin(unlinkedEmp))
+        assertTrue(admin.canProvisionEmployeeLogin(unlinkedEmp))
+        assertFalse("Already linked employee must not offer Create Login Account", owner.canProvisionEmployeeLogin(linkedEmp))
+        assertFalse("Already linked employee must not offer Create Login Account", admin.canProvisionEmployeeLogin(linkedEmp))
+        assertFalse("SUB_ADMIN cannot provision existing employee login accounts", subAdmin.canProvisionEmployeeLogin(unlinkedEmp))
+        assertFalse(teacher.canProvisionEmployeeLogin(unlinkedEmp))
+        assertFalse(staff.canProvisionEmployeeLogin(unlinkedEmp))
+        assertFalse(studentMember.canProvisionEmployeeLogin(unlinkedEmp))
+
+        // Student provisioning: OWNER, active ADMIN, and active SUB_ADMIN, ONLY when portalAuthUid is blank
+        assertTrue(owner.canProvisionStudentLogin(unlinkedStudent))
+        assertTrue(admin.canProvisionStudentLogin(unlinkedStudent))
+        assertTrue(subAdmin.canProvisionStudentLogin(unlinkedStudent))
+        assertFalse("Already linked student must not offer Create Login Account", owner.canProvisionStudentLogin(linkedStudent))
+        assertFalse(teacher.canProvisionStudentLogin(unlinkedStudent))
+        assertFalse(staff.canProvisionStudentLogin(unlinkedStudent))
+        assertFalse(studentMember.canProvisionStudentLogin(unlinkedStudent))
+
+        // Department name "Sub-Admin" must NEVER grant SUB_ADMIN role in EduRepository
+        repository.insertEmployee(unlinkedEmp)
+        val cachedUser = db.appDao().getUserById("harshla004")
+        assertNotNull(cachedUser)
+        assertEquals(
+            "Employee department 'Sub-Admin' must never infer privileged SUB_ADMIN role",
+            UserRole.EMPLOYEE,
+            cachedUser!!.role
+        )
+
+        val cloudEmp = EmployeeEntity(
+            employeeId = "EMP-CLOUD-9",
+            name = "Cloud Staff",
+            contactNo = "9999911111",
+            department = "Sub-Admin",
+            dateOfJoining = "2026-02-01"
+        )
+        repository.upsertEmployeeFromCloud(cloudEmp)
+        val cloudCachedUser = db.appDao().getUserById("emp-cloud-9")
+        assertNotNull(cloudCachedUser)
+        assertEquals(UserRole.EMPLOYEE, cloudCachedUser!!.role)
+    }
+
+    @Test
+    fun `linking existing employee and student records preserves all data without creating duplicates or wiping auth links`() = runBlocking {
+        val emp = EmployeeEntity(
+            employeeId = "HARSHLA004",
+            name = "Harsh Sharma",
+            contactNo = "9876543210",
+            email = "harsh@example.com",
+            department = "Operations",
+            branchName = "Noida Branch",
+            dateOfJoining = "2026-01-10"
+        )
+        repository.insertEmployee(emp)
+        repository.updateEmployeeAuthUidLocal("HARSHLA004", "uid_harsh_123")
+
+        val allEmps = db.appDao().getAllEmployeesFlow().first()
+        assertEquals("Linking authUid must not create duplicate employee rows", 1, allEmps.size)
+        assertEquals("uid_harsh_123", allEmps.first().authUid)
+        assertEquals("Harsh Sharma", allEmps.first().name)
+        assertEquals("Noida Branch", allEmps.first().branchName)
+
+        // Updating an employee whose local copy has blank authUid must omit authUid from Firestore update map
+        assertFalse(emp.toFirestoreDoc().toUpdateMap().containsKey("authUid"))
+        assertEquals("uid_harsh_123", allEmps.first().toFirestoreDoc().toUpdateMap()["authUid"])
+
+        val student = StudentEntity(
+            admissionNo = "STU-2026-777",
+            name = "Meera Kapoor",
+            contactNo = "9811122233",
+            address = "Gurugram",
+            courseName = "UI/UX Design Masterclass",
+            branchName = "Gurugram Branch",
+            batchName = "Batch B",
+            dateOfJoining = "2026-02-05",
+            courseDuration = "6 Months",
+            totalFees = 45000.0,
+            paidFees = 15000.0,
+            pendingFees = 30000.0,
+            paymentPlan = "PART PAYMENT",
+            installmentCount = 3,
+            assignedTeacherId = "HARSHLA004",
+            assignedTeacherName = "Harsh Sharma",
+            userId = "meera777"
+        )
+        repository.insertStudent(student, creatorId = "OWNER")
+        repository.updateStudentPortalAuthLocal("STU-2026-777", "uid_meera_777", "MEERA777")
+
+        val allStudents = db.appDao().getAllStudentsFlow().first()
+        assertEquals("Linking portalAuthUid must not create duplicate student rows", 1, allStudents.size)
+        val linkedStu = allStudents.first()
+        assertEquals("uid_meera_777", linkedStu.portalAuthUid)
+        assertEquals("meera777", linkedStu.userId)
+        assertEquals(45000.0, linkedStu.totalFees, 0.001)
+        assertEquals(15000.0, linkedStu.paidFees, 0.001)
+        assertEquals(30000.0, linkedStu.pendingFees, 0.001)
+
+        // Unlinked student update map omits portalAuthUid; linked student preserves it
+        assertFalse(student.toFirestoreDoc().toUpdateMap().containsKey("portalAuthUid"))
+        assertEquals("uid_meera_777", linkedStu.toFirestoreDoc().toUpdateMap()["portalAuthUid"])
+    }
+
+    @Test
+    fun `Room MIGRATION_11_12 preserves existing employees and students while adding Firebase Auth link columns`() {
+        val dbName = "migration_11_12_test.db"
+        context.deleteDatabase(dbName)
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(11) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `employees` (
+                                `employeeId` TEXT NOT NULL PRIMARY KEY,
+                                `name` TEXT NOT NULL,
+                                `contactNo` TEXT NOT NULL,
+                                `email` TEXT NOT NULL,
+                                `department` TEXT NOT NULL,
+                                `branchName` TEXT NOT NULL,
+                                `dateOfJoining` TEXT NOT NULL,
+                                `canManageStudents` INTEGER NOT NULL,
+                                `canViewFees` INTEGER NOT NULL,
+                                `canMarkAttendance` INTEGER NOT NULL,
+                                `photoUri` TEXT NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `students` (
+                                `admissionNo` TEXT NOT NULL PRIMARY KEY,
+                                `name` TEXT NOT NULL,
+                                `contactNo` TEXT NOT NULL,
+                                `address` TEXT NOT NULL,
+                                `fatherName` TEXT NOT NULL,
+                                `motherName` TEXT NOT NULL,
+                                `studentPhotoUri` TEXT NOT NULL,
+                                `aadhaarCardUri` TEXT NOT NULL,
+                                `courseName` TEXT NOT NULL,
+                                `branchName` TEXT NOT NULL,
+                                `batchName` TEXT NOT NULL,
+                                `batchTiming` TEXT NOT NULL,
+                                `dateOfJoining` TEXT NOT NULL,
+                                `courseDuration` TEXT NOT NULL,
+                                `totalFees` REAL NOT NULL,
+                                `paidFees` REAL NOT NULL,
+                                `pendingFees` REAL NOT NULL,
+                                `paymentPlan` TEXT NOT NULL,
+                                `installmentCount` INTEGER NOT NULL,
+                                `assignedTeacherId` TEXT NOT NULL,
+                                `assignedTeacherName` TEXT NOT NULL,
+                                `userId` TEXT NOT NULL,
+                                `nextDueDate` TEXT NOT NULL,
+                                `monthlyFeeAmount` REAL NOT NULL,
+                                `status` TEXT NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            "INSERT INTO `employees` VALUES ('HARSHLA004', 'Harsh Sharma', '9876543210', '', 'Operations', 'Main Campus (Delhi)', '2026-01-10', 1, 0, 1, '')"
+                        )
+                        db.execSQL(
+                            "INSERT INTO `students` VALUES ('STU-2026-501', 'Aarav Verma', '9811122233', 'Delhi', '', '', '', '', 'Web Dev', 'Main Campus (Delhi)', 'Batch A', '', '2026-01-15', '6 Months', 50000.0, 15000.0, 35000.0, 'PART PAYMENT', 3, 'HARSHLA004', 'Harsh Sharma', 'aarav501', '2026-02-15', 11666.0, 'ACTIVE')"
+                        )
+                    }
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+        val sqliteDb = helper.writableDatabase
+        AppDatabase.MIGRATION_11_12.migrate(sqliteDb)
+
+        sqliteDb.query("SELECT employeeId, name, authUid FROM employees WHERE employeeId = 'HARSHLA004'").use { c ->
+            assertTrue("Existing employee row must survive MIGRATION_11_12", c.moveToFirst())
+            assertEquals("HARSHLA004", c.getString(0))
+            assertEquals("Harsh Sharma", c.getString(1))
+            assertEquals("", c.getString(2))
+        }
+        sqliteDb.query("SELECT admissionNo, totalFees, portalAuthUid, assignedTeacherUid FROM students WHERE admissionNo = 'STU-2026-501'").use { c ->
+            assertTrue("Existing student row must survive MIGRATION_11_12", c.moveToFirst())
+            assertEquals("STU-2026-501", c.getString(0))
+            assertEquals(50000.0, c.getDouble(1), 0.001)
+            assertEquals("", c.getString(2))
+            assertEquals("", c.getString(3))
+        }
+        helper.close()
+        context.deleteDatabase(dbName)
+    }
 }
 
 

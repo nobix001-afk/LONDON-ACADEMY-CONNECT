@@ -14,6 +14,7 @@ const val PERMANENT_OWNER_EMAIL = "nobix001@gmail.com"
 const val PERMANENT_OWNER_USERNAME = "adminla000"
 const val LEGACY_OWNER_USERNAME = "ownerla000"
 const val PERMANENT_OWNER_DISPLAY_NAME = "Admin Main Account"
+val EMPLOYEE_PROVISIONABLE_ROLES = listOf("SUB_ADMIN", "TEACHER", "STAFF")
 
 fun normalizeUsername(raw: String): String =
     raw.trim().lowercase(java.util.Locale.ROOT)
@@ -211,6 +212,20 @@ data class FirestoreAcademyMember(
     fun canManageAdminMember(): Boolean =
         isActive && (isPermanentOwnerAccount || role.equals("ADMIN", ignoreCase = true))
 
+    /**
+     * Only permanent Admin Main Account (OWNER) and active ADMIN may provision a Firebase login
+     * account for an existing employee record without an authUid.
+     */
+    fun canProvisionEmployeeLogin(employee: EmployeeEntity): Boolean =
+        canManageAdminMember() && employee.authUid.isBlank()
+
+    /**
+     * Permanent Admin Main Account (OWNER), active ADMIN, and active SUB_ADMIN may provision
+     * a Firebase STUDENT login account for an existing student record without a portalAuthUid.
+     */
+    fun canProvisionStudentLogin(student: StudentEntity): Boolean =
+        canCreateRole("STUDENT") && student.portalAuthUid.isBlank()
+
     companion object {
         val VALID_ROLES = setOf("OWNER", "ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
 
@@ -391,6 +406,7 @@ data class FirestoreEmployee(
     val canViewFees: Boolean = false,
     val canMarkAttendance: Boolean = true,
     val photoUri: String? = null,
+    val authUid: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -405,7 +421,8 @@ data class FirestoreEmployee(
         canManageStudents = canManageStudents,
         canViewFees = canViewFees,
         canMarkAttendance = canMarkAttendance,
-        photoUri = photoUri.orEmpty()
+        photoUri = photoUri.orEmpty(),
+        authUid = authUid.orEmpty()
     )
 
     fun toCreateMap(): Map<String, Any> = buildMap<String, Any?> {
@@ -420,6 +437,7 @@ data class FirestoreEmployee(
         put("canViewFees", canViewFees)
         put("canMarkAttendance", canMarkAttendance)
         if (!photoUri.isNullOrBlank()) put("photoUri", photoUri.take(500))
+        if (!authUid.isNullOrBlank()) put("authUid", authUid.take(128))
         put("createdAt", FieldValue.serverTimestamp())
         put("updatedAt", FieldValue.serverTimestamp())
     }.filterValues { it != null } as Map<String, Any>
@@ -435,6 +453,7 @@ data class FirestoreEmployee(
         put("canViewFees", canViewFees)
         put("canMarkAttendance", canMarkAttendance)
         if (!photoUri.isNullOrBlank()) put("photoUri", photoUri.take(500))
+        if (!authUid.isNullOrBlank()) put("authUid", authUid.take(128))
         put("updatedAt", FieldValue.serverTimestamp())
     }.filterValues { it != null } as Map<String, Any>
 }
@@ -451,7 +470,8 @@ fun EmployeeEntity.toFirestoreDoc(): FirestoreEmployee = FirestoreEmployee(
     canManageStudents = canManageStudents,
     canViewFees = canViewFees,
     canMarkAttendance = canMarkAttendance,
-    photoUri = photoUri.takeIf { it.isNotBlank() }
+    photoUri = photoUri.takeIf { it.isNotBlank() },
+    authUid = authUid.takeIf { it.isNotBlank() }
 )
 
 @IgnoreExtraProperties
@@ -482,6 +502,8 @@ data class FirestoreStudent(
     val nextDueDate: String? = null,
     val monthlyFeeAmount: Double? = null,
     val status: String = "ACTIVE",
+    val portalAuthUid: String? = null,
+    val assignedTeacherUid: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -510,7 +532,9 @@ data class FirestoreStudent(
         userId = portalUserId,
         nextDueDate = nextDueDate.orEmpty(),
         monthlyFeeAmount = monthlyFeeAmount ?: 0.0,
-        status = status
+        status = status,
+        portalAuthUid = portalAuthUid.orEmpty(),
+        assignedTeacherUid = assignedTeacherUid.orEmpty()
     )
 
     fun toCreateMap(): Map<String, Any> = buildMap<String, Any?> {
@@ -535,6 +559,8 @@ data class FirestoreStudent(
         put("assignedTeacherId", assignedTeacherId.ifBlank { "STAFF" }.take(80))
         put("assignedTeacherName", assignedTeacherName.ifBlank { "Staff" }.take(100))
         put("portalUserId", normalizeUsername(portalUserId.ifBlank { admissionNo }).take(80))
+        if (!portalAuthUid.isNullOrBlank()) put("portalAuthUid", portalAuthUid.take(128))
+        if (!assignedTeacherUid.isNullOrBlank()) put("assignedTeacherUid", assignedTeacherUid.take(128))
         if (!nextDueDate.isNullOrBlank()) put("nextDueDate", nextDueDate.take(20))
         if (monthlyFeeAmount != null && monthlyFeeAmount >= 0.0) put("monthlyFeeAmount", monthlyFeeAmount)
         put("status", if (status in listOf("ACTIVE", "INACTIVE", "COMPLETED")) status else "ACTIVE")
@@ -563,6 +589,8 @@ data class FirestoreStudent(
         put("assignedTeacherId", assignedTeacherId.ifBlank { "STAFF" }.take(80))
         put("assignedTeacherName", assignedTeacherName.ifBlank { "Staff" }.take(100))
         put("portalUserId", normalizeUsername(portalUserId.ifBlank { admissionNo }).take(80))
+        if (!portalAuthUid.isNullOrBlank()) put("portalAuthUid", portalAuthUid.take(128))
+        if (!assignedTeacherUid.isNullOrBlank()) put("assignedTeacherUid", assignedTeacherUid.take(128))
         if (!nextDueDate.isNullOrBlank()) put("nextDueDate", nextDueDate.take(20))
         if (monthlyFeeAmount != null && monthlyFeeAmount >= 0.0) put("monthlyFeeAmount", monthlyFeeAmount)
         put("status", if (status in listOf("ACTIVE", "INACTIVE", "COMPLETED")) status else "ACTIVE")
@@ -596,7 +624,9 @@ fun StudentEntity.toFirestoreDoc(): FirestoreStudent = FirestoreStudent(
     portalUserId = normalizeUsername(userId),
     nextDueDate = nextDueDate.takeIf { it.isNotBlank() },
     monthlyFeeAmount = monthlyFeeAmount.takeIf { it >= 0.0 },
-    status = status
+    status = status,
+    portalAuthUid = portalAuthUid.takeIf { it.isNotBlank() },
+    assignedTeacherUid = assignedTeacherUid.takeIf { it.isNotBlank() }
 )
 
 @IgnoreExtraProperties
