@@ -73,6 +73,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     var showManageAdminsDialog by remember { mutableStateOf(false) }
     var showAttendanceDialog by remember { mutableStateOf(false) }
     var showBatchAttendanceDialog by remember { mutableStateOf(false) }
+    var showInviteShareDialog by remember { mutableStateOf(false) }
     var inspectingEmployee by remember { mutableStateOf<EmployeeEntity?>(null) }
     var inspectingStudent by remember { mutableStateOf<StudentEntity?>(null) }
     var employeeToRemove by remember { mutableStateOf<EmployeeEntity?>(null) }
@@ -556,6 +557,14 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                         onClick = { showManageBranchesDialog = true },
                                         modifier = Modifier.weight(1f),
                                         testTag = "admin_add_branch_button"
+                                    )
+                                    AcademyFeatureTile(
+                                        title = "Invite / Share",
+                                        subtitle = "Share App",
+                                        icon = Icons.Default.Share,
+                                        onClick = { showInviteShareDialog = true },
+                                        modifier = Modifier.weight(1f),
+                                        testTag = "admin_invite_share_app_tile"
                                     )
                                 }
                                 if (viewModel.authenticatedMember?.canCreateRole("ADMIN") == true) {
@@ -1261,6 +1270,10 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
             showScopeToggle = false,
             onDismiss = { showBatchAttendanceDialog = false }
         )
+    }
+
+    if (showInviteShareDialog) {
+        InviteShareAppDialog(onDismiss = { showInviteShareDialog = false })
     }
 
     inspectingEmployee?.let { emp ->

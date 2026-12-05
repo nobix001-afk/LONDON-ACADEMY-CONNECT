@@ -353,5 +353,28 @@ class SecurityHardeningTest {
         assertNotNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("Bad Pass1", "Bad Pass1"))
         assertNull(com.example.data.firebase.GoogleAuthManager.validateFirstLoginNewPassword("Academy#2026", "Academy#2026"))
     }
+
+    @Test
+    fun `Invite Share App helper builds native ACTION_SEND chooser with official apk-latest URL and copies link cleanly`() {
+        val expectedUrl = "https://github.com/nobix001-afk/LONDON-ACADEMY-CONNECT/releases/download/apk-latest/app-debug.apk"
+        val expectedMessage = "Download London Academy Connect App. Tap the link below to download and install the latest version:\n$expectedUrl"
+
+        assertEquals(expectedUrl, com.example.ui.components.AppShareHelper.OFFICIAL_DOWNLOAD_URL)
+        assertEquals(expectedMessage, com.example.ui.components.AppShareHelper.SHARE_MESSAGE)
+
+        val sendIntent = com.example.ui.components.AppShareHelper.createShareSendIntent()
+        assertEquals(android.content.Intent.ACTION_SEND, sendIntent.action)
+        assertEquals("text/plain", sendIntent.type)
+        assertEquals(expectedMessage, sendIntent.getStringExtra(android.content.Intent.EXTRA_TEXT))
+        assertNull("Share intent must not hardcode a specific app package", sendIntent.`package`)
+
+        val chooserIntent = com.example.ui.components.AppShareHelper.createShareChooserIntent()
+        assertEquals(android.content.Intent.ACTION_CHOOSER, chooserIntent.action)
+
+        assertTrue(com.example.ui.components.AppShareHelper.copyDownloadLink(context))
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        assertEquals(expectedUrl, clipboard.primaryClip?.getItemAt(0)?.text?.toString())
+    }
 }
+
 

@@ -1,3 +1,17 @@
 <resources>
     <string name="app_name">London Academy Connect</string>
+    <string name="invite_share_app_title">Invite / Share App</string>
+    <string name="invite_share_app_subtitle">Share the latest official Android app via WhatsApp, Telegram, Gmail, Bluetooth, or Messages</string>
+    <string name="invite_share_chooser_title">Invite / Share London Academy Connect</string>
+    <string name="invite_share_official_link_label">Official Download Link</string>
+    <string name="invite_share_latest_tag">apk-latest</string>
+    <string name="invite_share_message_preview_label">Message Preview</string>
+    <string name="invite_share_via_apps_button">Share App via Installed Apps</string>
+    <string name="invite_share_copy_link_button">Copy Download Link</string>
+    <string name="invite_share_link_copied">Official download link copied to clipboard.</string>
+    <string name="invite_share_link_copied_short">Link Copied</string>
+    <string name="invite_share_security_note">Shares only the public app download link. Users still sign in with their authorized academy credentials.</string>
+    <string name="invite_share_close">Close</string>
+    <string name="invite_share_header_badge">Latest APK</string>
 </resources>
+
