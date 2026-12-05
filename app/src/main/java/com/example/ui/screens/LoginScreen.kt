@@ -10,6 +10,7 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -39,6 +40,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -52,6 +54,7 @@ import com.example.R
 import com.example.data.AppUpdateCheckResult
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateInfo
+import com.example.data.LoginSessionPreferences
 import com.example.data.firebase.GoogleAuthManager
 import com.example.data.firebase.GoogleSignInResult
 import com.example.data.firebase.PERMANENT_OWNER_EMAIL
@@ -131,7 +134,12 @@ fun LoginScreen(
     val installedSha1 = remember(context) { GoogleAuthManager.getInstalledSigningSha1(context) }
     var sha1Copied by remember { mutableStateOf(false) }
 
-    var portalUserId by remember { mutableStateOf("") }
+    var rememberMe by remember {
+        mutableStateOf(LoginSessionPreferences.isRememberMeEnabled(context))
+    }
+    var portalUserId by remember {
+        mutableStateOf(LoginSessionPreferences.getRememberedUsername(context))
+    }
     var portalPassword by remember { mutableStateOf("") }
     var passwordVisible by remember { mutableStateOf(false) }
 
@@ -183,7 +191,10 @@ fun LoginScreen(
                 GoogleAuthManager.checkPendingBrowserSignIn()
             }
             when (pendingResult) {
-                is GoogleSignInResult.Success -> onSignedIn()
+                is GoogleSignInResult.Success -> {
+                    LoginSessionPreferences.recordGoogleSignInSuccess(context)
+                    onSignedIn()
+                }
                 is GoogleSignInResult.Error -> localErrorMessage = pendingResult.message
                 is GoogleSignInResult.Cancelled,
                 GoogleSignInResult.NoSavedCredential -> Unit
@@ -221,6 +232,11 @@ fun LoginScreen(
                 when (result) {
                     is GoogleSignInResult.Success -> {
                         LoginLockoutTracker.reset(context)
+                        LoginSessionPreferences.recordIdPasswordLoginSuccess(
+                            context = context,
+                            rawUsername = cleanId,
+                            rememberMe = rememberMe
+                        )
                         lockoutRemainingSeconds = 0
                         portalPassword = ""
                         onSignedIn()
@@ -493,7 +509,10 @@ fun LoginScreen(
                             coroutineScope.launch {
                                 try {
                                     when (val result = GoogleAuthManager.signInInteractive(activityContext)) {
-                                        is GoogleSignInResult.Success -> onSignedIn()
+                                        is GoogleSignInResult.Success -> {
+                                            LoginSessionPreferences.recordGoogleSignInSuccess(context)
+                                            onSignedIn()
+                                        }
                                         is GoogleSignInResult.Error -> localErrorMessage = result.message
                                         is GoogleSignInResult.Cancelled -> {
                                             val suffix = result.detail?.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
@@ -562,7 +581,10 @@ fun LoginScreen(
                             coroutineScope.launch {
                                 try {
                                     when (val result = GoogleAuthManager.signInWithGoogleBrowser(activityContext)) {
-                                        is GoogleSignInResult.Success -> onSignedIn()
+                                        is GoogleSignInResult.Success -> {
+                                            LoginSessionPreferences.recordGoogleSignInSuccess(context)
+                                            onSignedIn()
+                                        }
                                         is GoogleSignInResult.Error -> localErrorMessage = result.message
                                         is GoogleSignInResult.Cancelled -> {
                                             localErrorMessage = result.detail ?: "Browser Google Sign-In was closed."
@@ -755,7 +777,47 @@ fun LoginScreen(
                             .testTag("portal_password_input")
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .toggleable(
+                                value = rememberMe,
+                                enabled = !isBusy,
+                                role = Role.Checkbox,
+                                onValueChange = { checked ->
+                                    rememberMe = checked
+                                    LoginSessionPreferences.onRememberMeToggleChanged(context, checked)
+                                }
+                            )
+                            .padding(horizontal = 4.dp)
+                            .testTag("login_remember_me_checkbox"),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = rememberMe,
+                            onCheckedChange = null,
+                            enabled = !isBusy,
+                            colors = CheckboxDefaults.colors(
+                                checkedColor = RoyalNavy,
+                                uncheckedColor = MutedText,
+                                checkmarkColor = PureWhite
+                            )
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Remember Me",
+                            fontFamily = InterFontFamily,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = DarkText
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Button(
                         onClick = { submitIdPasswordLogin() },

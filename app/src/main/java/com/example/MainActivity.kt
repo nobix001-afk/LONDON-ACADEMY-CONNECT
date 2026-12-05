@@ -64,11 +64,13 @@ import com.example.data.AppMediaStorage
 import com.example.data.AppUpdateCheckResult
 import com.example.data.AppUpdateChecker
 import com.example.data.AppUpdateInfo
+import com.example.data.LoginSessionPreferences
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.GoogleAuthManager
 import com.example.data.firebase.MemberVerificationOutcome
 import com.example.data.firebase.authStateFlow
+import java.util.concurrent.atomic.AtomicBoolean
 import com.example.data.repository.EduRepository
 import com.example.ui.components.AppUpdateDialog
 import androidx.compose.foundation.BorderStroke
@@ -143,16 +145,66 @@ private fun createAcademyFirestore(appContext: Context): FirebaseFirestore {
     }
 }
 
+internal object ColdStartSessionGate {
+    private val coldStartChecked = AtomicBoolean(false)
+
+    /**
+     * Enforces Remember Me session persistence once per cold process start.
+     * - If Remember Me was enabled (or Google Sign-In was used), Firebase Auth's built-in
+     *   secure session persistence restores the user automatically.
+     * - If Remember Me was unchecked on the previous session, clears the Firebase session
+     *   on a fresh app restart so the user returns to the login screen cleanly.
+     */
+    fun enforceOnce(
+        appContext: Context,
+        hasActiveUser: () -> Boolean,
+        signOutNow: () -> Unit
+    ): Boolean {
+        if (!coldStartChecked.compareAndSet(false, true)) return false
+        return enforceImmediate(appContext, hasActiveUser, signOutNow)
+    }
+
+    internal fun enforceImmediate(
+        appContext: Context,
+        hasActiveUser: () -> Boolean,
+        signOutNow: () -> Unit
+    ): Boolean {
+        if (!LoginSessionPreferences.shouldPersistSessionAcrossRestarts(appContext)) {
+            if (hasActiveUser()) {
+                runCatching { signOutNow() }
+            }
+            LoginSessionPreferences.onUnrememberedColdStartCleared(appContext)
+            return true
+        }
+        return false
+    }
+
+    internal fun resetForTesting() {
+        coldStartChecked.set(false)
+    }
+}
+
 class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
-    super.onCreate(savedInstanceState)
+        super.onCreate(savedInstanceState)
 
-    CrashLogger.install(this)
-    CrashLogger.showIfAny(this)
+        CrashLogger.install(this)
+        CrashLogger.showIfAny(this)
 
-    enableEdgeToEdge()
-    setContent {
+        // Enforce Remember Me session policy once on cold process launch before rendering UI.
+        val firebaseInitialized = FirebaseApp.getApps(applicationContext).isNotEmpty() ||
+            runCatching { FirebaseApp.initializeApp(applicationContext) != null }.getOrDefault(false)
+        if (firebaseInitialized) {
+            ColdStartSessionGate.enforceOnce(
+                appContext = applicationContext,
+                hasActiveUser = { Firebase.auth.currentUser != null },
+                signOutNow = { Firebase.auth.signOut() }
+            )
+        }
+
+        enableEdgeToEdge()
+        setContent {
             MyApplicationTheme(dynamicColor = false) {
                 val context = LocalContext.current
                 val coroutineScope = rememberCoroutineScope()
@@ -204,10 +256,29 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else {
-                    val firebaseUser by Firebase.auth.authStateFlow()
+                    val authFlow = remember { Firebase.auth.authStateFlow() }
+                    val firebaseUser by authFlow
                         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
 
                     val activeUser = firebaseUser
+                    var loginSessionNonce by remember { mutableIntStateOf(0) }
+                    var wasSignedIn by remember { mutableStateOf(activeUser != null) }
+
+                    fun markSessionEnded() {
+                        if (wasSignedIn) {
+                            loginSessionNonce += 1
+                            wasSignedIn = false
+                        }
+                    }
+
+                    LaunchedEffect(activeUser?.uid) {
+                        if (activeUser == null) {
+                            markSessionEnded()
+                        } else {
+                            wasSignedIn = true
+                        }
+                    }
+
                     if (activeUser == null) {
                         LoginScreen(
                             externalErrorMessage = accessDeniedMessage,
@@ -216,8 +287,10 @@ class MainActivity : ComponentActivity() {
                     } else {
                         MemberVerifiedHost(
                             firebaseUser = activeUser,
+                            sessionNonce = loginSessionNonce,
                             onAccessDenied = { message ->
                                 accessDeniedMessage = message
+                                markSessionEnded()
                                 coroutineScope.launch {
                                     try {
                                         GoogleAuthManager.signOut(context)
@@ -229,6 +302,8 @@ class MainActivity : ComponentActivity() {
                             },
                             onSignOut = {
                                 accessDeniedMessage = null
+                                LoginSessionPreferences.onExplicitLogout(context)
+                                markSessionEnded()
                                 coroutineScope.launch {
                                     try {
                                         GoogleAuthManager.signOut(context)
@@ -260,16 +335,17 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun MemberVerifiedHost(
     firebaseUser: FirebaseUser,
+    sessionNonce: Int,
     onAccessDenied: (String) -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
     val appContext = context.applicationContext
 
-    var retryNonce by remember(firebaseUser.uid) { mutableIntStateOf(0) }
-    var gateState by remember(firebaseUser.uid) { mutableStateOf<MemberGateState>(MemberGateState.Loading) }
+    var retryNonce by remember(firebaseUser.uid, sessionNonce) { mutableIntStateOf(0) }
+    var gateState by remember(firebaseUser.uid, sessionNonce) { mutableStateOf<MemberGateState>(MemberGateState.Loading) }
 
-    LaunchedEffect(firebaseUser.uid, retryNonce) {
+    LaunchedEffect(firebaseUser.uid, sessionNonce, retryNonce) {
         gateState = MemberGateState.Loading
         try {
             val (outcome, claimMustChange) = withTimeout(ACCESS_VERIFICATION_TIMEOUT_MS) {
@@ -428,6 +504,7 @@ private fun MemberVerifiedHost(
             AuthenticatedAcademyApp(
                 firebaseUser = firebaseUser,
                 member = state.member,
+                sessionNonce = sessionNonce,
                 onSignOut = onSignOut
             )
         }
@@ -587,11 +664,13 @@ private fun AccessVerificationErrorScreen(
 private fun AuthenticatedAcademyApp(
     firebaseUser: FirebaseUser,
     member: FirestoreAcademyMember,
+    sessionNonce: Int,
     onSignOut: () -> Unit
 ) {
     val appContext = LocalContext.current.applicationContext
+    val viewModelKey = "${firebaseUser.uid}_${member.role}_$sessionNonce"
     val viewModel: EduViewModel = viewModel(
-        key = "${firebaseUser.uid}_${member.role}",
+        key = viewModelKey,
         factory = viewModelFactory {
             initializer {
                 val firestore = createAcademyFirestore(appContext)
@@ -619,6 +698,11 @@ private fun AuthenticatedAcademyApp(
             }
         }
     )
+
+    // Rebind authenticated member whenever an authorized session is restored or updated.
+    LaunchedEffect(firebaseUser.uid, member.role, member.isActive, sessionNonce) {
+        viewModel.ensureAuthenticatedMemberBound(member)
+    }
 
     val currentDest by viewModel.currentDestination.collectAsStateWithLifecycle()
     val uiMessage by viewModel.uiMessage.collectAsStateWithLifecycle()
@@ -653,7 +737,32 @@ private fun AuthenticatedAcademyApp(
                 .padding(innerPadding)
         ) {
             when (currentDest) {
-                AppDestination.LOGIN -> LoginScreen()
+                AppDestination.LOGIN -> {
+                    // Never render an unwired LoginScreen inside an authenticated session.
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(LightGreyBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                color = RoyalMaroon,
+                                trackColor = BorderGrey,
+                                modifier = Modifier.size(36.dp)
+                            )
+                            Text(
+                                text = "Updating session...",
+                                fontFamily = PoppinsFontFamily,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = RoyalNavy
+                            )
+                        }
+                    }
+                }
                 AppDestination.ADMIN_DASHBOARD -> AdminDashboardScreen(viewModel = viewModel)
                 AppDestination.SUB_ADMIN_DASHBOARD -> SubAdminDashboardScreen(viewModel = viewModel)
                 AppDestination.EMPLOYEE_DASHBOARD -> EmployeeDashboardScreen(viewModel = viewModel)

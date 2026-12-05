@@ -378,28 +378,57 @@ object GoogleAuthManager {
         } catch (e: CancellationException) {
             throw e
         } catch (e: FirebaseAuthInvalidUserException) {
-            if (e.errorCode == "ERROR_USER_DISABLED") {
-                GoogleSignInResult.Error("Access denied. Contact your Admin.")
-            } else {
-                GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
-            }
-        } catch (_: FirebaseAuthInvalidCredentialsException) {
-            GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
+            Log.w(TAG, "ID/Password sign-in invalid user (${e.errorCode})")
+            mapPortalSignInAuthError(e.errorCode, e.message, password)
+        } catch (e: FirebaseAuthInvalidCredentialsException) {
+            Log.w(TAG, "ID/Password sign-in invalid credentials (${e.errorCode})")
+            mapPortalSignInAuthError(e.errorCode, e.message, password)
         } catch (e: FirebaseAuthException) {
             Log.w(TAG, "ID/Password sign-in failed (${e.errorCode})")
-            when (e.errorCode) {
-                "ERROR_USER_DISABLED" ->
-                    GoogleSignInResult.Error("Access denied. Contact your Admin.")
-                "ERROR_TOO_MANY_REQUESTS" ->
-                    GoogleSignInResult.Error("Too many failed attempts. Please wait 60 seconds and try again.")
-                "ERROR_NETWORK_REQUEST_FAILED" ->
-                    GoogleSignInResult.Error("Network error. Please check your internet connection and try again.")
-                else ->
-                    GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
-            }
+            mapPortalSignInAuthError(e.errorCode, e.message, password)
         } catch (t: Throwable) {
-            Log.e(TAG, "ID/Password sign-in error: ${t.javaClass.simpleName}", t)
-            GoogleSignInResult.Error("Unable to sign in. Please check your internet connection and try again.")
+            Log.e(TAG, "ID/Password sign-in error: ${t.javaClass.simpleName}")
+            val detail = sanitizeFirebaseErrorDetail(t.message, "", password)
+            GoogleSignInResult.Error(
+                message = "Sign-in failed (${t.javaClass.simpleName}): $detail",
+                isCredentialFailure = false
+            )
+        }
+    }
+
+    internal fun mapPortalSignInAuthError(
+        errorCode: String?,
+        rawMessage: String?,
+        password: String
+    ): GoogleSignInResult.Error {
+        val code = errorCode?.trim().orEmpty()
+        return when (code) {
+            "ERROR_USER_DISABLED" ->
+                GoogleSignInResult.Error("Access denied. Contact your Admin.", isCredentialFailure = false)
+            "ERROR_TOO_MANY_REQUESTS" ->
+                GoogleSignInResult.Error(
+                    "Too many failed attempts. Please wait 60 seconds and try again.",
+                    isCredentialFailure = false
+                )
+            "ERROR_NETWORK_REQUEST_FAILED" ->
+                GoogleSignInResult.Error(
+                    "Network error. Please check your internet connection and try again.",
+                    isCredentialFailure = false
+                )
+            "ERROR_WRONG_PASSWORD",
+            "ERROR_INVALID_CREDENTIAL",
+            "ERROR_INVALID_LOGIN_CREDENTIALS",
+            "ERROR_USER_NOT_FOUND",
+            "ERROR_INVALID_EMAIL" ->
+                GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
+            else -> {
+                val displayCode = code.ifBlank { "UNKNOWN_AUTH_ERROR" }
+                val details = sanitizeFirebaseErrorDetail(rawMessage, "", password)
+                GoogleSignInResult.Error(
+                    message = "Sign-in failed ($displayCode): $details",
+                    isCredentialFailure = false
+                )
+            }
         }
     }
 

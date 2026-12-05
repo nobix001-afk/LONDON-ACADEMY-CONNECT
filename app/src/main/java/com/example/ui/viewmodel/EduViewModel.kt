@@ -414,6 +414,19 @@ class EduViewModel(
         }
     }
 
+    /**
+     * Guarantees that an active authorized session is always bound to its verified member
+     * and dashboard destination (never stuck on AppDestination.LOGIN).
+     */
+    fun ensureAuthenticatedMemberBound(member: FirestoreAcademyMember) {
+        if (_currentUser.value == null || _currentDestination.value == AppDestination.LOGIN) {
+            bindAuthenticatedMemberImmediate(member)
+            viewModelScope.launch {
+                runCatching { bindAuthenticatedMemberEntities(member) }
+            }
+        }
+    }
+
     private suspend fun bindAuthenticatedMemberEntities(member: FirestoreAcademyMember) {
         val mappedRole = resolveUserRole(member.role)
         val lookupKeys = listOf(member.linkedEntityId, member.portalUserId, member.email, member.uid)

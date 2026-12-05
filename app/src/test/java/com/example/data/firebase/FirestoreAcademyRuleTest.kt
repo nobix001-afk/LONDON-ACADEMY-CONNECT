@@ -25,16 +25,6 @@ class FirestoreAcademyRuleTest : FirestoreEmulatorTestBase() {
         val uid = signInTestUser(ALICE_EMAIL)
         val repo = FirestoreAcademyRepository(firestore)
 
-        val profileRes = withTimeout(DEFAULT_TIMEOUT_MS) {
-            repo.ensureUserProfile(
-                userId = uid,
-                displayName = "Alice Admin",
-                email = ALICE_EMAIL,
-                activePortalRole = "ADMIN"
-            )
-        }
-        assertTrue(profileRes.isSuccess)
-
         val branchName = "Branch_${UUID.randomUUID().toString().take(8)}"
         val branchRes = withTimeout(DEFAULT_TIMEOUT_MS) {
             repo.saveBranch(

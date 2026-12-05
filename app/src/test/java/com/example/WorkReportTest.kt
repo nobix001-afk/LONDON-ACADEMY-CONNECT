@@ -671,7 +671,6 @@ class WorkReportTest {
         db.appDao().insertUser(
             UserEntity(
                 userId = "admin",
-                password = com.example.data.PasswordHasher.hashAsync("AdminPassword123"),
                 name = "Director Admin",
                 role = UserRole.ADMIN,
                 contactNo = "9999000001",
@@ -819,7 +818,6 @@ class WorkReportTest {
         db.appDao().insertUser(
             UserEntity(
                 userId = "admin",
-                password = com.example.data.PasswordHasher.hashAsync("AdminPassword123"),
                 name = "Director Admin",
                 role = UserRole.ADMIN,
                 contactNo = "9999000001",

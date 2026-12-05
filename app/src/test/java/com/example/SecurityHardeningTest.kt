@@ -57,21 +57,7 @@ class SecurityHardeningTest {
     }
 
     @Test
-    fun `PBKDF2 PasswordHasher produces salted unique hashes and enforces strength policy`() {
-        val hash1 = PasswordHasher.hash("AcademyPass2026")
-        val hash2 = PasswordHasher.hash("AcademyPass2026")
-
-        assertTrue(PasswordHasher.isHashed(hash1))
-        assertTrue(hash1.startsWith("pbkdf2_sha256$600000$"))
-        assertFalse(PasswordHasher.needsRehash(hash1))
-        assertTrue(PasswordHasher.needsRehash("pbkdf2_sha256\$120000\$c2FsdA==\$aGFzaA=="))
-        assertTrue(PasswordHasher.needsRehash("legacyPlaintext"))
-        assertNotEquals("Salts must be unique per hash", hash1, hash2)
-        assertTrue(PasswordHasher.verify("AcademyPass2026", hash1))
-        assertTrue(PasswordHasher.verify("AcademyPass2026", hash2))
-        assertFalse(PasswordHasher.verify("WrongPass2026", hash1))
-        assertFalse(PasswordHasher.verify("AcademyPass2026", PasswordHasher.createLockedPlaceholder()))
-
+    fun `PasswordHasher enforces client-side strength policy`() {
         // Strength validation rejects weak/short passwords and accepts compliant ones
         assertNotNull(PasswordHasher.validateStrength("123456"))
         assertNotNull(PasswordHasher.validateStrength("onlyletters"))
@@ -108,74 +94,8 @@ class SecurityHardeningTest {
         )
         assertEquals(
             "nobix001@gmail.com",
-            com.example.data.firebase.portalIdToSyntheticEmail("nobix001@gmail.com")
+            com.example.data.firebase.resolvePortalLoginEmail("nobix001@gmail.com")
         )
-    }
-
-    @Test
-    fun `login transparently upgrades legacy plaintext password rows to salted PBKDF2`() = runBlocking {
-        db.appDao().insertUser(
-            UserEntity(
-                userId = "legacy_staff",
-                password = "LegacyPassword99",
-                name = "Legacy Teacher",
-                role = UserRole.EMPLOYEE,
-                contactNo = "9811111111"
-            )
-        )
-
-        val loggedIn = repository.login("legacy_staff", "LegacyPassword99")
-        assertNotNull(loggedIn)
-
-        val upgradedRow = db.appDao().getUserById("legacy_staff")!!
-        assertTrue("Legacy plaintext row must be upgraded to PBKDF2 on login", PasswordHasher.isHashed(upgradedRow.password))
-        assertNotEquals("LegacyPassword99", upgradedRow.password)
-        assertNotNull(repository.login("legacy_staff", "LegacyPassword99"))
-    }
-
-    @Test
-    fun `password resets require active admin or verified Google UID re-authentication`() = runBlocking {
-        val scopedRepo = EduRepository(db.appDao(), firestoreRepo = null, firebaseUid = "uid_verified_owner_123")
-        db.appDao().insertUser(
-            UserEntity(
-                userId = "director",
-                password = PasswordHasher.hashAsync("InitialAdmin99"),
-                name = "Director",
-                role = UserRole.ADMIN,
-                contactNo = "",
-                email = "",
-                isActive = true
-            )
-        )
-        scopedRepo.insertEmployee(
-            EmployeeEntity(employeeId = "emp_101", name = "Staff Member", contactNo = "9999999999", department = "Teaching Staff", dateOfJoining = "2026-01-01"),
-            initialPass = "" // locked placeholder
-        )
-
-        // Locked account cannot log in before admin assigns a password
-        assertNull(scopedRepo.login("emp_101", ""))
-        assertNull(scopedRepo.login("emp_101", "emp123"))
-
-        // Non-admin cannot reset passwords
-        val unauthorizedReset = scopedRepo.resetPasswordByAdmin("director", "HackedPass99", actorAdminId = "emp_101")
-        assertTrue(unauthorizedReset.isFailure)
-
-        // Active admin can reset staff password and activate the account
-        val adminReset = scopedRepo.resetPasswordByAdmin("emp_101", "NewStaffPass99", actorAdminId = "director")
-        assertTrue(adminReset.isSuccess)
-        assertNotNull(scopedRepo.login("emp_101", "NewStaffPass99"))
-
-        // Admin Google re-auth reset rejects mismatched Firebase UID and non-admin targets
-        val mismatchedUid = scopedRepo.resetAdminPasswordAfterGoogleReauth("director", "RecoveredAdmin99", "uid_attacker_999")
-        assertTrue(mismatchedUid.isFailure)
-        val nonAdminTarget = scopedRepo.resetAdminPasswordAfterGoogleReauth("emp_101", "RecoveredStaff99", "uid_verified_owner_123")
-        assertTrue(nonAdminTarget.isFailure)
-
-        // Matching verified Google UID resets Admin password cleanly
-        val validReauth = scopedRepo.resetAdminPasswordAfterGoogleReauth("director", "RecoveredAdmin99", "uid_verified_owner_123")
-        assertTrue(validReauth.isSuccess)
-        assertNull(scopedRepo.login("director", "InitialAdmin99"))
-        assertNotNull(scopedRepo.login("director", "RecoveredAdmin99"))
     }
 
     @Test
