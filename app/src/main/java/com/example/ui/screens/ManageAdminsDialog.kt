@@ -23,8 +23,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.data.PasswordHasher
+import com.example.data.firebase.CreatedSparkInvitation
 import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.SPARK_INVITATION_EXPIRY_HOURS
+import com.example.data.firebase.SecurityLogSanitizer
+import com.example.data.firebase.SparkInvitationPolicy
+import com.example.data.firebase.SparkInvitationResult
 import com.example.data.firebase.isPermanentOwnerIdentifier
 import com.example.data.firebase.normalizeUsername
 import com.example.data.model.UserEntity
@@ -54,7 +58,7 @@ fun ManageAdminsDialog(
     var email by remember { mutableStateOf("") }
     var formError by remember { mutableStateOf<String?>(null) }
     var isSaving by remember { mutableStateOf(false) }
-    var adminToRemove by remember { mutableStateOf<UserEntity?>(null) }
+    var createdAdminInvitation by remember { mutableStateOf<CreatedSparkInvitation?>(null) }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -258,14 +262,14 @@ fun ManageAdminsDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Key,
-                                        contentDescription = "Server temporary password",
+                                        imageVector = Icons.Default.Link,
+                                        contentDescription = "Single-use Spark activation link",
                                         tint = RoyalNavy,
                                         modifier = Modifier.size(16.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = "A server-configured temporary password is assigned automatically. The new Administrator must set a personal password on first sign-in.",
+                                        text = "Generates a single-use Spark activation link (valid ${SPARK_INVITATION_EXPIRY_HOURS}h). The invited Administrator sets their own personal password during activation.",
                                         fontSize = 11.sp,
                                         color = DarkText
                                     )
@@ -291,37 +295,42 @@ fun ManageAdminsDialog(
                             Button(
                                 onClick = {
                                     val cleanName = fullName.trim()
-                                    val cleanId = normalizeUsername(userId)
                                     val cleanEmail = normalizeUsername(email)
-                                    if (cleanName.isBlank()) {
-                                        formError = "Please enter the Administrator's full name."
+                                    val nameErr = SparkInvitationPolicy.validateDisplayName(cleanName)
+                                    if (nameErr != null) {
+                                        formError = nameErr
                                         return@Button
                                     }
-                                    if (cleanId.length < 3 || cleanId.any { it.isWhitespace() }) {
-                                        formError = "Admin User ID must be at least 3 characters with no spaces."
+                                    val idErr = SparkInvitationPolicy.validatePortalUserId(userId)
+                                    if (idErr != null) {
+                                        formError = idErr
                                         return@Button
                                     }
-                                    if (isPermanentOwnerIdentifier(cleanId) || isPermanentOwnerIdentifier(cleanEmail)) {
+                                    if (isPermanentOwnerIdentifier(cleanEmail)) {
                                         formError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
                                         return@Button
                                     }
                                     isSaving = true
                                     formError = null
                                     viewModel.createAdditionalAdmin(
-                                        userId = cleanId,
+                                        userId = userId,
                                         name = cleanName,
                                         contactNo = contactNo,
                                         email = email
-                                    ) { ok, msg ->
+                                    ) { result ->
                                         isSaving = false
-                                        if (ok) {
-                                            fullName = ""
-                                            userId = ""
-                                            contactNo = ""
-                                            email = ""
-                                            showCreateForm = false
-                                        } else {
-                                            formError = msg
+                                        when (result) {
+                                            is SparkInvitationResult.Success -> {
+                                                fullName = ""
+                                                userId = ""
+                                                contactNo = ""
+                                                email = ""
+                                                showCreateForm = false
+                                                createdAdminInvitation = result.data
+                                            }
+                                            is SparkInvitationResult.Error -> {
+                                                formError = result.message
+                                            }
                                         }
                                     }
                                 },
@@ -343,11 +352,11 @@ fun ManageAdminsDialog(
                                         color = Color.White
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Securing & Creating...", fontWeight = FontWeight.Bold)
+                                    Text("Creating Invite...", fontWeight = FontWeight.Bold)
                                 } else {
                                     Icon(Icons.Default.CheckCircle, contentDescription = null, modifier = Modifier.size(18.dp))
                                     Spacer(modifier = Modifier.width(8.dp))
-                                    Text("Create Administrator", fontWeight = FontWeight.Bold)
+                                    Text("Create Admin Invite", fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -449,7 +458,7 @@ fun ManageAdminsDialog(
                                             fontSize = 11.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
-                                        if (admin.email.isNotBlank()) {
+                                        if (admin.email.isNotBlank() && !SecurityLogSanitizer.isSyntheticAuthEmail(admin.email)) {
                                             Text(
                                                 text = admin.email,
                                                 fontSize = 11.sp,
@@ -516,38 +525,17 @@ fun ManageAdminsDialog(
                                         )
                                     }
                                 } else {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    Surface(
+                                        color = LightGreyBg,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        OutlinedButton(
-                                            onClick = { onResetPassword(admin.userId, admin.name) },
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .height(48.dp)
-                                                .testTag("reset_admin_password_${admin.userId}"),
-                                            shape = RoundedCornerShape(10.dp)
-                                        ) {
-                                            Icon(Icons.Default.LockReset, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text("Reset Password", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                        }
-
-                                        if (canRemove) {
-                                            OutlinedButton(
-                                                onClick = { adminToRemove = admin },
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .height(48.dp)
-                                                    .testTag("remove_admin_button_${admin.userId}"),
-                                                shape = RoundedCornerShape(10.dp),
-                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = ErrorRed)
-                                            ) {
-                                                Icon(Icons.Default.PersonRemove, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Remove", fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                                            }
-                                        }
+                                        Text(
+                                            text = "Manage deactivation, removal, or Spark password recovery for this Admin in the Members tab.",
+                                            fontSize = 11.sp,
+                                            color = MutedText,
+                                            modifier = Modifier.padding(10.dp)
+                                        )
                                     }
                                 }
                             }
@@ -558,43 +546,10 @@ fun ManageAdminsDialog(
         }
     }
 
-    adminToRemove?.let { target ->
-        AlertDialog(
-            onDismissRequest = { adminToRemove = null },
-            icon = { Icon(Icons.Default.PersonRemove, contentDescription = null, tint = ErrorRed) },
-            title = { Text("Remove Administrator?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Remove ${target.name} (ID: ${target.userId}) from Administrator access?\n\nTheir historical attendance records will be preserved, but they will no longer be able to sign in as Admin.",
-                    fontSize = 13.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.removeSecondaryAdmin(target.userId) { ok, _ ->
-                            if (ok) {
-                                adminToRemove = null
-                            }
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ErrorRed,
-                        contentColor = Color.White
-                    ),
-                    modifier = Modifier.testTag("confirm_remove_admin_button")
-                ) {
-                    Text("Remove Admin", fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { adminToRemove = null },
-                    modifier = Modifier.testTag("cancel_remove_admin_button")
-                ) {
-                    Text("Cancel")
-                }
-            }
+    createdAdminInvitation?.let { created ->
+        SparkInvitationCreatedDialog(
+            created = created,
+            onDismiss = { createdAdminInvitation = null }
         )
     }
 }

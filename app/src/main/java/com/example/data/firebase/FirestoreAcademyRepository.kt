@@ -37,6 +37,9 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
         )
     )
 
+    internal val firestoreDb: FirebaseFirestore
+        get() = db
+
     private fun userDoc(userId: String) = db.collection("users").document(userId)
 
     private fun academyMainDoc() = db.collection("academy").document("main")
@@ -62,28 +65,31 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
     }
 
     private fun formatFirestoreReason(operation: String, path: String, t: Throwable): String {
+        val safePath = SecurityLogSanitizer.sanitizePath(path).orEmpty()
         val fsEx = generateSequence(t) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
         if (fsEx != null) {
-            val detail = fsEx.localizedMessage?.takeIf { it.isNotBlank() } ?: fsEx.code.name
+            val detail = SecurityLogSanitizer.sanitizeMessage(fsEx.localizedMessage)
+                .takeIf { it.isNotBlank() } ?: fsEx.code.name
             return when (fsEx.code) {
                 FirebaseFirestoreException.Code.PERMISSION_DENIED ->
-                    "Permission denied while $operation ($path). $detail"
+                    "Permission denied while $operation ($safePath). $detail"
                 FirebaseFirestoreException.Code.UNAVAILABLE ->
                     "Network unavailable while $operation. Please check your internet connection and try again."
                 FirebaseFirestoreException.Code.NOT_FOUND ->
-                    "Firestore database or document not found while $operation ($path). $detail"
+                    "Firestore database or document not found while $operation ($safePath). $detail"
                 FirebaseFirestoreException.Code.UNAUTHENTICATED ->
                     "Authentication session expired while $operation. Please sign out and sign in again."
                 FirebaseFirestoreException.Code.DEADLINE_EXCEEDED ->
                     "Server request timed out while $operation. Please try again."
                 else ->
-                    "Firestore error (${fsEx.code.name}) while $operation ($path): $detail"
+                    "Firestore error (${fsEx.code.name}) while $operation ($safePath): $detail"
             }
         }
-        val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-        return "Error while $operation ($path): $detail"
+        val detail = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+            .takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+        return "Error while $operation ($safePath): $detail"
     }
 
     /**
@@ -148,11 +154,17 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                         )
                     )
                 }
-                if (!member.isActive) {
+                if (member.uid != user.uid) {
+                    return MemberVerificationOutcome.Missing(
+                        path = path,
+                        message = "Access denied: Member UID mismatch."
+                    )
+                }
+                if (!member.isAccountUsable()) {
                     return MemberVerificationOutcome.Inactive(
                         path = path,
                         role = member.role,
-                        message = "Access denied: Your academy account (${member.email.ifBlank { member.portalUserId.ifBlank { user.uid } }}) is inactive."
+                        message = "Access denied: Your academy account (${member.portalUserId.ifBlank { user.uid }}) is inactive."
                     )
                 }
                 if (member.role !in FirestoreAcademyMember.VALID_ROLES) {
@@ -161,6 +173,26 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                         role = member.role,
                         message = "Access denied: Member document at $path has an invalid role ('${member.role}')."
                     )
+                }
+                // For Spark-activated members, verify login_directory/{portalUserId} remains ACTIVE and matches
+                if (SparkInvitationPolicy.isValidSyntheticAuthEmail(member.email, member.portalUserId)) {
+                    currentStep = "verifying login directory mapping"
+                    val dirRef = academyMainDoc().collection("login_directory").document(member.portalUserId)
+                    val dirSnap = getDocumentPreferServer(dirRef)
+                    val dirStatus = (dirSnap.get("status") as? String)?.trim()?.uppercase().orEmpty()
+                    val dirAuthEmail = normalizeUsername((dirSnap.get("authEmail") as? String).orEmpty())
+                    val userEmailLower = normalizeUsername(user.email.orEmpty())
+                    if (!dirSnap.exists() ||
+                        dirStatus != "ACTIVE" ||
+                        dirAuthEmail != member.email ||
+                        (userEmailLower.isNotEmpty() && userEmailLower != member.email)
+                    ) {
+                        return MemberVerificationOutcome.Inactive(
+                            path = path,
+                            role = member.role,
+                            message = "Access denied: Account login mapping is inactive or superseded."
+                        )
+                    }
                 }
                 return MemberVerificationOutcome.Active(member)
             }
@@ -265,25 +297,34 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                 return MemberVerificationOutcome.Active(member)
             }
 
+            val safeAccountLabel = if (SecurityLogSanitizer.isSyntheticAuthEmail(normalizedEmail)) {
+                "uid=${user.uid}"
+            } else {
+                normalizedEmail.ifBlank { "uid=${user.uid}" }
+            }
             MemberVerificationOutcome.Missing(
                 path = path,
-                message = "Access denied: No member document found at $path for $normalizedEmail."
+                message = "Access denied: No member document found at $path for $safeAccountLabel."
             )
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            Log.e(TAG, "Member verification failed while $currentStep at $path", t)
-            runCatching { handleFirestoreError(t, OperationType.GET, path) }
+            val safePath = SecurityLogSanitizer.sanitizePath(path).orEmpty()
+            Log.e(
+                TAG,
+                "Member verification failed while $currentStep at $safePath: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+            )
+            runCatching { handleFirestoreError(t, OperationType.GET, safePath) }
             MemberVerificationOutcome.Failure(
-                path = path,
-                reason = formatFirestoreReason(currentStep, path, t),
+                path = safePath,
+                reason = formatFirestoreReason(currentStep, safePath, t),
                 throwable = t
             )
         }
     }
 
-    // mustChangePassword is strictly server-controlled and cleared exclusively via
-    // FunctionsClient.completeFirstLoginPasswordChange() after Firebase Auth updatePassword() succeeds.
+    // mustChangePassword cannot be self-cleared from the client under Firebase Spark rules.
+    // Legacy accounts with mustChangePassword == true must receive a Spark RECOVERY invitation.
 
     fun observeAcademyMember(uid: String): Flow<FirestoreAcademyMember?> =
         memberDoc(uid).snapshots().map { snapshot ->
@@ -334,7 +375,10 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            Log.e(TAG, "Failed to load members list from ${colRef.path}", t)
+            Log.e(
+                TAG,
+                "Failed to load members list from ${colRef.path}: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+            )
             Result.failure(t)
         }
     }
@@ -454,7 +498,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (t: Throwable) {
-                    Log.e(TAG, "Migration read failed for users/$ownerUid/$collectionName", t)
+                    Log.e(TAG, "Migration read failed for users/$ownerUid/$collectionName: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}")
                     null
                 } ?: return@forEachIndexed
 
@@ -493,7 +537,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                     } catch (e: CancellationException) {
                         throw e
                     } catch (t: Throwable) {
-                        Log.e(TAG, "Batch migration failed for $collectionName (${chunk.size} docs); retrying per doc", t)
+                        Log.e(TAG, "Batch migration failed for $collectionName (${chunk.size} docs); retrying per doc: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}")
                         false
                     }
 
@@ -506,7 +550,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
                                 throw e
                             } catch (docErr: Throwable) {
                                 failedCount += 1
-                                Log.e(TAG, "Skipped legacy doc $collectionName/$docId during migration", docErr)
+                                Log.e(TAG, "Skipped legacy doc $collectionName/$docId during migration: ${SecurityLogSanitizer.sanitizeThrowableSummary(docErr)}")
                             }
                         }
                     }
@@ -539,7 +583,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e(TAG, "Could not save /academy/main/meta/migration flag (check firestore.rules)", t)
+                Log.e(TAG, "Could not save /academy/main/meta/migration flag (check firestore.rules): ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}")
                 false
             }
 
@@ -554,7 +598,7 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            Log.e(TAG, "Owner legacy data migration failed", t)
+            Log.e(TAG, "Owner legacy data migration failed: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}")
             OwnerMigrationResult.Error(formatSyncError("migrating legacy data", "academy/main", t))
         }
     }

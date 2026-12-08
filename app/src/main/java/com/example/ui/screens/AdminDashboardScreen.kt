@@ -38,6 +38,7 @@ import androidx.compose.ui.window.Dialog
 import com.example.R
 import com.example.data.ExcelExporter
 import com.example.data.PasswordHasher
+import com.example.data.firebase.CreatedSparkInvitation
 import com.example.data.model.*
 import com.example.ui.components.*
 import com.example.ui.theme.*
@@ -82,7 +83,7 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     var resetPasswordTarget by remember { mutableStateOf<Pair<String, String>?>(null) }
     var employeeToProvisionLogin by remember { mutableStateOf<EmployeeEntity?>(null) }
     var studentToProvisionLogin by remember { mutableStateOf<StudentEntity?>(null) }
-    var provisionedConfirmation by remember { mutableStateOf<AccountCreatedConfirmationPayload?>(null) }
+    var createdLinkedInvitation by remember { mutableStateOf<CreatedSparkInvitation?>(null) }
     var reportSubTab by remember { mutableIntStateOf(0) } // 0 = Staff, 1 = Students, 2 = Exports & Logs
     var selectedReportMonth by remember { mutableStateOf(viewModel.currentMonthKey()) }
 
@@ -1295,15 +1296,9 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
         ProvisionEmployeeLoginDialog(
             employee = emp,
             viewModel = viewModel,
-            onProvisioned = { created ->
+            onInvitationCreated = { created ->
                 employeeToProvisionLogin = null
-                provisionedConfirmation = AccountCreatedConfirmationPayload(
-                    title = "Employee Login Account Created",
-                    displayName = created.displayName,
-                    role = created.role,
-                    loginId = created.portalUserId,
-                    notice = "Firebase login account linked to existing employee ${emp.employeeId}. Share the Login ID below; they must sign in with the academy temporary password and set a personal password on first login."
-                )
+                createdLinkedInvitation = created
             },
             onDismiss = { employeeToProvisionLogin = null }
         )
@@ -1313,24 +1308,18 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
         ProvisionStudentLoginDialog(
             student = stu,
             viewModel = viewModel,
-            onProvisioned = { created ->
+            onInvitationCreated = { created ->
                 studentToProvisionLogin = null
-                provisionedConfirmation = AccountCreatedConfirmationPayload(
-                    title = "Student Login Account Created",
-                    displayName = created.displayName,
-                    role = created.role,
-                    loginId = created.portalUserId,
-                    notice = "Firebase login account linked to existing student ${stu.admissionNo} while preserving all fee and attendance records. Share the Login ID below; they must sign in with the academy temporary password and set a personal password on first login."
-                )
+                createdLinkedInvitation = created
             },
             onDismiss = { studentToProvisionLogin = null }
         )
     }
 
-    provisionedConfirmation?.let { payload ->
-        AccountCreatedConfirmationDialog(
-            payload = payload,
-            onDismiss = { provisionedConfirmation = null }
+    createdLinkedInvitation?.let { created ->
+        SparkInvitationCreatedDialog(
+            created = created,
+            onDismiss = { createdLinkedInvitation = null }
         )
     }
 
@@ -2538,10 +2527,6 @@ fun AdminResetPasswordDialog(
     viewModel: EduViewModel,
     onDismiss: () -> Unit
 ) {
-    var newPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var errorText by remember { mutableStateOf<String?>(null) }
-
     Dialog(onDismissRequest = onDismiss) {
         Card(
             modifier = Modifier
@@ -2552,7 +2537,7 @@ fun AdminResetPasswordDialog(
         ) {
             Column(
                 modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -2560,7 +2545,7 @@ fun AdminResetPasswordDialog(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Reset Portal Password",
+                        text = "Password Recovery (Spark)",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
@@ -2568,66 +2553,28 @@ fun AdminResetPasswordDialog(
                         Icon(Icons.Default.Close, contentDescription = "Close")
                     }
                 }
-                Text(
-                    text = "Passwords for $targetName (ID: $targetUserId) are managed through Firebase Auth. Please use the Members tab to issue a temporary password reset.",
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                OutlinedTextField(
-                    value = newPassword,
-                    onValueChange = {
-                        newPassword = it
-                        errorText = null
-                    },
-                    label = { Text("New Password *") },
-                    placeholder = { Text("Min 8 chars, letters & numbers") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_reset_new_password_input")
-                )
-                OutlinedTextField(
-                    value = confirmPassword,
-                    onValueChange = {
-                        confirmPassword = it
-                        errorText = null
-                    },
-                    label = { Text("Confirm New Password *") },
-                    visualTransformation = PasswordVisualTransformation(),
-                    singleLine = true,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_reset_confirm_password_input")
-                )
-                if (errorText != null) {
+                Surface(
+                    color = PrimaryBlue.copy(alpha = 0.08f),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     Text(
-                        text = errorText!!,
-                        color = MaterialTheme.colorScheme.error,
+                        text = "Direct admin-entered passwords are disabled on Firebase Spark. To recover access for $targetName (ID: $targetUserId), open the Members tab and tap 'Recover PW' on their member card to generate a single-use Spark Account Recovery Link. They will set their own personal password while preserving their permanent username, role, and historical records.",
                         fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
+                        lineHeight = 18.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.padding(12.dp)
                     )
                 }
                 Button(
-                    onClick = {
-                        val pwdErr = PasswordHasher.validateStrength(newPassword)
-                        when {
-                            pwdErr != null -> errorText = pwdErr
-                            newPassword != confirmPassword -> errorText = "Passwords do not match."
-                            else -> {
-                                viewModel.resetPortalPasswordAsAdmin(targetUserId, newPassword) { ok, msg ->
-                                    if (ok) onDismiss() else errorText = msg
-                                }
-                            }
-                        }
-                    },
+                    onClick = onDismiss,
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(48.dp)
-                        .testTag("admin_reset_password_submit_button"),
+                        .testTag("admin_reset_password_close_button"),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Update Password", fontWeight = FontWeight.Bold)
+                    Text("Got It", fontWeight = FontWeight.Bold)
                 }
             }
         }

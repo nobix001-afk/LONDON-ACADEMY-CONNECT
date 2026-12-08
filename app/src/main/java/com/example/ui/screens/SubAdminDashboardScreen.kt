@@ -1,129 +1,144 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Key
-import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import com.example.data.firebase.FunctionsCallResult
-import com.example.data.firebase.FunctionsClient
-import com.example.data.firebase.PERMANENT_OWNER_USERNAME
-import com.example.data.firebase.isPermanentOwnerIdentifier
-import com.example.data.firebase.normalizeUsername
+import com.example.data.firebase.CreatedSparkInvitation
+import com.example.data.firebase.FirestoreAccountInvitation
+import com.example.data.firebase.SecurityLogSanitizer
+import com.example.data.firebase.SparkInvitationPolicy
+import com.example.data.firebase.SparkInvitationRepository
+import com.example.data.firebase.SparkInvitationResult
 import com.example.ui.components.AcademyDashboardHeader
 import com.example.ui.components.SectionHeader
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
-
-private val SUB_ADMIN_CREATABLE_ROLES = listOf("TEACHER", "STAFF", "STUDENT")
 
 @Composable
 fun SubAdminDashboardScreen(viewModel: EduViewModel) {
+    val context = LocalContext.current
+    val appContext = context.applicationContext
     val coroutineScope = rememberCoroutineScope()
     val currentUser by viewModel.currentUser.collectAsStateWithLifecycle()
     val allStudents by viewModel.allStudents.collectAsStateWithLifecycle()
     val authenticatedMember = viewModel.authenticatedMember
 
-    // Fail-closed: SUB_ADMIN may create ONLY TEACHER, STAFF, and STUDENT (never ADMIN, SUB_ADMIN, or OWNER)
+    // Fail-closed: SUB_ADMIN may create STUDENT invitations ONLY (never TEACHER, STAFF, ADMIN, SUB_ADMIN, or OWNER)
     val allowedRoles = remember(authenticatedMember) {
-        val memberRoles = authenticatedMember?.allowedCreatableRoles().orEmpty()
-        memberRoles.filter { it in SUB_ADMIN_CREATABLE_ROLES }
+        SparkInvitationPolicy.allowedInvitationRoles(authenticatedMember)
+            .filter { it == "STUDENT" }
     }
     val unlinkedStudents = remember(allStudents, authenticatedMember) {
-        if (authenticatedMember?.canCreateRole("STUDENT") == true) {
+        if (SparkInvitationPolicy.canCreateInvitationForRole(authenticatedMember, "STUDENT")) {
             allStudents.filter { it.portalAuthUid.isBlank() }
         } else {
             emptyList()
         }
     }
 
-    var selectedRole by remember(allowedRoles) {
-        mutableStateOf(
-            when {
-                "STUDENT" in allowedRoles -> "STUDENT"
-                allowedRoles.isNotEmpty() -> allowedRoles.first()
-                else -> "STUDENT"
-            }
-        )
-    }
     var loginId by remember { mutableStateOf("") }
     var fullName by remember { mutableStateOf("") }
     var isCreating by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
-    var createdConfirmation by remember { mutableStateOf<AccountCreatedConfirmationPayload?>(null) }
+    var statusMessage by remember { mutableStateOf<String?>(null) }
+    var createdInvitation by remember { mutableStateOf<CreatedSparkInvitation?>(null) }
     var studentToProvisionLogin by remember { mutableStateOf<com.example.data.model.StudentEntity?>(null) }
 
-    val roleDisplayLabel = when (selectedRole) {
-        "TEACHER" -> "Teacher"
-        "STAFF" -> "Staff"
-        else -> "Student"
+    // Sub-Admin's own created STUDENT invitations
+    var invitations by remember { mutableStateOf<List<FirestoreAccountInvitation>>(emptyList()) }
+    var isLoadingInvitations by remember { mutableStateOf(true) }
+    var invitationsError by remember { mutableStateOf<String?>(null) }
+    var busyInvitationToken by remember { mutableStateOf<String?>(null) }
+    var revokeTarget by remember { mutableStateOf<FirestoreAccountInvitation?>(null) }
+
+    fun createInvitationRepo(): SparkInvitationRepository = SparkInvitationRepository(appContext)
+
+    LaunchedEffect(authenticatedMember?.uid, authenticatedMember?.role, authenticatedMember?.isActive) {
+        val caller = authenticatedMember
+        if (caller == null || !caller.isActive || allowedRoles.isEmpty()) {
+            invitations = emptyList()
+            isLoadingInvitations = false
+            return@LaunchedEffect
+        }
+        isLoadingInvitations = true
+        try {
+            createInvitationRepo().observeInvitations(caller)
+                .catch { t ->
+                    invitationsError = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                        .takeIf { it.isNotBlank() }
+                        ?: "Unable to load your student invitations."
+                    isLoadingInvitations = false
+                }
+                .collect { loaded ->
+                    invitations = loaded
+                    invitationsError = null
+                    isLoadingInvitations = false
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            invitationsError = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                .takeIf { it.isNotBlank() }
+                ?: "Unable to load your student invitations."
+            isLoadingInvitations = false
+        }
     }
 
-    fun submitCreateMember() {
+    fun submitCreateStudentInvitation() {
         if (isCreating) return
-        if (selectedRole !in allowedRoles || selectedRole !in SUB_ADMIN_CREATABLE_ROLES) {
-            errorMessage = "Sub-Admin accounts can only create TEACHER, STAFF, or STUDENT accounts."
+        if (!SparkInvitationPolicy.canCreateInvitationForRole(authenticatedMember, "STUDENT")) {
+            errorMessage = "Sub-Admin accounts can create STUDENT invitations only."
             return
         }
-        val cleanId = normalizeUsername(loginId)
-        val cleanName = fullName.trim()
-
-        if (cleanId.isBlank() || cleanName.isBlank()) {
-            errorMessage = "Please enter $roleDisplayLabel Login ID and Full Name."
+        val usernameErr = SparkInvitationPolicy.validatePortalUserId(loginId)
+        if (usernameErr != null) {
+            errorMessage = usernameErr
             return
         }
-        if (isPermanentOwnerIdentifier(cleanId)) {
-            errorMessage = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
+        val nameErr = SparkInvitationPolicy.validateDisplayName(fullName)
+        if (nameErr != null) {
+            errorMessage = nameErr
             return
         }
 
         errorMessage = null
+        statusMessage = null
         isCreating = true
-        val targetRole = selectedRole
         coroutineScope.launch {
-            when (
-                val result = FunctionsClient.createMember(
-                    role = targetRole,
-                    portalUserId = cleanId,
-                    displayName = cleanName
-                )
-            ) {
-                is FunctionsCallResult.Success -> {
-                    val created = result.data
+            val result = createInvitationRepo().createInvitation(
+                caller = authenticatedMember,
+                targetRole = "STUDENT",
+                rawPortalUserId = loginId,
+                rawDisplayName = fullName
+            )
+            when (result) {
+                is SparkInvitationResult.Success -> {
                     loginId = ""
                     fullName = ""
-                    createdConfirmation = AccountCreatedConfirmationPayload(
-                        title = "$roleDisplayLabel Account Created",
-                        displayName = created.displayName,
-                        role = created.role,
-                        loginId = created.portalUserId,
-                        notice = "Share the Login ID below with the new member. They must sign in with the academy temporary password and set their own personal password on first login."
-                    )
+                    createdInvitation = result.data
+                    statusMessage = "Student invitation created for '${result.data.invitation.portalUserId}'."
                 }
-                is FunctionsCallResult.Error -> {
+                is SparkInvitationResult.Error -> {
                     errorMessage = result.message
                 }
             }
@@ -141,7 +156,7 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
             AcademyDashboardHeader(
                 userName = displayName,
                 roleLabel = "SUB_ADMIN",
-                subtitle = "Account Provisioning • Teacher, Staff & Student",
+                subtitle = "Student Account Invitations • Single-Use Link",
                 onLogoutClick = { viewModel.logout() },
                 logoutTestTag = "subadmin_logout_button"
             )
@@ -176,12 +191,12 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                             modifier = Modifier.size(32.dp)
                         )
                         Text(
-                            text = "Account Creation Restricted",
+                            text = "Invitation Creation Restricted",
                             style = AcademyTextStyles.SectionHeading,
                             color = RoyalNavy
                         )
                         Text(
-                            text = "Your account does not have permission to create portal accounts.",
+                            text = "Your account does not have permission to create student invitations.",
                             fontFamily = InterFontFamily,
                             fontSize = 13.sp,
                             color = MutedText
@@ -206,278 +221,160 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     SectionHeader(
-                        title = "Account Provisioning",
-                        subtitle = "Create TEACHER, STAFF, and STUDENT portal accounts securely"
+                        title = "Student Invitations",
+                        subtitle = "Sub-Admin accounts may invite STUDENT accounts only"
                     )
 
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("subadmin_create_student_card"),
-                        shape = RoundedCornerShape(20.dp),
-                        colors = CardDefaults.cardColors(containerColor = PureWhite),
-                        border = BorderStroke(1.dp, BorderGrey),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
-                    ) {
-                        Column(
+                    SparkCreateInvitationCard(
+                        title = "Create Student Invitation",
+                        subtitle = "Assign a permanent student username and generate a single-use activation link (72h expiry)",
+                        allowedRoles = allowedRoles,
+                        selectedRole = "STUDENT",
+                        onRoleSelected = { errorMessage = null },
+                        usernameInput = loginId,
+                        onUsernameChange = {
+                            loginId = it
+                            errorMessage = null
+                        },
+                        displayNameInput = fullName,
+                        onDisplayNameChange = {
+                            fullName = it
+                            errorMessage = null
+                        },
+                        isCreating = isCreating,
+                        errorMessage = errorMessage,
+                        onSubmit = { submitCreateStudentInvitation() },
+                        cardTestTag = "subadmin_create_student_card",
+                        usernameInputTestTag = "subadmin_student_login_id_input",
+                        nameInputTestTag = "subadmin_student_name_input",
+                        submitButtonTestTag = "subadmin_create_student_button",
+                        errorTestTag = "subadmin_create_student_error"
+                    )
+
+                    if (statusMessage != null) {
+                        Surface(
+                            color = SuccessGreen.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                                .testTag("subadmin_invitation_status_banner")
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(44.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(RoyalMaroonSoft),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PersonAdd,
-                                        contentDescription = null,
-                                        tint = RoyalMaroon,
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Create $roleDisplayLabel Account",
-                                        style = AcademyTextStyles.SectionHeading,
-                                        fontSize = 18.sp,
-                                        color = RoyalNavy
-                                    )
-                                    Text(
-                                        text = "Creates a new $selectedRole account with the server-configured temporary password. Admin accounts cannot be created here.",
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 12.sp,
-                                        color = MutedText
-                                    )
-                                }
-                            }
-
-                            // Allowed Role Selector (strictly TEACHER, STAFF, STUDENT)
                             Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .horizontalScroll(rememberScrollState()),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                allowedRoles.forEach { role ->
-                                    FilterChip(
-                                        selected = selectedRole == role,
-                                        onClick = {
-                                            selectedRole = role
-                                            errorMessage = null
-                                        },
-                                        label = {
-                                            Text(
-                                                text = role,
-                                                fontFamily = PoppinsFontFamily,
-                                                fontSize = 11.sp,
-                                                maxLines = 1
-                                            )
-                                        },
-                                        colors = FilterChipDefaults.filterChipColors(
-                                            selectedContainerColor = RoyalMaroon,
-                                            selectedLabelColor = PureWhite,
-                                            containerColor = LightGreyBg,
-                                            labelColor = RoyalNavy
-                                        ),
-                                        border = FilterChipDefaults.filterChipBorder(
-                                            enabled = true,
-                                            selected = selectedRole == role,
-                                            borderColor = BorderGrey,
-                                            selectedBorderColor = RoyalMaroon
-                                        ),
-                                        modifier = Modifier.testTag("subadmin_role_chip_${role.lowercase()}")
-                                    )
-                                }
-                            }
-
-                            HorizontalDivider(color = BorderGrey)
-
-                            OutlinedTextField(
-                                value = loginId,
-                                onValueChange = {
-                                    loginId = it
-                                    errorMessage = null
-                                },
-                                label = { Text("$roleDisplayLabel Login ID", fontFamily = InterFontFamily) },
-                                placeholder = {
-                                    Text(
-                                        text = when (selectedRole) {
-                                            "TEACHER" -> "e.g. teacher101"
-                                            "STAFF" -> "e.g. staff101"
-                                            else -> "e.g. student101"
-                                        },
-                                        fontFamily = InterFontFamily
-                                    )
-                                },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Badge,
-                                        contentDescription = null,
-                                        tint = RoyalNavy
-                                    )
-                                },
-                                singleLine = true,
-                                enabled = !isCreating,
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Ascii,
-                                    imeAction = ImeAction.Next
-                                ),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = DarkText,
-                                    unfocusedTextColor = DarkText,
-                                    focusedBorderColor = RoyalNavy,
-                                    unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
-                                    focusedLabelColor = RoyalNavy,
-                                    unfocusedLabelColor = DarkText,
-                                    focusedPlaceholderColor = MutedText,
-                                    unfocusedPlaceholderColor = MutedText,
-                                    cursorColor = RoyalNavy
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("subadmin_student_login_id_input")
-                            )
-
-                            OutlinedTextField(
-                                value = fullName,
-                                onValueChange = {
-                                    fullName = it
-                                    errorMessage = null
-                                },
-                                label = { Text("$roleDisplayLabel Full Name", fontFamily = InterFontFamily) },
-                                placeholder = { Text("Enter full name", fontFamily = InterFontFamily) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Person,
-                                        contentDescription = null,
-                                        tint = RoyalNavy
-                                    )
-                                },
-                                singleLine = true,
-                                enabled = !isCreating,
-                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = OutlinedTextFieldDefaults.colors(
-                                    focusedTextColor = DarkText,
-                                    unfocusedTextColor = DarkText,
-                                    focusedBorderColor = RoyalNavy,
-                                    unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
-                                    focusedLabelColor = RoyalNavy,
-                                    unfocusedLabelColor = DarkText,
-                                    focusedPlaceholderColor = MutedText,
-                                    unfocusedPlaceholderColor = MutedText,
-                                    cursorColor = RoyalNavy
-                                ),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("subadmin_student_name_input")
-                            )
-
-                            Surface(
-                                color = LightGreyBg,
-                                shape = RoundedCornerShape(12.dp),
-                                border = BorderStroke(1.dp, BorderGrey),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Key,
-                                        contentDescription = "Server-managed temporary password",
-                                        tint = RoyalNavy,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = "A server-configured temporary password is assigned automatically. The new member will be required to change it on first sign-in.",
-                                        fontFamily = InterFontFamily,
-                                        fontSize = 12.sp,
-                                        color = DarkText
-                                    )
-                                }
-                            }
-
-                            if (errorMessage != null) {
-                                Surface(
-                                    color = RoyalMaroonSoft,
-                                    shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .testTag("subadmin_create_student_error")
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Default.ErrorOutline,
-                                            contentDescription = "Error",
-                                            tint = RoyalMaroon,
-                                            modifier = Modifier.size(18.dp)
-                                        )
-                                        Spacer(modifier = Modifier.width(8.dp))
-                                        Text(
-                                            text = errorMessage.orEmpty(),
-                                            color = RoyalMaroon,
-                                            fontFamily = InterFontFamily,
-                                            fontWeight = FontWeight.Medium,
-                                            fontSize = 12.sp
-                                        )
-                                    }
-                                }
-                            }
-
-                            Button(
-                                onClick = { submitCreateMember() },
-                                enabled = !isCreating,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(52.dp)
-                                    .testTag("subadmin_create_student_button"),
-                                shape = RoundedCornerShape(14.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = RoyalMaroon,
-                                    contentColor = PureWhite
+                                Icon(
+                                    imageVector = Icons.Default.CheckCircle,
+                                    contentDescription = "Success",
+                                    tint = SuccessGreen,
+                                    modifier = Modifier.size(18.dp)
                                 )
-                            ) {
-                                if (isCreating) {
-                                    CircularProgressIndicator(
-                                        color = PureWhite,
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "Creating $roleDisplayLabel...",
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                } else {
-                                    Icon(
-                                        imageVector = Icons.Default.PersonAdd,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(20.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(10.dp))
-                                    Text(
-                                        text = "Create $roleDisplayLabel",
-                                        fontFamily = PoppinsFontFamily,
-                                        fontSize = 15.sp,
-                                        fontWeight = FontWeight.Medium
-                                    )
-                                }
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = statusMessage.orEmpty(),
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 12.sp,
+                                    color = DarkText
+                                )
                             }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(4.dp))
+                    SectionHeader(
+                        title = "My Student Invitations (${invitations.size})",
+                        subtitle = "Copy or share the token-only link, or revoke pending invitations"
+                    )
+
+                    if (invitationsError != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.errorContainer,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ErrorOutline,
+                                    contentDescription = "Error",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text(
+                                    text = invitationsError.orEmpty(),
+                                    color = MaterialTheme.colorScheme.onErrorContainer,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                    } else if (isLoadingInvitations) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 8.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            CircularProgressIndicator(
+                                color = RoyalMaroon,
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Loading invitations...", fontSize = 12.sp, color = MutedText)
+                        }
+                    } else if (invitations.isEmpty()) {
+                        Surface(
+                            color = PureWhite,
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, BorderGrey),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = "You have not created any student invitations yet.",
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                color = MutedText,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    } else {
+                        invitations.forEach { invitation ->
+                            val canRevoke = SparkInvitationPolicy.canRevokeInvitation(authenticatedMember, invitation)
+                            SparkInvitationRowCard(
+                                invitation = invitation,
+                                canRevoke = canRevoke,
+                                isBusy = busyInvitationToken == invitation.token,
+                                onCopyLink = {
+                                    copyTextToClipboard(
+                                        context = context,
+                                        label = "Activation Link",
+                                        text = invitation.tokenOnlyInvitationUrl()
+                                    )
+                                    errorMessage = null
+                                    statusMessage = "Token-only activation link copied for '${invitation.portalUserId}'."
+                                },
+                                onShareLink = {
+                                    shareTokenOnlyInvitationLink(context, invitation.tokenOnlyInvitationUrl())
+                                },
+                                onCopyUsername = {
+                                    copyTextToClipboard(
+                                        context = context,
+                                        label = "Assigned Username",
+                                        text = invitation.portalUserId
+                                    )
+                                    errorMessage = null
+                                    statusMessage = "Assigned username '${invitation.portalUserId}' copied."
+                                },
+                                onRevokeClick = {
+                                    errorMessage = null
+                                    statusMessage = null
+                                    revokeTarget = invitation
+                                }
+                            )
                         }
                     }
 
@@ -485,7 +382,7 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
                         Spacer(modifier = Modifier.height(8.dp))
                         SectionHeader(
                             title = "Students Without Login (${unlinkedStudents.size})",
-                            subtitle = "Link existing enrolled students to Firebase STUDENT accounts"
+                            subtitle = "Link existing enrolled students to STUDENT accounts"
                         )
                         unlinkedStudents.forEach { stu ->
                             Card(
@@ -543,28 +440,50 @@ fun SubAdminDashboardScreen(viewModel: EduViewModel) {
         }
     }
 
+    createdInvitation?.let { created ->
+        SparkInvitationCreatedDialog(
+            created = created,
+            onDismiss = { createdInvitation = null }
+        )
+    }
+
+    revokeTarget?.let { target ->
+        SparkRevokeInvitationDialog(
+            invitation = target,
+            isBusy = busyInvitationToken == target.token,
+            onConfirm = {
+                if (busyInvitationToken != null) return@SparkRevokeInvitationDialog
+                busyInvitationToken = target.token
+                coroutineScope.launch {
+                    when (val res = createInvitationRepo().revokeInvitation(authenticatedMember, target)) {
+                        is SparkInvitationResult.Success -> {
+                            errorMessage = null
+                            statusMessage = "Invitation revoked and username '${target.portalUserId}' released."
+                            revokeTarget = null
+                        }
+                        is SparkInvitationResult.Error -> {
+                            errorMessage = res.message
+                            revokeTarget = null
+                        }
+                    }
+                    busyInvitationToken = null
+                }
+            },
+            onDismiss = { revokeTarget = null }
+        )
+    }
+
     studentToProvisionLogin?.let { stu ->
         ProvisionStudentLoginDialog(
             student = stu,
             viewModel = viewModel,
-            onProvisioned = { created ->
+            onInvitationCreated = { created ->
                 studentToProvisionLogin = null
-                createdConfirmation = AccountCreatedConfirmationPayload(
-                    title = "Student Login Account Created",
-                    displayName = created.displayName,
-                    role = created.role,
-                    loginId = created.portalUserId,
-                    notice = "Firebase login account linked to existing student ${stu.admissionNo} while preserving all fee and attendance records. Share the Login ID below; they must sign in with the academy temporary password and set a personal password on first login."
-                )
+                errorMessage = null
+                statusMessage = "Student activation link created for '${created.invitation.portalUserId}' (linked to ${stu.admissionNo})."
+                createdInvitation = created
             },
             onDismiss = { studentToProvisionLogin = null }
-        )
-    }
-
-    createdConfirmation?.let { payload ->
-        AccountCreatedConfirmationDialog(
-            payload = payload,
-            onDismiss = { createdConfirmation = null }
         )
     }
 }

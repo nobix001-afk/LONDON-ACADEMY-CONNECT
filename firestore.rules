@@ -74,6 +74,61 @@ service cloud.firestore {
       return /databases/$(database)/documents/academy/main/admin_invites/$(emailKey);
     }
 
+    function invitationPath(token) {
+      return /databases/$(database)/documents/academy/main/account_invitations/$(token);
+    }
+
+    function usernameReservationPath(portalUserId) {
+      return /databases/$(database)/documents/academy/main/username_reservations/$(portalUserId);
+    }
+
+    function loginDirectoryPath(portalUserId) {
+      return /databases/$(database)/documents/academy/main/login_directory/$(portalUserId);
+    }
+
+    function employeePath(employeeId) {
+      return /databases/$(database)/documents/academy/main/employees/$(employeeId);
+    }
+
+    function studentPath(studentId) {
+      return /databases/$(database)/documents/academy/main/students/$(studentId);
+    }
+
+    function authEmailLower() {
+      return ('email' in request.auth.token && request.auth.token.email is string)
+        ? request.auth.token.email.trim().lower()
+        : '';
+    }
+
+    // 256-bit Base64URL token (>=32 URL-safe chars)
+    function isValidInviteToken(token) {
+      return token is string &&
+             token.size() >= 32 &&
+             token.size() <= 128 &&
+             token.matches('^[A-Za-z0-9_\\-]+$');
+    }
+
+    // Manually assigned permanent lowercase username; permanent Owner usernames are strictly reserved
+    function isValidPortalUserId(id) {
+      return id is string &&
+             id.size() >= 3 &&
+             id.size() <= 40 &&
+             id == id.trim().lower() &&
+             id.matches('^[a-z0-9._\\-]+$') &&
+             !(id in ['adminla000', 'ownerla000']);
+    }
+
+    // Decoupled 128-bit random-nonce synthetic Auth email:
+    // <portalUserId>.<32-hex-chars>@portal.londonacademy.internal (suffix length = 30)
+    function isValidSyntheticAuthEmail(email, portalUserId) {
+      let idLen = portalUserId.size();
+      return email is string &&
+             email.size() == idLen + 63 &&
+             email[0:idLen + 1] == portalUserId + '.' &&
+             email[idLen + 1:idLen + 33].matches('^[0-9a-f]{32}$') &&
+             email[idLen + 33:email.size()] == '@portal.londonacademy.internal';
+    }
+
     // Permanent OWNER is exempt; ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT are blocked
     // from all protected academy data until trusted server clears mustChangePassword.
     function hasCompletedPasswordChange(data) {
@@ -87,17 +142,23 @@ service cloud.firestore {
              request.auth.token.mustChangePassword == true;
     }
 
+    // Phase 7 (M1): Superseded recovery accounts are permanently retired and can never be active or reactivated.
+    function isNotSuperseded(data) {
+      return (!('accountStatus' in data) || data.accountStatus == null || data.accountStatus != 'SUPERSEDED') &&
+             (!('supersededByUid' in data) || data.supersededByUid == null || data.supersededByUid == '');
+    }
+
     // Pure boolean member/role helpers (single get() per check, zero null-vs-map warnings)
     function checkActiveMemberData(data) {
-      return data.isActive == true && hasCompletedPasswordChange(data);
+      return data.isActive == true && isNotSuperseded(data) && hasCompletedPasswordChange(data);
     }
 
     function checkActiveRoleData(data, role) {
-      return data.isActive == true && data.role == role && hasCompletedPasswordChange(data);
+      return data.isActive == true && isNotSuperseded(data) && data.role == role && hasCompletedPasswordChange(data);
     }
 
     function checkAnyActiveRoleData(data, roles) {
-      return data.isActive == true && data.role in roles && hasCompletedPasswordChange(data);
+      return data.isActive == true && isNotSuperseded(data) && data.role in roles && hasCompletedPasswordChange(data);
     }
 
     function checkInviteData(data) {
@@ -106,6 +167,7 @@ service cloud.firestore {
 
     function checkAdminPermData(data, permKey) {
       return data.isActive == true &&
+             isNotSuperseded(data) &&
              data.role == 'ADMIN' &&
              hasCompletedPasswordChange(data) &&
              'permissions' in data &&
@@ -116,6 +178,7 @@ service cloud.firestore {
 
     function checkSubAdminPermData(data, permKey) {
       return data.isActive == true &&
+             isNotSuperseded(data) &&
              data.role == 'SUB_ADMIN' &&
              hasCompletedPasswordChange(data) &&
              'permissions' in data &&
@@ -190,6 +253,49 @@ service cloud.firestore {
       return isPermanentOwner() || hasActiveMemberDoc() || isInvitedActiveAdmin();
     }
 
+    // Immutable server-verified linkedEntityId continuity helpers (preserve historical records across password recovery)
+    function checkRoleAndLinkedEntity(data, role, entityId) {
+      return data.isActive == true &&
+             isNotSuperseded(data) &&
+             data.role == role &&
+             hasCompletedPasswordChange(data) &&
+             'linkedEntityId' in data &&
+             data.linkedEntityId is string &&
+             data.linkedEntityId.size() >= 1 &&
+             data.linkedEntityId == entityId;
+    }
+
+    function checkAnyRoleAndLinkedEntity(data, roles, entityId) {
+      return data.isActive == true &&
+             isNotSuperseded(data) &&
+             data.role in roles &&
+             hasCompletedPasswordChange(data) &&
+             'linkedEntityId' in data &&
+             data.linkedEntityId is string &&
+             data.linkedEntityId.size() >= 1 &&
+             data.linkedEntityId == entityId;
+    }
+
+    function hasActiveRoleAndEntity(role, entityId) {
+      let p = memberPath(request.auth.uid);
+      return isSignedIn() &&
+             !tokenRequiresPasswordChange() &&
+             entityId is string &&
+             entityId.size() >= 1 &&
+             exists(p) &&
+             checkRoleAndLinkedEntity(get(p).data, role, entityId);
+    }
+
+    function hasAnyActiveRoleAndEntity(roles, entityId) {
+      let p = memberPath(request.auth.uid);
+      return isSignedIn() &&
+             !tokenRequiresPasswordChange() &&
+             entityId is string &&
+             entityId.size() >= 1 &&
+             exists(p) &&
+             checkAnyRoleAndLinkedEntity(get(p).data, roles, entityId);
+    }
+
     function adminHasPermission(permKey) {
       return isSignedIn() &&
              !tokenRequiresPasswordChange() &&
@@ -208,11 +314,10 @@ service cloud.firestore {
       return isAdminOrOwner();
     }
 
+    // Phase 7 (M2): Direct legacy member creation is restricted strictly to OWNER and ADMIN.
+    // SUB_ADMIN may create STUDENT accounts ONLY via the Spark invitation workflow.
     function canCreateMemberRole(targetRole) {
-      return targetRole != 'OWNER' && (
-        isAdminOrOwner() ||
-        (targetRole in ['TEACHER', 'STAFF', 'STUDENT'] && isSubAdmin())
-      );
+      return targetRole != 'OWNER' && isAdminOrOwner();
     }
 
     function hasPermEnabled(perms, key) {
@@ -303,19 +408,681 @@ service cloud.firestore {
 
     function isValidMember(data) {
       return data.keys().hasAll(['uid', 'role', 'isActive', 'email', 'displayName', 'createdByUid', 'createdAt']) &&
-             data.keys().hasOnly(['uid', 'role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['uid', 'role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityType', 'linkedEntityId', 'permissions', 'mustChangePassword', 'invitationToken', 'accountStatus', 'recoveredFromUid', 'supersededByUid', 'createdByUid', 'createdAt', 'updatedAt']) &&
              data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
              data.role in ['OWNER', 'ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
              data.isActive is bool &&
              data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
              isOptionalString(data, 'portalUserId', 80) &&
              data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             (!('linkedEntityType' in data) || data.linkedEntityType == null || data.linkedEntityType in ['EMPLOYEE', 'STUDENT']) &&
              isOptionalString(data, 'linkedEntityId', 80) &&
              (!('permissions' in data) || data.permissions == null || isValidPermissionsMap(data.permissions)) &&
              (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
+             isOptionalString(data, 'invitationToken', 128) &&
+             (!('accountStatus' in data) || data.accountStatus == null || data.accountStatus in ['ACTIVE', 'INACTIVE', 'SUPERSEDED']) &&
+             isOptionalString(data, 'recoveredFromUid', 128) &&
+             isOptionalString(data, 'supersededByUid', 128) &&
              data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
              isValidTimestamp(data.createdAt) &&
              isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isUnlinkedEmployee(emp) {
+      return !('authUid' in emp) || emp.authUid == null || emp.authUid == '';
+    }
+
+    function isUnlinkedStudent(stu) {
+      return !('portalAuthUid' in stu) || stu.portalAuthUid == null || stu.portalAuthUid == '';
+    }
+
+    function isValidInviteLinkedEntity(data) {
+      return ((!('linkedEntityType' in data) || data.linkedEntityType == null) &&
+              (!('linkedEntityId' in data) || data.linkedEntityId == null || data.linkedEntityId == '')) ||
+             (data.linkedEntityType == 'EMPLOYEE' &&
+              data.role in ['SUB_ADMIN', 'TEACHER', 'STAFF'] &&
+              'linkedEntityId' in data && data.linkedEntityId is string &&
+              isValidId(data.linkedEntityId)) ||
+             (data.linkedEntityType == 'STUDENT' &&
+              data.role == 'STUDENT' &&
+              'linkedEntityId' in data && data.linkedEntityId is string &&
+              isValidId(data.linkedEntityId));
+    }
+
+    function isAllowedAssignedPermissionsFast(targetRole, data, adminOrOwner) {
+      return (targetRole in ['TEACHER', 'STAFF', 'STUDENT'] &&
+              (!('permissions' in data) || data.permissions == null)) ||
+             (targetRole == 'SUB_ADMIN' &&
+              (!('permissions' in data) || data.permissions == null ||
+               (!hasPermEnabled(data.permissions, 'canCreateAdmins') &&
+                !hasPermEnabled(data.permissions, 'canCreateSubAdmins')))) ||
+             (targetRole == 'ADMIN' &&
+              (!('permissions' in data) || data.permissions == null || adminOrOwner));
+    }
+
+    function isValidAccountInvitation(data, token) {
+      return isValidInviteToken(token) &&
+             data.keys().hasAll(['token', 'inviteType', 'status', 'portalUserId', 'authEmail', 'displayName', 'role', 'createdByUid', 'createdByRole', 'createdAt', 'expiresAt', 'updatedAt']) &&
+             data.keys().hasOnly(['token', 'inviteType', 'status', 'portalUserId', 'authEmail', 'displayName', 'role', 'permissions', 'linkedEntityType', 'linkedEntityId', 'targetPreviousUid', 'createdByUid', 'createdByRole', 'createdAt', 'expiresAt', 'claimedByUid', 'claimedAt', 'revokedByUid', 'revokedAt', 'updatedAt']) &&
+             data.token == token &&
+             data.inviteType in ['NEW_ACCOUNT', 'RECOVERY'] &&
+             isValidPortalUserId(data.portalUserId) &&
+             isValidSyntheticAuthEmail(data.authEmail, data.portalUserId) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.role in ['ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+             (!('permissions' in data) || data.permissions == null || isValidPermissionsMap(data.permissions)) &&
+             isValidInviteLinkedEntity(data) &&
+             isOptionalString(data, 'targetPreviousUid', 128) &&
+             isValidTimestamp(data.createdAt) &&
+             data.expiresAt is timestamp &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUsernameReservation(data, portalUserId) {
+      return isValidPortalUserId(portalUserId) &&
+             data.keys().hasAll(['portalUserId', 'status', 'role', 'invitationToken', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.keys().hasOnly(['portalUserId', 'status', 'role', 'invitationToken', 'uid', 'previousUid', 'activeAuthEmail', 'pendingRecoveryToken', 'linkedEntityType', 'linkedEntityId', 'createdByUid', 'createdAt', 'claimedAt', 'updatedAt']) &&
+             data.portalUserId == portalUserId &&
+             data.status in ['RESERVED', 'CLAIMED'] &&
+             data.role in ['ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+             isValidInviteToken(data.invitationToken) &&
+             isOptionalString(data, 'uid', 128) &&
+             isOptionalString(data, 'previousUid', 128) &&
+             (!('activeAuthEmail' in data) || data.activeAuthEmail == null || isValidSyntheticAuthEmail(data.activeAuthEmail, portalUserId)) &&
+             (!('pendingRecoveryToken' in data) || data.pendingRecoveryToken == null || isValidInviteToken(data.pendingRecoveryToken)) &&
+             (!('linkedEntityType' in data) || data.linkedEntityType == null || data.linkedEntityType in ['EMPLOYEE', 'STUDENT']) &&
+             isOptionalString(data, 'linkedEntityId', 80) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'claimedAt') &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidLoginDirectory(data, portalUserId) {
+      return isValidPortalUserId(portalUserId) &&
+             data.keys().hasAll(['portalUserId', 'authEmail', 'status', 'updatedAt']) &&
+             data.keys().hasOnly(['portalUserId', 'authEmail', 'status', 'updatedAt']) &&
+             data.portalUserId == portalUserId &&
+             isValidSyntheticAuthEmail(data.authEmail, portalUserId) &&
+             data.status in ['ACTIVE', 'INACTIVE'] &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isLegacyBackfillSentinel(token) {
+      return token == 'LEGACY_MIGRATION_BACKFILL_RESERVATION';
+    }
+
+    function matchesRecoveryTargetMember(invData, target) {
+      return !isProtectedOwnerMemberDoc(target) &&
+             isNotSuperseded(target) &&
+             target.role == invData.role &&
+             'portalUserId' in target && target.portalUserId is string &&
+             target.portalUserId.lower() == invData.portalUserId &&
+             target.email != invData.authEmail &&
+             checkInvitePermissionsMatch(invData, target) &&
+             (((!('linkedEntityType' in invData) || invData.linkedEntityType == null) &&
+               (!('linkedEntityId' in target) || target.linkedEntityId == null || target.linkedEntityId == '')) ||
+              (('linkedEntityType' in invData && invData.linkedEntityType != null) &&
+               'linkedEntityId' in target && target.linkedEntityId == invData.linkedEntityId));
+    }
+
+    function checkReservedAfter(resAfter, token) {
+      return resAfter.invitationToken == token && resAfter.status == 'RESERVED';
+    }
+
+    function checkRecoveryReservationAfter(resAfter, targetUid, token) {
+      return resAfter.status == 'CLAIMED' &&
+             resAfter.uid == targetUid &&
+             resAfter.pendingRecoveryToken == token;
+    }
+
+    function checkUnlinkedEmployeeById(empId) {
+      let empPath = employeePath(empId);
+      return exists(empPath) && isUnlinkedEmployee(get(empPath).data);
+    }
+
+    function checkUnlinkedStudentById(stuId) {
+      let stuPath = studentPath(stuId);
+      return (exists(stuPath) && isUnlinkedStudent(get(stuPath).data)) ||
+             (existsAfter(stuPath) && isUnlinkedStudent(getAfter(stuPath).data));
+    }
+
+    function checkLinkedEntityUnlinked(data) {
+      let hasLink = 'linkedEntityType' in data && data.linkedEntityType != null;
+      return !hasLink || (
+        data.linkedEntityType == 'EMPLOYEE'
+          ? checkUnlinkedEmployeeById(data.linkedEntityId)
+          : (data.linkedEntityType == 'STUDENT' && checkUnlinkedStudentById(data.linkedEntityId))
+      );
+    }
+
+    function canAdminCreateAccountInvitation(data, token) {
+      let resPath = usernameReservationPath(data.portalUserId);
+      return isAllowedAssignedPermissionsFast(data.role, data, true) && (
+        data.inviteType == 'NEW_ACCOUNT'
+          ? ((!('targetPreviousUid' in data) || data.targetPreviousUid == null) &&
+             !exists(resPath) &&
+             existsAfter(resPath) &&
+             checkReservedAfter(getAfter(resPath).data, token) &&
+             checkLinkedEntityUnlinked(data))
+          : (data.inviteType == 'RECOVERY' &&
+             canCreateRecoveryInvite(data, token, resPath))
+      );
+    }
+
+    // Phase 10 (L2): Single get(memberPath) for SUB_ADMIN invite creation (avoids duplicate member lookup).
+    function checkSubAdminCreateInviteWithMember(member, data, token) {
+      let resPath = usernameReservationPath(data.portalUserId);
+      let hasLink = 'linkedEntityType' in data && data.linkedEntityType != null;
+      return checkActiveRoleData(member, 'SUB_ADMIN') &&
+             data.inviteType == 'NEW_ACCOUNT' &&
+             data.role == 'STUDENT' &&
+             (!('permissions' in data) || data.permissions == null) &&
+             (!('targetPreviousUid' in data) || data.targetPreviousUid == null) &&
+             !exists(resPath) &&
+             existsAfter(resPath) &&
+             checkReservedAfter(getAfter(resPath).data, token) &&
+             (!hasLink ||
+              (data.linkedEntityType == 'STUDENT' &&
+               'permissions' in member &&
+               member.permissions is map &&
+               'canCreateStudents' in member.permissions &&
+               member.permissions.canCreateStudents == true &&
+               checkUnlinkedStudentById(data.linkedEntityId)));
+    }
+
+    function canSubAdminCreateAccountInvitation(data, token) {
+      let mPath = memberPath(request.auth.uid);
+      return !tokenRequiresPasswordChange() &&
+             exists(mPath) &&
+             checkSubAdminCreateInviteWithMember(get(mPath).data, data, token);
+    }
+
+    function checkRecoveryTargetExistsAndMatches(data) {
+      let targetPath = memberPath(data.targetPreviousUid);
+      return exists(targetPath) &&
+             matchesRecoveryTargetMember(data, get(targetPath).data);
+    }
+
+    function canCreateRecoveryInvite(data, token, resPath) {
+      return 'targetPreviousUid' in data &&
+             data.targetPreviousUid is string &&
+             data.targetPreviousUid.size() >= 1 &&
+             data.targetPreviousUid != request.auth.uid &&
+             checkRecoveryTargetExistsAndMatches(data) &&
+             existsAfter(resPath) &&
+             checkRecoveryReservationAfter(getAfter(resPath).data, data.targetPreviousUid, token);
+    }
+
+    function canCreateAccountInvitation(token) {
+      let data = request.resource.data;
+      return isSignedIn() &&
+             !isLegacyBackfillSentinel(token) &&
+             isValidAccountInvitation(data, token) &&
+             data.status == 'PENDING' &&
+             data.createdByUid == request.auth.uid &&
+             data.expiresAt > request.time &&
+             data.expiresAt <= request.time + duration.value(73, 'h') &&
+             (!('claimedByUid' in data) || data.claimedByUid == null) &&
+             (!('claimedAt' in data) || data.claimedAt == null) &&
+             (!('revokedByUid' in data) || data.revokedByUid == null) &&
+             (!('revokedAt' in data) || data.revokedAt == null) && (
+               data.createdByRole == 'SUB_ADMIN'
+                 ? canSubAdminCreateAccountInvitation(data, token)
+                 : (data.createdByRole in ['OWNER', 'ADMIN'] && isAdminOrOwner() && canAdminCreateAccountInvitation(data, token))
+             );
+    }
+
+    function canUpdateAccountInvitation(token) {
+      let data = request.resource.data;
+      let prev = resource.data;
+      let uid = request.auth.uid;
+      return isSignedIn() &&
+             isValidInviteToken(token) &&
+             prev.status == 'PENDING' && (
+               data.status == 'CLAIMED'
+                 ? (prev.expiresAt > request.time &&
+                    authEmailLower() == prev.authEmail &&
+                    data.diff(prev).affectedKeys().hasOnly(['status', 'claimedByUid', 'claimedAt', 'updatedAt']) &&
+                    data.claimedByUid == uid &&
+                    isValidTimestamp(data.claimedAt) &&
+                    isValidTimestamp(data.updatedAt) &&
+                    existsAfter(memberPath(uid)) &&
+                    getAfter(memberPath(uid)).data.invitationToken == token)
+                 : (data.status == 'REVOKED' &&
+                    data.diff(prev).affectedKeys().hasOnly(['status', 'revokedByUid', 'revokedAt', 'updatedAt']) &&
+                    data.revokedByUid == uid &&
+                    isValidTimestamp(data.revokedAt) &&
+                    isValidTimestamp(data.updatedAt) &&
+                    (isAdminOrOwner() ||
+                     (isSubAdmin() &&
+                      prev.createdByUid == uid &&
+                      prev.inviteType == 'NEW_ACCOUNT' &&
+                      prev.role == 'STUDENT')) &&
+                    ((prev.inviteType == 'NEW_ACCOUNT' &&
+                      !existsAfter(usernameReservationPath(prev.portalUserId))) ||
+                     (prev.inviteType == 'RECOVERY' &&
+                      getAfter(usernameReservationPath(prev.portalUserId)).data.pendingRecoveryToken == null)))
+             );
+    }
+
+    function checkNewReservationInviteAfter(invAfter, portalUserId, role) {
+      return invAfter.inviteType == 'NEW_ACCOUNT' &&
+             invAfter.portalUserId == portalUserId &&
+             invAfter.role == role;
+    }
+
+    function checkRecoveryBackfillInviteAfter(invAfter, portalUserId, targetUid) {
+      return invAfter.inviteType == 'RECOVERY' &&
+             invAfter.portalUserId == portalUserId &&
+             invAfter.targetPreviousUid == targetUid;
+    }
+
+    function checkLegacyBackfillMemberMatch(member, portalUserId, role) {
+      return !isProtectedOwnerMemberDoc(member) &&
+             member.role == role &&
+             member.role in ['ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+             'portalUserId' in member &&
+             member.portalUserId is string &&
+             member.portalUserId.lower() == portalUserId;
+    }
+
+    // Permanent OWNER-only idempotent legacy reservation backfill:
+    // - Only create (never overwrites existing RESERVED/CLAIMED reservation).
+    // - Requires no existing login_directory entry for portalUserId.
+    // - Authoritative role & normalized username must match existing non-Owner members/{uid}.
+    function checkLegacyBackfillMemberByUid(targetUid, portalUserId, role) {
+      let targetPath = memberPath(targetUid);
+      return exists(targetPath) &&
+             checkLegacyBackfillMemberMatch(get(targetPath).data, portalUserId, role);
+    }
+
+    function isValidLegacyBackfillReservation(data, portalUserId) {
+      return isPermanentOwner() &&
+             data.status == 'CLAIMED' &&
+             isLegacyBackfillSentinel(data.invitationToken) &&
+             'uid' in data && data.uid is string && data.uid.size() >= 1 &&
+             (!('previousUid' in data) || data.previousUid == null) &&
+             (!('activeAuthEmail' in data) || data.activeAuthEmail == null) &&
+             (!('pendingRecoveryToken' in data) || data.pendingRecoveryToken == null) &&
+             isValidTimestamp(data.claimedAt) &&
+             !exists(loginDirectoryPath(portalUserId)) &&
+             checkLegacyBackfillMemberByUid(data.uid, portalUserId, data.role);
+    }
+
+    // Phase 10 (L2): Single-lookup creator role check for RESERVED usernames (eliminates duplicate
+    // memberPath get() for SUB_ADMIN and skips unrelated CLAIMED/backfill branches via ternary).
+    function checkReservedUsernameCreatorMember(member, role) {
+      return (role in ['ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+              checkAnyActiveRoleData(member, ['OWNER', 'ADMIN'])) ||
+             (role == 'STUDENT' && checkActiveRoleData(member, 'SUB_ADMIN'));
+    }
+
+    function canCreateReservedUsernameRole(role) {
+      let mPath = memberPath(request.auth.uid);
+      return !tokenRequiresPasswordChange() && (
+        (role in ['ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] && isPermanentOwner()) ||
+        (exists(mPath) && checkReservedUsernameCreatorMember(get(mPath).data, role)) ||
+        (role in ['ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] && isInvitedActiveAdmin())
+      );
+    }
+
+    function checkNewReservationInviteExists(token, portalUserId, role) {
+      let invPath = invitationPath(token);
+      return existsAfter(invPath) &&
+             checkNewReservationInviteAfter(getAfter(invPath).data, portalUserId, role);
+    }
+
+    function checkRecoveryReservationInviteExists(token, portalUserId, targetUid) {
+      let invPath = invitationPath(token);
+      return existsAfter(invPath) &&
+             checkRecoveryBackfillInviteAfter(getAfter(invPath).data, portalUserId, targetUid);
+    }
+
+    function canCreateUsernameReservation(portalUserId) {
+      let data = request.resource.data;
+      return isSignedIn() &&
+             isValidUsernameReservation(data, portalUserId) &&
+             data.createdByUid == request.auth.uid && (
+               data.status == 'RESERVED'
+                 ? (!isLegacyBackfillSentinel(data.invitationToken) &&
+                    (!('uid' in data) || data.uid == null) &&
+                    (!('activeAuthEmail' in data) || data.activeAuthEmail == null) &&
+                    (!('pendingRecoveryToken' in data) || data.pendingRecoveryToken == null) &&
+                    canCreateReservedUsernameRole(data.role) &&
+                    checkNewReservationInviteExists(data.invitationToken, portalUserId, data.role))
+                 : (data.status == 'CLAIMED' && (
+                      isLegacyBackfillSentinel(data.invitationToken)
+                        ? isValidLegacyBackfillReservation(data, portalUserId)
+                        : (isAdminOrOwner() &&
+                           'uid' in data && data.uid is string && data.uid.size() >= 1 &&
+                           'pendingRecoveryToken' in data && data.pendingRecoveryToken is string &&
+                           !isLegacyBackfillSentinel(data.pendingRecoveryToken) &&
+                           data.invitationToken == data.pendingRecoveryToken &&
+                           checkRecoveryReservationInviteExists(data.pendingRecoveryToken, portalUserId, data.uid))
+                    ))
+             );
+    }
+
+    function checkResClaimInvite(inv, invAfter, authEmail, uid, requireRecovery) {
+      return (!requireRecovery || inv.inviteType == 'RECOVERY') &&
+             inv.authEmail == authEmail &&
+             invAfter.status == 'CLAIMED' &&
+             invAfter.claimedByUid == uid;
+    }
+
+    function checkResAttachRecoveryInvite(invAfter, portalUserId, existingUid) {
+      return invAfter.inviteType == 'RECOVERY' &&
+             invAfter.portalUserId == portalUserId &&
+             invAfter.targetPreviousUid == existingUid;
+    }
+
+    function canUpdateUsernameReservation(portalUserId) {
+      let data = request.resource.data;
+      let prev = resource.data;
+      let uid = request.auth.uid;
+      return isSignedIn() &&
+             isValidPortalUserId(portalUserId) &&
+             data.portalUserId == prev.portalUserId &&
+             data.role == prev.role &&
+             data.createdByUid == prev.createdByUid &&
+             data.createdAt == prev.createdAt && (
+               (prev.status == 'RESERVED' &&
+                data.status == 'CLAIMED' &&
+                data.uid == uid &&
+                data.diff(prev).affectedKeys().hasOnly(['status', 'uid', 'activeAuthEmail', 'claimedAt', 'updatedAt']) &&
+                isValidSyntheticAuthEmail(data.activeAuthEmail, portalUserId) &&
+                isValidTimestamp(data.claimedAt) &&
+                isValidTimestamp(data.updatedAt) &&
+                checkResClaimInvite(
+                  get(invitationPath(prev.invitationToken)).data,
+                  getAfter(invitationPath(prev.invitationToken)).data,
+                  data.activeAuthEmail,
+                  uid,
+                  false
+                )) ||
+               (prev.status == 'CLAIMED' &&
+                'pendingRecoveryToken' in prev &&
+                prev.pendingRecoveryToken is string &&
+                isValidInviteToken(prev.pendingRecoveryToken) &&
+                data.uid == uid &&
+                data.previousUid == prev.uid &&
+                data.invitationToken == prev.pendingRecoveryToken &&
+                data.pendingRecoveryToken == null &&
+                data.diff(prev).affectedKeys().hasOnly(['uid', 'previousUid', 'activeAuthEmail', 'invitationToken', 'pendingRecoveryToken', 'claimedAt', 'updatedAt']) &&
+                isValidSyntheticAuthEmail(data.activeAuthEmail, portalUserId) &&
+                isValidTimestamp(data.claimedAt) &&
+                isValidTimestamp(data.updatedAt) &&
+                checkResClaimInvite(
+                  get(invitationPath(prev.pendingRecoveryToken)).data,
+                  getAfter(invitationPath(prev.pendingRecoveryToken)).data,
+                  data.activeAuthEmail,
+                  uid,
+                  true
+                )) ||
+               (prev.status == 'CLAIMED' &&
+                isAdminOrOwner() &&
+                data.diff(prev).affectedKeys().hasOnly(['pendingRecoveryToken', 'updatedAt']) &&
+                isValidTimestamp(data.updatedAt) &&
+                ((data.pendingRecoveryToken == null &&
+                  'pendingRecoveryToken' in prev &&
+                  prev.pendingRecoveryToken is string &&
+                  getAfter(invitationPath(prev.pendingRecoveryToken)).data.status == 'REVOKED') ||
+                 ((!('pendingRecoveryToken' in prev) || prev.pendingRecoveryToken == null) &&
+                  isValidInviteToken(data.pendingRecoveryToken) &&
+                  checkResAttachRecoveryInvite(getAfter(invitationPath(data.pendingRecoveryToken)).data, portalUserId, prev.uid))))
+             );
+    }
+
+    function canDeleteUsernameReservation(portalUserId) {
+      let prev = resource.data;
+      return isSignedIn() && isValidPortalUserId(portalUserId) && (
+        (prev.status == 'RESERVED' &&
+         (!('uid' in prev) || prev.uid == null) &&
+         (isAdminOrOwner() || (isSubAdmin() && prev.createdByUid == request.auth.uid)) &&
+         exists(invitationPath(prev.invitationToken)) &&
+         (getAfter(invitationPath(prev.invitationToken)).data.status == 'REVOKED' ||
+          get(invitationPath(prev.invitationToken)).data.expiresAt <= request.time)) ||
+        (prev.status == 'CLAIMED' &&
+         isAdminOrOwner() &&
+         'uid' in prev && prev.uid is string &&
+         !existsAfter(memberPath(prev.uid)))
+      );
+    }
+
+    function checkSupersededMemberAfter(oldAfter) {
+      return oldAfter.isActive == false &&
+             oldAfter.accountStatus == 'SUPERSEDED' &&
+             oldAfter.supersededByUid == request.auth.uid;
+    }
+
+    function isValidInviteActivationEntityLink(memberData, inv) {
+      return ((!('linkedEntityType' in inv) || inv.linkedEntityType == null) &&
+              (!('linkedEntityId' in memberData) || memberData.linkedEntityId == null || memberData.linkedEntityId == '')) ||
+             (inv.linkedEntityType == 'EMPLOYEE' &&
+              memberData.linkedEntityType == 'EMPLOYEE' &&
+              memberData.linkedEntityId == inv.linkedEntityId &&
+              getAfter(employeePath(inv.linkedEntityId)).data.authUid == request.auth.uid) ||
+             (inv.linkedEntityType == 'STUDENT' &&
+              memberData.linkedEntityType == 'STUDENT' &&
+              memberData.linkedEntityId == inv.linkedEntityId &&
+              getAfter(studentPath(inv.linkedEntityId)).data.portalAuthUid == request.auth.uid);
+    }
+
+    function isValidInviteActivationRecovery(memberData, inv) {
+      return (inv.inviteType == 'NEW_ACCOUNT' &&
+              (!('recoveredFromUid' in memberData) || memberData.recoveredFromUid == null)) ||
+             (inv.inviteType == 'RECOVERY' &&
+              'recoveredFromUid' in memberData &&
+              memberData.recoveredFromUid == inv.targetPreviousUid &&
+              checkSupersededMemberAfter(getAfter(memberPath(inv.targetPreviousUid)).data));
+    }
+
+    function checkActivationResAndDirAfter(resAfter, dirAfter, authEmail) {
+      return resAfter.status == 'CLAIMED' &&
+             resAfter.uid == request.auth.uid &&
+             dirAfter.authEmail == authEmail &&
+             dirAfter.status == 'ACTIVE';
+    }
+
+    function isValidInviteActivationMember(memberData, inv, invAfter) {
+      return inv.status == 'PENDING' &&
+             inv.expiresAt > request.time &&
+             invAfter.status == 'CLAIMED' &&
+             invAfter.claimedByUid == request.auth.uid &&
+             authEmailLower() == inv.authEmail &&
+             memberData.role == inv.role &&
+             memberData.role != 'OWNER' &&
+             memberData.portalUserId == inv.portalUserId &&
+             memberData.email == inv.authEmail &&
+             memberData.displayName == inv.displayName &&
+             memberData.createdByUid == inv.createdByUid &&
+             memberData.isActive == true &&
+             (!('mustChangePassword' in memberData) || memberData.mustChangePassword == false) &&
+             (!('accountStatus' in memberData) || memberData.accountStatus == 'ACTIVE') &&
+             checkInvitePermissionsMatch(inv, memberData) &&
+             checkActivationResAndDirAfter(
+               getAfter(usernameReservationPath(inv.portalUserId)).data,
+               getAfter(loginDirectoryPath(inv.portalUserId)).data,
+               inv.authEmail
+             ) &&
+             isValidInviteActivationEntityLink(memberData, inv) &&
+             isValidInviteActivationRecovery(memberData, inv);
+    }
+
+    function checkRecoverySupersedeInvite(oldUid, inv, invAfter) {
+      return inv.inviteType == 'RECOVERY' &&
+             inv.targetPreviousUid == oldUid &&
+             invAfter.status == 'CLAIMED' &&
+             invAfter.claimedByUid == request.auth.uid;
+    }
+
+    function isValidRecoverySupersede(oldUid, newMember) {
+      return 'recoveredFromUid' in newMember &&
+             newMember.recoveredFromUid == oldUid &&
+             'invitationToken' in newMember &&
+             isValidInviteToken(newMember.invitationToken) &&
+             checkRecoverySupersedeInvite(
+               oldUid,
+               get(invitationPath(newMember.invitationToken)).data,
+               getAfter(invitationPath(newMember.invitationToken)).data
+             );
+    }
+
+    function isValidEmployeeInviteLink(employeeId, existingEmp, memberAfter) {
+      return 'linkedEntityId' in memberAfter &&
+             memberAfter.linkedEntityId == employeeId &&
+             'invitationToken' in memberAfter &&
+             isValidInviteToken(memberAfter.invitationToken) &&
+             checkEmployeeInviteMatch(
+               employeeId,
+               existingEmp,
+               get(invitationPath(memberAfter.invitationToken)).data,
+               getAfter(invitationPath(memberAfter.invitationToken)).data
+             );
+    }
+
+    function checkEmployeeInviteMatch(employeeId, existingEmp, inv, invAfter) {
+      return inv.linkedEntityType == 'EMPLOYEE' &&
+             inv.linkedEntityId == employeeId &&
+             invAfter.status == 'CLAIMED' &&
+             invAfter.claimedByUid == request.auth.uid &&
+             ((inv.inviteType == 'NEW_ACCOUNT' && isUnlinkedEmployee(existingEmp)) ||
+              (inv.inviteType == 'RECOVERY' && 'authUid' in existingEmp && existingEmp.authUid == inv.targetPreviousUid));
+    }
+
+    function checkStudentInviteByToken(studentId, existingStu, incomingStu, token) {
+      let invPath = invitationPath(token);
+      return checkStudentInviteMatch(
+        studentId,
+        existingStu,
+        incomingStu,
+        get(invPath).data,
+        getAfter(invPath).data
+      );
+    }
+
+    function isValidStudentInviteLink(studentId, existingStu, incomingStu, memberAfter) {
+      return 'linkedEntityId' in memberAfter &&
+             memberAfter.linkedEntityId == studentId &&
+             'invitationToken' in memberAfter &&
+             isValidInviteToken(memberAfter.invitationToken) &&
+             checkStudentInviteByToken(studentId, existingStu, incomingStu, memberAfter.invitationToken);
+    }
+
+    function checkStudentInviteMatch(studentId, existingStu, incomingStu, inv, invAfter) {
+      return inv.linkedEntityType == 'STUDENT' &&
+             inv.linkedEntityId == studentId &&
+             incomingStu.portalUserId == inv.portalUserId &&
+             invAfter.status == 'CLAIMED' &&
+             invAfter.claimedByUid == request.auth.uid &&
+             ((inv.inviteType == 'NEW_ACCOUNT' && isUnlinkedStudent(existingStu)) ||
+              (inv.inviteType == 'RECOVERY' && 'portalAuthUid' in existingStu && existingStu.portalAuthUid == inv.targetPreviousUid));
+    }
+
+    function checkLoginDirInviteAfter(invAfter) {
+      return invAfter.status == 'CLAIMED' && invAfter.claimedByUid == request.auth.uid;
+    }
+
+    function isValidLoginDirWriteViaInvite(dirData, memberAfter, requireRecovery) {
+      return memberAfter.portalUserId == dirData.portalUserId &&
+             memberAfter.email == dirData.authEmail &&
+             'invitationToken' in memberAfter &&
+             isValidInviteToken(memberAfter.invitationToken) &&
+             checkLoginDirInviteAfter(getAfter(invitationPath(memberAfter.invitationToken)).data) &&
+             (!requireRecovery || get(invitationPath(memberAfter.invitationToken)).data.inviteType == 'RECOVERY');
+    }
+
+    function canCreateMemberDoc(memberUid) {
+      let data = request.resource.data;
+      let uid = request.auth.uid;
+      return isSignedIn() && isValidId(memberUid) &&
+             isValidMember(data) &&
+             isNormalizedPortalUserId(data) &&
+             data.uid == memberUid && (
+        ('invitationToken' in data && data.invitationToken != null)
+          // 1. Invited Spark user atomically claiming a single-use account_invitations/{token} (NEW_ACCOUNT or RECOVERY)
+          ? (memberUid == uid &&
+             data.invitationToken is string &&
+             isValidInviteToken(data.invitationToken) &&
+             exists(invitationPath(data.invitationToken)) &&
+             isValidInviteActivationMember(
+               data,
+               get(invitationPath(data.invitationToken)).data,
+               getAfter(invitationPath(data.invitationToken)).data
+             ))
+          : (
+            // 2. Permanent Owner bootstrapping their own single immutable OWNER document
+            (memberUid == uid &&
+             data.role == 'OWNER' &&
+             isPermanentOwner() &&
+             data.isActive == true &&
+             isPermanentOwnerEmail(data.email) &&
+             (!('portalUserId' in data) || data.portalUserId == null || isPermanentOwnerUsername(data.portalUserId)) &&
+             (!('permissions' in data) || data.permissions == null) &&
+             data.createdByUid == uid) ||
+            // 3. Invited Google Admin claiming their own ADMIN membership doc on first sign-in (inherits exact invite permissions)
+            (memberUid == uid &&
+             data.role == 'ADMIN' &&
+             data.createdByUid == uid &&
+             data.isActive == true &&
+             isInvitedActiveAdmin() &&
+             data.email.lower() == request.auth.token.email.lower() &&
+             !isPermanentOwnerEmail(data.email) &&
+             (!('portalUserId' in data) || !isPermanentOwnerUsername(data.portalUserId)) &&
+             matchesOwnInvitePermissions(data)) ||
+            // 4. Legacy direct member creation by authorized OWNER/ADMIN only (SUB_ADMIN must use Spark STUDENT invitations)
+            ('mustChangePassword' in data &&
+             data.mustChangePassword == true &&
+             data.role != 'OWNER' &&
+             data.createdByUid == uid &&
+             !isPermanentOwnerEmail(data.email) &&
+             (!('portalUserId' in data) || !isPermanentOwnerUsername(data.portalUserId)) &&
+             canCreateMemberRole(data.role) &&
+             isAllowedAssignedPermissions(data.role, data))
+          )
+      );
+    }
+
+    function canUpdateMemberDoc(memberUid) {
+      let data = request.resource.data;
+      let prev = resource.data;
+      let uid = request.auth.uid;
+      return isSignedIn() && isValidId(memberUid) &&
+             isValidMember(data) &&
+             data.uid == prev.uid &&
+             data.createdByUid == prev.createdByUid &&
+             data.createdAt == prev.createdAt && (
+        ('supersededByUid' in data && data.supersededByUid != null && uid != memberUid && data.isActive == false)
+          // 1. Atomic RECOVERY supersede: activating user marks their own previous non-superseded UID inactive & SUPERSEDED in the same batch
+          ? (isNotSuperseded(prev) &&
+             'accountStatus' in data && data.accountStatus == 'SUPERSEDED' &&
+             data.supersededByUid == uid &&
+             data.diff(prev).affectedKeys().hasOnly(['isActive', 'accountStatus', 'supersededByUid', 'updatedAt']) &&
+             !isProtectedOwnerMemberDoc(prev) &&
+             existsAfter(memberPath(uid)) &&
+             isValidRecoverySupersede(memberUid, getAfter(memberPath(uid)).data))
+          : (uid == memberUid && data.role == 'OWNER')
+            // 2. Permanent Owner updating only displayName, canonical portalUserId ('adminla000'), or updatedAt on their own protected record
+            ? (isProtectedOwnerMemberDoc(prev) &&
+               isPermanentOwner() &&
+               data.isActive == true &&
+               data.email == prev.email &&
+               (!('portalUserId' in data) || data.portalUserId == null || isPermanentOwnerUsername(data.portalUserId)) &&
+               data.diff(prev).affectedKeys().hasOnly(['displayName', 'portalUserId', 'updatedAt']))
+            // 3. Permanent Owner or Active Admin managing another non-Owner, non-SUPERSEDED member
+            //    (cannot self-modify, touch permanent OWNER, reactivate/edit SUPERSEDED members, or modify mustChangePassword)
+            : (data.role != 'OWNER' &&
+               !isProtectedOwnerMemberDoc(prev) &&
+               isNotSuperseded(prev) &&
+               isNotSuperseded(data) &&
+               data.diff(prev).affectedKeys().hasOnly(['role', 'isActive', 'accountStatus', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'updatedAt']) &&
+               !isPermanentOwnerEmail(data.email) &&
+               (!('portalUserId' in data) || !isPermanentOwnerUsername(data.portalUserId)) &&
+               (!('portalUserId' in data) || ('portalUserId' in prev && data.portalUserId == prev.portalUserId) || isNormalizedPortalUserId(data)) &&
+               (isPermanentOwner() || (uid != memberUid && hasActiveRole('ADMIN'))) &&
+               isAllowedAssignedPermissionsFast(data.role, data, true))
+      );
     }
 
     function isValidAdminInvite(data) {
@@ -385,11 +1152,14 @@ service cloud.firestore {
              data.totalFees is number && data.totalFees >= 0 &&
              data.paidFees is number && data.paidFees >= 0 &&
              data.pendingFees is number && data.pendingFees >= 0 &&
-             data.installmentCount is int && data.installmentCount >= 1 && data.installmentCount <= 60 &&
+             data.installmentCount is int && data.installmentCount >= 1 && data.installmentCount <= 24 &&
+             (!(data.paymentPlan in ['ONE-TIME', 'YEARLY']) || data.installmentCount == 1) &&
+             (!('initialScheduleSyncedCount' in data) || data.initialScheduleSyncedCount == null || (data.initialScheduleSyncedCount is int && data.initialScheduleSyncedCount >= 0 && data.initialScheduleSyncedCount <= 24)) &&
              data.assignedTeacherId is string && data.assignedTeacherId.size() >= 1 && data.assignedTeacherId.size() <= 80 &&
              isOptionalString(data, 'assignedTeacherUid', 128) &&
              data.portalUserId is string && data.portalUserId.size() >= 1 && data.portalUserId.size() <= 80 &&
              isOptionalString(data, 'portalAuthUid', 128) &&
+             isOptionalString(data, 'createdByUid', 128) &&
              data.status in ['ACTIVE', 'INACTIVE', 'COMPLETED'] &&
              isValidTimestamp(data.createdAt) &&
              isOptionalTimestamp(data, 'updatedAt');
@@ -446,6 +1216,7 @@ service cloud.firestore {
     function isValidFeePayment(data) {
       return data.receiptNo is string && data.receiptNo.size() >= 1 && data.receiptNo.size() <= 60 &&
              data.admissionNo is string && data.admissionNo.size() >= 1 && data.admissionNo.size() <= 60 &&
+             isOptionalString(data, 'studentDocId', 128) &&
              isOptionalString(data, 'studentAuthUid', 128) &&
              data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
              data.amount is number && data.amount > 0 &&
@@ -463,11 +1234,12 @@ service cloud.firestore {
 
     function isValidFeeInstallment(data) {
       return data.admissionNo is string && data.admissionNo.size() >= 1 && data.admissionNo.size() <= 60 &&
+             isOptionalString(data, 'studentDocId', 128) &&
              isOptionalString(data, 'studentAuthUid', 128) &&
              data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
              data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 120 &&
              data.monthName is string && data.monthName.size() >= 1 && data.monthName.size() <= 80 &&
-             data.installmentNumber is int && data.installmentNumber >= 1 && data.installmentNumber <= 60 &&
+             data.installmentNumber is int && data.installmentNumber >= 1 && data.installmentNumber <= 24 &&
              data.dueDate is string && data.dueDate.size() >= 1 && data.dueDate.size() <= 20 &&
              data.installmentAmount is number && data.installmentAmount >= 0 &&
              data.amountPaid is number && data.amountPaid >= 0 &&
@@ -478,6 +1250,235 @@ service cloud.firestore {
              isOptionalString(data, 'remarks', 300) &&
              isValidTimestamp(data.createdAt) &&
              isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    // Phase 7/8/12 (M3): Narrowly scoped create-only helpers for SUB_ADMIN initial student registration fees.
+    // Grants ZERO read/update/delete fee access. Pins deterministic installment doc IDs, enforces the
+    // student's actual installmentCount (ONE-TIME / YEARLY = 1, max 24), and supports server-verified monotonic
+    // initialScheduleSyncedCount checkpoints for restart-safe continuation resume.
+    function feeInstallmentPath(installmentId) {
+      return /databases/$(database)/documents/academy/main/fee_installments/$(installmentId);
+    }
+
+    function resolveFeeStudentDocId(data) {
+      return ('studentDocId' in data && data.studentDocId is string && data.studentDocId.size() >= 1)
+        ? data.studentDocId
+        : data.admissionNo;
+    }
+
+    function expectedInstallmentDocId(stuDocId, instNum) {
+      let prefix = stuDocId.size() > 100 ? stuDocId[0:100] : stuDocId;
+      return prefix + '_inst_' + string(instNum);
+    }
+
+    function studentAllowedInitialInstallmentMax(stu) {
+      return (stu.paymentPlan in ['ONE-TIME', 'YEARLY'])
+        ? 1
+        : (stu.installmentCount <= 24 ? stu.installmentCount : 24);
+    }
+
+    // Verifies up to 6 sequential deterministic installment docs exist after the current WriteBatch.
+    function installmentExistsAfterRange(stuDocId, fromInclusive, toInclusive) {
+      let p = (stuDocId.size() > 100 ? stuDocId[0:100] : stuDocId) + '_inst_';
+      return (toInclusive - fromInclusive) >= 0 &&
+             (toInclusive - fromInclusive) < 6 &&
+             (fromInclusive > toInclusive || existsAfter(feeInstallmentPath(p + string(fromInclusive)))) &&
+             (fromInclusive + 1 > toInclusive || existsAfter(feeInstallmentPath(p + string(fromInclusive + 1)))) &&
+             (fromInclusive + 2 > toInclusive || existsAfter(feeInstallmentPath(p + string(fromInclusive + 2)))) &&
+             (fromInclusive + 3 > toInclusive || existsAfter(feeInstallmentPath(p + string(fromInclusive + 3)))) &&
+             (fromInclusive + 4 > toInclusive || existsAfter(feeInstallmentPath(p + string(fromInclusive + 4)))) &&
+             (fromInclusive + 5 > toInclusive || existsAfter(feeInstallmentPath(p + string(fromInclusive + 5))));
+    }
+
+    // On create, initialScheduleSyncedCount must be omitted/null/0 (prevents spoofing and avoids
+    // mutual existsAfter cycles in Batch 1). Progress advances strictly via verified update.
+    function isValidInitialStudentCheckpointOnCreate(stuData) {
+      return !('initialScheduleSyncedCount' in stuData) ||
+             stuData.initialScheduleSyncedCount == null ||
+             stuData.initialScheduleSyncedCount == 0;
+    }
+
+    function canCreateStudentRecord() {
+      return isSignedIn() && !tokenRequiresPasswordChange() && (
+        isPermanentOwner() ||
+        (exists(memberPath(request.auth.uid)) &&
+         checkStudentCreatorMember(get(memberPath(request.auth.uid)).data)) ||
+        isInvitedActiveAdmin()
+      );
+    }
+
+    function checkStudentCreatorMember(member) {
+      return checkAnyActiveRoleData(member, ['OWNER', 'ADMIN']) ||
+             checkSubAdminPermData(member, 'canCreateStudents');
+    }
+
+    function checkCheckpointAdvancerMember(member, oldStu) {
+      return checkAnyActiveRoleData(member, ['OWNER', 'ADMIN']) || (
+        checkSubAdminPermData(member, 'canCreateStudents') &&
+        'createdByUid' in oldStu &&
+        oldStu.createdByUid == request.auth.uid &&
+        oldStu.createdAt >= request.time - duration.value(2, 'm')
+      );
+    }
+
+    function canAdvanceStudentInstallmentCheckpoint(oldStu) {
+      return !tokenRequiresPasswordChange() && (
+        isPermanentOwner() ||
+        (exists(memberPath(request.auth.uid)) &&
+         checkCheckpointAdvancerMember(get(memberPath(request.auth.uid)).data, oldStu)) ||
+        isInvitedActiveAdmin()
+      );
+    }
+
+    function isValidInstallmentCheckpointAdvance(studentId, oldStu, newStu) {
+      let maxInst = studentAllowedInitialInstallmentMax(oldStu);
+      let prevCount = ('initialScheduleSyncedCount' in oldStu && oldStu.initialScheduleSyncedCount is int)
+        ? oldStu.initialScheduleSyncedCount
+        : 0;
+      let nextCount = newStu.initialScheduleSyncedCount;
+      return nextCount is int &&
+             nextCount > prevCount &&
+             nextCount <= maxInst &&
+             installmentExistsAfterRange(studentId, prevCount + 1, nextCount);
+    }
+
+    function checkStudentEditorMember(member, oldStu, newStu) {
+      return checkAnyActiveRoleData(member, ['OWNER', 'ADMIN']) || (
+        checkSubAdminPermData(member, 'canEditStudents') &&
+        newStu.totalFees == oldStu.totalFees &&
+        newStu.paidFees == oldStu.paidFees &&
+        newStu.pendingFees == oldStu.pendingFees
+      );
+    }
+
+    function canEditStudentProfile(oldStu, newStu) {
+      return !tokenRequiresPasswordChange() && (
+        isPermanentOwner() ||
+        (exists(memberPath(request.auth.uid)) &&
+         checkStudentEditorMember(get(memberPath(request.auth.uid)).data, oldStu, newStu)) ||
+        isInvitedActiveAdmin()
+      );
+    }
+
+    function canSelfLinkStudentViaInvite(studentId, oldStu, newStu) {
+      let mPath = memberPath(request.auth.uid);
+      return isValidPortalUserId(newStu.portalUserId) &&
+             isOptionalTimestamp(newStu, 'updatedAt') &&
+             existsAfter(mPath) &&
+             isValidStudentInviteLink(studentId, oldStu, newStu, getAfter(mPath).data);
+    }
+
+    function canUpdateStudentProfileWithChanged(changed, oldStu, newStu) {
+      return changed.hasOnly(['name', 'contactNo', 'address', 'fatherName', 'motherName', 'studentPhotoUri', 'aadhaarCardUri', 'courseName', 'branchName', 'batchName', 'batchTiming', 'dateOfJoining', 'courseDuration', 'totalFees', 'paidFees', 'pendingFees', 'paymentPlan', 'installmentCount', 'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'portalUserId', 'portalAuthUid', 'nextDueDate', 'monthlyFeeAmount', 'status', 'updatedAt']) &&
+             canEditStudentProfile(oldStu, newStu) &&
+             isValidStudent(newStu);
+    }
+
+    // Phase 10 (L2): Single-diff dispatcher across checkpoint advance, invite self-link, and profile edit
+    // to reduce expression count while preserving all authorization, immutability, and schema guarantees.
+    function canUpdateStudentDoc(studentId) {
+      let oldStu = resource.data;
+      let newStu = request.resource.data;
+      let changed = newStu.diff(oldStu).affectedKeys();
+      return isSignedIn() && isValidId(studentId) &&
+             newStu.admissionNo == oldStu.admissionNo &&
+             newStu.createdAt == oldStu.createdAt && (
+               changed.hasAny(['initialScheduleSyncedCount'])
+                 ? (changed.hasOnly(['initialScheduleSyncedCount', 'updatedAt']) &&
+                    isOptionalTimestamp(newStu, 'updatedAt') &&
+                    isUnlinkedStudent(oldStu) &&
+                    oldStu.pendingFees > 0 &&
+                    canAdvanceStudentInstallmentCheckpoint(oldStu) &&
+                    isValidInstallmentCheckpointAdvance(studentId, oldStu, newStu))
+                 : ((changed.hasOnly(['portalAuthUid', 'portalUserId', 'updatedAt']) &&
+                     changed.hasAny(['portalAuthUid']) &&
+                     newStu.portalAuthUid == request.auth.uid &&
+                     canSelfLinkStudentViaInvite(studentId, oldStu, newStu)) ||
+                    canUpdateStudentProfileWithChanged(changed, oldStu, newStu))
+             );
+    }
+
+    function matchesSubAdminInitialFeePaymentStudent(data, stuAfter) {
+      return stuAfter.admissionNo == data.admissionNo &&
+             stuAfter.name == data.studentName &&
+             stuAfter.paidFees > 0 &&
+             data.amount == stuAfter.paidFees &&
+             data.paymentPlan == stuAfter.paymentPlan &&
+             (!('courseName' in data) || data.courseName == null || data.courseName == stuAfter.courseName) &&
+             isUnlinkedStudent(stuAfter) &&
+             'createdByUid' in stuAfter &&
+             stuAfter.createdByUid == request.auth.uid;
+    }
+
+    function canCreateFeePayment(paymentId, data) {
+      let stuDocId = resolveFeeStudentDocId(data);
+      let expectedReceipt = 'REC-INIT-' + (stuDocId.size() > 50 ? stuDocId[0:50] : stuDocId);
+      return isSignedIn() && !tokenRequiresPasswordChange() && (
+        isPermanentOwner() ||
+        (exists(memberPath(request.auth.uid)) &&
+         checkFeePaymentCreatorMember(get(memberPath(request.auth.uid)).data, paymentId, expectedReceipt, stuDocId, data)) ||
+        isInvitedActiveAdmin()
+      );
+    }
+
+    function checkFeePaymentCreatorMember(member, paymentId, expectedReceipt, stuDocId, data) {
+      return checkAnyActiveRoleData(member, ['OWNER', 'ADMIN']) || (
+        checkSubAdminPermData(member, 'canCreateStudents') &&
+        isValidId(stuDocId) &&
+        paymentId == expectedReceipt &&
+        data.receiptNo == expectedReceipt &&
+        (!('studentAuthUid' in data) || data.studentAuthUid == null || data.studentAuthUid == '') &&
+        !exists(studentPath(stuDocId)) &&
+        existsAfter(studentPath(stuDocId)) &&
+        matchesSubAdminInitialFeePaymentStudent(data, getAfter(studentPath(stuDocId)).data)
+      );
+    }
+
+    function matchesSubAdminInitialInstallmentStudent(installmentId, stuDocId, data, stu) {
+      let maxInst = studentAllowedInitialInstallmentMax(stu);
+      return stu.admissionNo == data.admissionNo &&
+             stu.name == data.studentName &&
+             stu.courseName == data.courseName &&
+             stu.pendingFees > 0 &&
+             data.installmentNumber >= 1 &&
+             data.installmentNumber <= maxInst &&
+             installmentId == expectedInstallmentDocId(stuDocId, data.installmentNumber) &&
+             data.installmentAmount >= 0 &&
+             data.installmentAmount <= stu.pendingFees &&
+             data.amountPaid == 0 &&
+             data.remainingAmount == data.installmentAmount &&
+             data.status == 'PENDING' &&
+             isUnlinkedStudent(stu) &&
+             'createdByUid' in stu &&
+             stu.createdByUid == request.auth.uid;
+    }
+
+    function canSubAdminCreateInitialInstallmentForStudent(installmentId, stuDocId, data) {
+      let stuPath = studentPath(stuDocId);
+      return exists(stuPath)
+        ? (get(stuPath).data.createdAt >= request.time - duration.value(2, 'm') &&
+           matchesSubAdminInitialInstallmentStudent(installmentId, stuDocId, data, get(stuPath).data))
+        : (existsAfter(stuPath) &&
+           matchesSubAdminInitialInstallmentStudent(installmentId, stuDocId, data, getAfter(stuPath).data));
+    }
+
+    function checkFeeInstallmentCreatorMember(member, installmentId, stuDocId, data) {
+      return checkAnyActiveRoleData(member, ['OWNER', 'ADMIN']) || (
+        checkSubAdminPermData(member, 'canCreateStudents') &&
+        isValidId(stuDocId) &&
+        (!('studentAuthUid' in data) || data.studentAuthUid == null || data.studentAuthUid == '') &&
+        canSubAdminCreateInitialInstallmentForStudent(installmentId, stuDocId, data)
+      );
+    }
+
+    function canCreateFeeInstallment(installmentId, data) {
+      let stuDocId = resolveFeeStudentDocId(data);
+      return isSignedIn() && !tokenRequiresPasswordChange() && (
+        isPermanentOwner() ||
+        (exists(memberPath(request.auth.uid)) &&
+         checkFeeInstallmentCreatorMember(get(memberPath(request.auth.uid)).data, installmentId, stuDocId, data)) ||
+        isInvitedActiveAdmin()
+      );
     }
 
     function isValidAppNotification(data) {
@@ -593,6 +1594,75 @@ service cloud.firestore {
                          canManageAdminInvites();
       }
 
+      // 3.1B Spark Single-Use Account Invitations (Token-only URL: /activate#t=RANDOM_SECRET_TOKEN)
+      // - OWNER & active ADMIN: create NEW_ACCOUNT invites for ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT,
+      //   plus RECOVERY invites for existing non-Owner members.
+      // - Active SUB_ADMIN: create NEW_ACCOUNT invites for STUDENT only (no EMPLOYEE link, no RECOVERY).
+      // - TEACHER, STAFF, STUDENT: denied all creation/listing.
+      // - Unauthenticated exact-document bearer-token get allowed ONLY for >=32-char PENDING unexpired tokens.
+      // - Unauthenticated list/queries are strictly forbidden.
+      match /account_invitations/{token} {
+        allow get: if isValidInviteToken(token) && (
+          isAdminOrOwner() ||
+          (isSubAdmin() && resource.data.createdByUid == request.auth.uid) ||
+          (resource.data.token == token &&
+           resource.data.status == 'PENDING' &&
+           resource.data.expiresAt > request.time)
+        );
+        allow list: if isSignedIn() && (
+          isAdminOrOwner() ||
+          (isSubAdmin() && resource.data.createdByUid == request.auth.uid)
+        );
+
+        allow create: if canCreateAccountInvitation(token);
+        allow update: if canUpdateAccountInvitation(token);
+        allow delete: if false;
+      }
+
+      // 3.1C Permanent Username Uniqueness Registry (enforces case-insensitive uniqueness server-side on Spark)
+      match /username_reservations/{portalUserId} {
+        allow get: if isSignedIn() && isValidPortalUserId(portalUserId) && (
+          isAdminOrOwner() ||
+          (isSubAdmin() && resource.data.createdByUid == request.auth.uid) ||
+          resource.data.uid == request.auth.uid
+        );
+        allow list: if isAdminOrOwner();
+
+        allow create: if canCreateUsernameReservation(portalUserId);
+        allow update: if canUpdateUsernameReservation(portalUserId);
+        allow delete: if canDeleteUsernameReservation(portalUserId);
+      }
+
+      // 3.1D Minimal Login Resolution Directory (portalUserId -> private synthetic authEmail; ZERO PII, NO listing)
+      // Created ONLY after successful account activation so pre-activation authEmails can never be discovered or squatted.
+      match /login_directory/{portalUserId} {
+        allow get: if isValidPortalUserId(portalUserId);
+        allow list: if false;
+
+        allow create: if isSignedIn() &&
+                         isValidLoginDirectory(incoming(), portalUserId) &&
+                         incoming().status == 'ACTIVE' &&
+                         existsAfter(memberPath(request.auth.uid)) &&
+                         isValidLoginDirWriteViaInvite(incoming(), getAfter(memberPath(request.auth.uid)).data, false);
+
+        allow update: if isSignedIn() &&
+                         isValidLoginDirectory(incoming(), portalUserId) && (
+          // Recovery activation rotating authEmail for the same permanent portalUserId
+          (incoming().status == 'ACTIVE' &&
+           existsAfter(memberPath(request.auth.uid)) &&
+           isValidLoginDirWriteViaInvite(incoming(), getAfter(memberPath(request.auth.uid)).data, true)) ||
+          // OWNER/ADMIN toggling login directory status on member deactivation/reactivation
+          (isAdminOrOwner() &&
+           incoming().authEmail == existing().authEmail &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']))
+        );
+
+        allow delete: if isSignedIn() &&
+                         isValidPortalUserId(portalUserId) &&
+                         isAdminOrOwner() &&
+                         !existsAfter(usernameReservationPath(portalUserId));
+      }
+
       // 3.2 Canonical Role & Membership Registry (keyed by Firebase Auth UID)
       // - OWNER (Admin Main Account): can create & manage ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never another OWNER).
       // - ADMIN: can create & manage ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never OWNER, never modify/delete permanent OWNER).
@@ -605,64 +1675,8 @@ service cloud.firestore {
         );
         allow list: if isAdminOrOwner();
 
-        allow create: if isSignedIn() && isValidId(memberUid) &&
-                         isValidMember(incoming()) &&
-                         isNormalizedPortalUserId(incoming()) &&
-                         incoming().uid == memberUid && (
-          // Permanent Owner bootstrapping their own single immutable OWNER document
-          (isPermanentOwner() &&
-           memberUid == request.auth.uid &&
-           incoming().role == 'OWNER' &&
-           incoming().isActive == true &&
-           isPermanentOwnerEmail(incoming().email) &&
-           (!('portalUserId' in incoming()) || incoming().portalUserId == null || isPermanentOwnerUsername(incoming().portalUserId)) &&
-           (!('permissions' in incoming()) || incoming().permissions == null) &&
-           incoming().createdByUid == request.auth.uid) ||
-          // Invited Google Admin claiming their own ADMIN membership doc on first sign-in (inherits exact invite permissions)
-          (isInvitedActiveAdmin() &&
-           memberUid == request.auth.uid &&
-           incoming().role == 'ADMIN' &&
-           incoming().isActive == true &&
-           incoming().email.lower() == request.auth.token.email.lower() &&
-           !isPermanentOwnerEmail(incoming().email) &&
-           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
-           matchesOwnInvitePermissions(incoming()) &&
-           incoming().createdByUid == request.auth.uid) ||
-          // Authorized OWNER, ADMIN, or SUB_ADMIN creating a permitted non-Owner member record (must force password change)
-          (canCreateMemberRole(incoming().role) &&
-           isAllowedAssignedPermissions(incoming().role, incoming()) &&
-           incoming().role != 'OWNER' &&
-           incoming().mustChangePassword == true &&
-           !isPermanentOwnerEmail(incoming().email) &&
-           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
-           incoming().createdByUid == request.auth.uid)
-        );
-
-        allow update: if isSignedIn() && isValidId(memberUid) &&
-                         isValidMember(incoming()) &&
-                         incoming().uid == existing().uid &&
-                         incoming().createdByUid == existing().createdByUid &&
-                         incoming().createdAt == existing().createdAt && (
-          // Permanent Owner updating only displayName, canonical portalUserId ('adminla000'), or updatedAt on their own protected record
-          (isProtectedOwnerMemberDoc(existing()) &&
-           isPermanentOwner() &&
-           request.auth.uid == memberUid &&
-           incoming().role == 'OWNER' &&
-           incoming().isActive == true &&
-           incoming().email == existing().email &&
-           (!('portalUserId' in incoming()) || incoming().portalUserId == null || isPermanentOwnerUsername(incoming().portalUserId)) &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'portalUserId', 'updatedAt'])) ||
-          // Permanent Owner or Active Admin managing another non-Owner member (cannot self-modify, touch permanent OWNER, or modify mustChangePassword)
-          (!isProtectedOwnerMemberDoc(existing()) &&
-           incoming().role != 'OWNER' &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'updatedAt']) &&
-           !isPermanentOwnerEmail(incoming().email) &&
-           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
-           (!incoming().diff(existing()).affectedKeys().hasAny(['portalUserId']) || isNormalizedPortalUserId(incoming())) &&
-           (isPermanentOwner() ||
-            (hasActiveRole('ADMIN') && request.auth.uid != memberUid)) &&
-           isAllowedAssignedPermissions(incoming().role, incoming()))
-        );
+        allow create: if canCreateMemberDoc(memberUid);
+        allow update: if canUpdateMemberDoc(memberUid);
 
         // Permanent Owner document can NEVER be deleted by anyone; OWNER and active ADMINs can delete other non-Owner members
         allow delete: if isSignedIn() && isValidId(memberUid) &&
@@ -720,12 +1734,19 @@ service cloud.firestore {
                          incoming().keys().hasOnly(['employeeId', 'authUid', 'name', 'contactNo', 'email', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'photoUri', 'createdAt', 'updatedAt']) &&
                          isValidEmployee(incoming()) &&
                          isAdminOrOwner();
-        allow update: if isValidId(employeeId) &&
+        allow update: if isSignedIn() && isValidId(employeeId) &&
                          isValidEmployee(incoming()) &&
                          incoming().employeeId == existing().employeeId &&
-                         incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'name', 'contactNo', 'email', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'photoUri', 'updatedAt']) &&
-                         isAdminOrOwner();
+                         incoming().createdAt == existing().createdAt && (
+          // Atomic invite self-linking (NEW_ACCOUNT on unlinked employee or RECOVERY rotating from targetPreviousUid)
+          (incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'updatedAt']) &&
+           incoming().authUid == request.auth.uid &&
+           existsAfter(memberPath(request.auth.uid)) &&
+           isValidEmployeeInviteLink(employeeId, existing(), getAfter(memberPath(request.auth.uid)).data)) ||
+          // Owner/Admin full employee update
+          (incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'name', 'contactNo', 'email', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'photoUri', 'updatedAt']) &&
+           isAdminOrOwner())
+        );
         allow delete: if isValidId(employeeId) && isAdminOrOwner();
       }
 
@@ -739,32 +1760,27 @@ service cloud.firestore {
           isAdminOrOwner() ||
           isSubAdmin() ||
           (isTeacher() && resource.data.assignedTeacherUid == request.auth.uid) ||
-          (isStudent() && resource.data.portalAuthUid == request.auth.uid)
+          hasActiveRoleAndEntity('TEACHER', resource.data.assignedTeacherId) ||
+          (isStudent() && resource.data.portalAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow list: if isSignedIn() && (
           isAdminOrOwner() ||
           isSubAdmin() ||
           (isTeacher() && resource.data.assignedTeacherUid == request.auth.uid) ||
-          (isStudent() && resource.data.portalAuthUid == request.auth.uid)
+          hasActiveRoleAndEntity('TEACHER', resource.data.assignedTeacherId) ||
+          (isStudent() && resource.data.portalAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
-        allow create: if isSignedIn() && isValidId(studentId) && (
-          isAdminOrOwner() ||
-          subAdminCanCreateStudents()
-        ) &&
+        allow create: if isValidId(studentId) &&
+                         canCreateStudentRecord() &&
+                         (!('createdByUid' in request.resource.data) || request.resource.data.createdByUid == null || request.resource.data.createdByUid == request.auth.uid) &&
                          request.resource.data.keys().hasAll(['admissionNo', 'name', 'courseName', 'branchName', 'batchName', 'dateOfJoining', 'courseDuration', 'totalFees', 'paidFees', 'pendingFees', 'paymentPlan', 'installmentCount', 'assignedTeacherId', 'assignedTeacherName', 'portalUserId', 'status', 'createdAt']) &&
-                         request.resource.data.keys().hasOnly(['admissionNo', 'name', 'contactNo', 'address', 'fatherName', 'motherName', 'studentPhotoUri', 'aadhaarCardUri', 'courseName', 'branchName', 'batchName', 'batchTiming', 'dateOfJoining', 'courseDuration', 'totalFees', 'paidFees', 'pendingFees', 'paymentPlan', 'installmentCount', 'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'portalUserId', 'portalAuthUid', 'nextDueDate', 'monthlyFeeAmount', 'status', 'createdAt', 'updatedAt']) &&
-                         isValidStudent(request.resource.data);
-        allow update: if isSignedIn() && isValidId(studentId) && (
-          isAdminOrOwner() ||
-          (subAdminCanEditStudents() &&
-           request.resource.data.totalFees == resource.data.totalFees &&
-           request.resource.data.paidFees == resource.data.paidFees &&
-           request.resource.data.pendingFees == resource.data.pendingFees)
-        ) &&
-                         request.resource.data.admissionNo == resource.data.admissionNo &&
-                         request.resource.data.createdAt == resource.data.createdAt &&
-                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'contactNo', 'address', 'fatherName', 'motherName', 'studentPhotoUri', 'aadhaarCardUri', 'courseName', 'branchName', 'batchName', 'batchTiming', 'dateOfJoining', 'courseDuration', 'totalFees', 'paidFees', 'pendingFees', 'paymentPlan', 'installmentCount', 'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'portalUserId', 'portalAuthUid', 'nextDueDate', 'monthlyFeeAmount', 'status', 'updatedAt']) &&
-                         isValidStudent(request.resource.data);
+                         request.resource.data.keys().hasOnly(['admissionNo', 'name', 'contactNo', 'address', 'fatherName', 'motherName', 'studentPhotoUri', 'aadhaarCardUri', 'courseName', 'branchName', 'batchName', 'batchTiming', 'dateOfJoining', 'courseDuration', 'totalFees', 'paidFees', 'pendingFees', 'paymentPlan', 'installmentCount', 'initialScheduleSyncedCount', 'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'portalUserId', 'portalAuthUid', 'createdByUid', 'nextDueDate', 'monthlyFeeAmount', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidStudent(request.resource.data) &&
+                         isValidInitialStudentCheckpointOnCreate(request.resource.data);
+        // Single-diff update dispatcher: (1) monotonic fee-schedule checkpoint, (2) invite self-link, (3) profile/fee edit
+        allow update: if canUpdateStudentDoc(studentId);
         allow delete: if isSignedIn() && isValidId(studentId) && isAdminOrOwner();
       }
 
@@ -774,11 +1790,13 @@ service cloud.firestore {
       match /employee_attendance/{recordId} {
         allow get: if isSignedIn() && isValidId(recordId) && (
           isAdminOrOwner() ||
-          (resource.data.authUid == request.auth.uid && hasAnyActiveRole(['SUB_ADMIN', 'TEACHER', 'STAFF']))
+          (resource.data.authUid == request.auth.uid && hasAnyActiveRole(['SUB_ADMIN', 'TEACHER', 'STAFF'])) ||
+          hasAnyActiveRoleAndEntity(['SUB_ADMIN', 'TEACHER', 'STAFF'], resource.data.employeeId)
         );
         allow list: if isSignedIn() && (
           isAdminOrOwner() ||
-          (resource.data.authUid == request.auth.uid && hasAnyActiveRole(['SUB_ADMIN', 'TEACHER', 'STAFF']))
+          (resource.data.authUid == request.auth.uid && hasAnyActiveRole(['SUB_ADMIN', 'TEACHER', 'STAFF'])) ||
+          hasAnyActiveRoleAndEntity(['SUB_ADMIN', 'TEACHER', 'STAFF'], resource.data.employeeId)
         );
         allow create: if isValidId(recordId) &&
                          incoming().keys().hasAll(['employeeId', 'employeeName', 'department', 'date', 'time', 'status', 'latitude', 'longitude', 'distanceMeters', 'isMockLocation', 'workedMinutes', 'requiredMinutes', 'createdAt']) &&
@@ -794,10 +1812,10 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt && (
           (isAdminOrOwner() &&
            incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'employeeName', 'department', 'time', 'status', 'latitude', 'longitude', 'distanceMeters', 'selfieUri', 'isMockLocation', 'deviceModel', 'checkOutTime', 'workedMinutes', 'requiredMinutes', 'notes', 'updatedAt'])) ||
-          (existing().authUid == request.auth.uid &&
+          (((existing().authUid == request.auth.uid && hasAnyActiveRole(['SUB_ADMIN', 'TEACHER', 'STAFF'])) ||
+            hasAnyActiveRoleAndEntity(['SUB_ADMIN', 'TEACHER', 'STAFF'], existing().employeeId)) &&
            incoming().authUid == existing().authUid &&
-           incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'workedMinutes', 'notes', 'updatedAt']) &&
-           hasAnyActiveRole(['SUB_ADMIN', 'TEACHER', 'STAFF']))
+           incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'workedMinutes', 'notes', 'updatedAt']))
         );
         allow delete: if isValidId(recordId) && isAdminOrOwner();
       }
@@ -810,12 +1828,16 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(recordId) && (
           isAdminOrOwner() ||
           (isTeacher() && (resource.data.markedByUid == request.auth.uid || resource.data.assignedTeacherUid == request.auth.uid)) ||
-          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+          hasActiveRoleAndEntity('TEACHER', resource.data.markedByUserId) ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow list: if isSignedIn() && (
           isAdminOrOwner() ||
           (isTeacher() && (resource.data.markedByUid == request.auth.uid || resource.data.assignedTeacherUid == request.auth.uid)) ||
-          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+          hasActiveRoleAndEntity('TEACHER', resource.data.markedByUserId) ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow create: if isValidId(recordId) &&
                          incoming().keys().hasAll(['admissionNo', 'studentName', 'courseName', 'batchName', 'date', 'status', 'markedByUserId', 'workedMinutes', 'requiredMinutes', 'latitude', 'longitude', 'distanceMeters', 'isMockLocation', 'createdAt']) &&
@@ -832,35 +1854,38 @@ service cloud.firestore {
                          incoming().createdAt == existing().createdAt && (
           (isAdminOrOwner() &&
            incoming().diff(existing()).affectedKeys().hasOnly(['studentAuthUid', 'markedByUid', 'assignedTeacherUid', 'studentName', 'courseName', 'batchName', 'status', 'markedByUserId', 'checkInTime', 'checkOutTime', 'workedMinutes', 'requiredMinutes', 'notes', 'latitude', 'longitude', 'distanceMeters', 'selfieUri', 'isMockLocation', 'deviceModel', 'updatedAt'])) ||
-          (isTeacher() &&
-           (existing().markedByUid == request.auth.uid || existing().assignedTeacherUid == request.auth.uid) &&
+          (((isTeacher() && (existing().markedByUid == request.auth.uid || existing().assignedTeacherUid == request.auth.uid)) ||
+            hasActiveRoleAndEntity('TEACHER', existing().markedByUserId)) &&
            incoming().markedByUid == request.auth.uid &&
            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'markedByUserId', 'markedByUid', 'checkInTime', 'checkOutTime', 'workedMinutes', 'notes', 'updatedAt'])) ||
-          (isStudent() &&
-           existing().studentAuthUid == request.auth.uid &&
+          (((isStudent() && existing().studentAuthUid == request.auth.uid) ||
+            hasActiveRoleAndEntity('STUDENT', existing().admissionNo)) &&
            incoming().studentAuthUid == existing().studentAuthUid &&
            incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'workedMinutes', 'notes', 'updatedAt']))
         );
         allow delete: if isValidId(recordId) && isAdminOrOwner();
       }
 
-      // 3.9 Fee Payments (Owner/Admin full CRUD; Student read own only; Sub-Admin read-only if permitted)
+      // 3.9 Fee Payments (Owner/Admin full CRUD; Student read own only; Sub-Admin read-only if permitted,
+      //     plus narrowly scoped atomic initial-payment create ONLY when creating a brand-new student)
       match /fee_payments/{paymentId} {
         allow get: if isSignedIn() && isValidId(paymentId) && (
           isAdminOrOwner() ||
           subAdminCanViewFees() ||
-          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow list: if isSignedIn() && (
           isAdminOrOwner() ||
           subAdminCanViewFees() ||
-          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow create: if isValidId(paymentId) &&
                          incoming().keys().hasAll(['receiptNo', 'admissionNo', 'studentName', 'amount', 'paymentDate', 'paymentMode', 'paymentPlan', 'collectedBy', 'createdAt']) &&
-                         incoming().keys().hasOnly(['receiptNo', 'admissionNo', 'studentAuthUid', 'studentName', 'amount', 'paymentDate', 'paymentMode', 'paymentPlan', 'installmentMonth', 'courseName', 'nextDueDate', 'collectedBy', 'remarks', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['receiptNo', 'admissionNo', 'studentDocId', 'studentAuthUid', 'studentName', 'amount', 'paymentDate', 'paymentMode', 'paymentPlan', 'installmentMonth', 'courseName', 'nextDueDate', 'collectedBy', 'remarks', 'createdAt', 'updatedAt']) &&
                          isValidFeePayment(incoming()) &&
-                         isAdminOrOwner();
+                         canCreateFeePayment(paymentId, incoming());
         allow update: if isValidId(paymentId) &&
                          isValidFeePayment(incoming()) &&
                          incoming().receiptNo == existing().receiptNo &&
@@ -871,23 +1896,26 @@ service cloud.firestore {
         allow delete: if isValidId(paymentId) && isAdminOrOwner();
       }
 
-      // 3.10 Fee Installments (Owner/Admin full CRUD; Student read own only; Sub-Admin read-only if permitted)
+      // 3.10 Fee Installments (Owner/Admin full CRUD; Student read own only; Sub-Admin read-only if permitted,
+      //      plus narrowly scoped atomic initial-schedule create ONLY when creating a brand-new student)
       match /fee_installments/{installmentId} {
         allow get: if isSignedIn() && isValidId(installmentId) && (
           isAdminOrOwner() ||
           subAdminCanViewFees() ||
-          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow list: if isSignedIn() && (
           isAdminOrOwner() ||
           subAdminCanViewFees() ||
-          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow create: if isValidId(installmentId) &&
                          incoming().keys().hasAll(['admissionNo', 'studentName', 'courseName', 'monthName', 'installmentNumber', 'dueDate', 'installmentAmount', 'amountPaid', 'remainingAmount', 'status', 'createdAt']) &&
-                         incoming().keys().hasOnly(['admissionNo', 'studentAuthUid', 'studentName', 'courseName', 'monthName', 'installmentNumber', 'dueDate', 'installmentAmount', 'amountPaid', 'remainingAmount', 'status', 'paymentMode', 'lastPaymentDate', 'remarks', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['admissionNo', 'studentDocId', 'studentAuthUid', 'studentName', 'courseName', 'monthName', 'installmentNumber', 'dueDate', 'installmentAmount', 'amountPaid', 'remainingAmount', 'status', 'paymentMode', 'lastPaymentDate', 'remarks', 'createdAt', 'updatedAt']) &&
                          isValidFeeInstallment(incoming()) &&
-                         isAdminOrOwner();
+                         canCreateFeeInstallment(installmentId, incoming());
         allow update: if isValidId(installmentId) &&
                          isValidFeeInstallment(incoming()) &&
                          incoming().admissionNo == existing().admissionNo &&
@@ -967,12 +1995,14 @@ service cloud.firestore {
         allow get: if isSignedIn() && isValidId(interviewId) && (
           isAdminOrOwner() ||
           isSubAdmin() ||
-          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow list: if isSignedIn() && (
           isAdminOrOwner() ||
           isSubAdmin() ||
-          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid) ||
+          hasActiveRoleAndEntity('STUDENT', resource.data.admissionNo)
         );
         allow create: if isValidId(interviewId) &&
                          incoming().keys().hasAll(['interviewId', 'admissionNo', 'studentName', 'companyName', 'interviewDate', 'status', 'addedBy', 'createdAt']) &&

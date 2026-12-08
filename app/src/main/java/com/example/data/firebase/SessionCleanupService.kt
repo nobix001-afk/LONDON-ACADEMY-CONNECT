@@ -73,7 +73,7 @@ class SessionCleanupService : Service() {
             LoginSessionPreferences.onSessionEnded(appContext)
             if (hasActiveUser()) {
                 runCatching { signOutNow() }
-                    .onFailure { Log.w(TAG, "Failed to sign out on task removal", it) }
+                    .onFailure { Log.w(TAG, "Failed to sign out on task removal: ${SecurityLogSanitizer.sanitizeThrowableSummary(it)}") }
                 return true
             }
             return false

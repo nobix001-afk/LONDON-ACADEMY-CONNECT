@@ -1,0 +1,119 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="referrer" content="no-referrer" />
+  <meta name="robots" content="noindex, nofollow" />
+  <title>Activate Account — London Academy Connect</title>
+  <link rel="stylesheet" href="/activate/styles.css" />
+</head>
+<body>
+  <main class="shell">
+    <header class="brand-header">
+      <div class="brand-badge" aria-hidden="true">LA</div>
+      <h1>London Academy Connect</h1>
+      <p class="brand-sub">Secure Single-Use Account Activation</p>
+    </header>
+
+    <!-- Loading Panel -->
+    <section id="panel-loading" class="card" aria-live="polite">
+      <div class="spinner" aria-hidden="true"></div>
+      <p class="status-text">Verifying your invitation...</p>
+    </section>
+
+    <!-- Fatal Error Panel -->
+    <section id="panel-error" class="card" hidden aria-live="assertive">
+      <h2 id="error-title" class="error-heading">Invitation Unavailable</h2>
+      <p id="error-message" class="body-text"></p>
+      <p class="hint-text">Please contact your London Academy administrator to request a new single-use activation link.</p>
+    </section>
+
+    <!-- Activation Form Panel -->
+    <section id="panel-form" class="card" hidden>
+      <div class="member-summary">
+        <div>
+          <span id="invite-type-kicker" class="field-kicker">Invited Member</span>
+          <h2 id="invite-display-name" class="member-name"></h2>
+        </div>
+        <span id="invite-role-badge" class="role-pill"></span>
+      </div>
+
+      <div class="readonly-username-box">
+        <span class="field-kicker">Assigned Login Username (Permanent • Read-Only)</span>
+        <div id="invite-username-readonly" class="username-value" aria-readonly="true"></div>
+        <p id="invite-expiry" class="expiry-text"></p>
+      </div>
+
+      <form id="activation-form" novalidate>
+        <div class="field-group">
+          <label for="input-password">Create Personal Password</label>
+          <input
+            id="input-password"
+            name="new-password"
+            type="password"
+            autocomplete="new-password"
+            minlength="8"
+            maxlength="128"
+            required
+            placeholder="At least 8 characters (letters &amp; numbers)"
+          />
+        </div>
+
+        <div class="field-group">
+          <label for="input-confirm-password">Confirm Personal Password</label>
+          <input
+            id="input-confirm-password"
+            name="confirm-password"
+            type="password"
+            autocomplete="new-password"
+            minlength="8"
+            maxlength="128"
+            required
+            placeholder="Re-enter your password"
+          />
+        </div>
+
+        <p class="policy-note">
+          Use 8–128 characters with both letters and numbers and no spaces. Never share your password with anyone.
+        </p>
+
+        <div id="form-error-box" class="alert alert-error" hidden role="alert">
+          <p id="form-error-text"></p>
+        </div>
+
+        <div id="retry-box" class="alert alert-warning" hidden role="alert">
+          <p id="retry-message"></p>
+          <div class="retry-actions">
+            <button type="button" id="btn-retry-activation" class="btn-primary">Retry Activation</button>
+            <button type="button" id="btn-cancel-cleanup" class="btn-secondary">Cancel &amp; Clean Up</button>
+          </div>
+        </div>
+
+        <button type="submit" id="btn-activate" class="btn-primary btn-full">Activate Account</button>
+      </form>
+    </section>
+
+    <!-- Activation Success Panel -->
+    <section id="panel-success" class="card" hidden aria-live="polite">
+      <div class="success-icon" aria-hidden="true">&#10003;</div>
+      <h2 class="success-heading">Account Activated</h2>
+      <p class="body-text">
+        Your London Academy Connect account is ready. Open the app and sign in with your assigned username and the password you just created.
+      </p>
+
+      <div class="readonly-username-box">
+        <span class="field-kicker">Your Permanent Login Username</span>
+        <div id="success-username" class="username-value"></div>
+        <p class="expiry-text">Role: <strong id="success-role"></strong></p>
+      </div>
+
+      <a id="link-download-apk" class="btn-secondary btn-full link-btn" rel="noopener noreferrer">
+        Download Latest Android App
+      </a>
+    </section>
+  </main>
+
+  <script type="module" src="/activate/app.js"></script>
+</body>
+</html>

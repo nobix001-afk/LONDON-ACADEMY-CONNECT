@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import android.util.Log
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -8,17 +7,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardActions
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.LockReset
 import androidx.compose.material.icons.filled.Logout
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -26,96 +22,28 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.ImeAction
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.firebase.FirestoreAcademyMember
-import com.example.data.firebase.GoogleAuthManager
 import com.example.ui.components.RoleBadge
 import com.example.ui.theme.*
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.TimeoutCancellationException
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withTimeout
 
-private const val FORCE_PW_TIMEOUT_MS = 15_000L
-
+/**
+ * Spark-compatible gate for legacy accounts flagged with `mustChangePassword = true`.
+ *
+ * Firestore security rules intentionally prohibit clients from self-clearing `mustChangePassword`
+ * without a trusted server backend (not available on Firebase Spark). Instead of calling a
+ * non-existent Cloud Function or weakening Firestore rules, this screen truthfully directs the
+ * user to activate a single-use Spark Account Recovery Link issued by an Admin (Members -> Recover PW),
+ * which preserves their permanent username, role, permissions, and linked historical records.
+ */
 @Composable
 fun ForceChangePasswordScreen(
     member: FirestoreAcademyMember,
-    onPasswordUpdated: suspend () -> Result<Unit>,
+    onOpenRecoveryActivation: () -> Unit,
     onSignOut: () -> Unit
 ) {
-    val coroutineScope = rememberCoroutineScope()
-
-    // Exactly two input fields: New Password and Confirm New Password
-    var newPassword by remember { mutableStateOf("") }
-    var confirmPassword by remember { mutableStateOf("") }
-    var showNew by remember { mutableStateOf(false) }
-    var showConfirm by remember { mutableStateOf(false) }
-    var isUpdating by remember { mutableStateOf(false) }
-    var errorMessage by remember { mutableStateOf<String?>(null) }
-
-    fun submitNewPassword() {
-        if (isUpdating) return
-        errorMessage = null
-
-        val validationError = GoogleAuthManager.validateFirstLoginNewPassword(
-            newPassword = newPassword,
-            confirmPassword = confirmPassword
-        )
-        if (validationError != null) {
-            errorMessage = validationError
-            return
-        }
-
-        val submittedNew = newPassword
-        val submittedConfirm = confirmPassword
-        isUpdating = true
-        coroutineScope.launch {
-            try {
-                // Step 1: Update Firebase Authentication password securely
-                val authUpdateResult = withTimeout(FORCE_PW_TIMEOUT_MS) {
-                    GoogleAuthManager.updateFirstLoginPassword(
-                        newPassword = submittedNew,
-                        confirmPassword = submittedConfirm
-                    )
-                }
-                if (authUpdateResult.isFailure) {
-                    errorMessage = authUpdateResult.exceptionOrNull()?.message
-                        ?: "Unable to update password. Please try again."
-                    return@launch
-                }
-
-                // Clear password inputs from memory as soon as Firebase Auth succeeds
-                newPassword = ""
-                confirmPassword = ""
-
-                // Step 2: Clear mustChangePassword strictly via trusted server-side Cloud Function
-                val serverClearResult = withTimeout(FORCE_PW_TIMEOUT_MS) {
-                    onPasswordUpdated()
-                }
-                serverClearResult.onFailure { err ->
-                    errorMessage = err.message
-                        ?: "Password was updated, but server verification could not complete. Please try again or sign out and sign in with your new password."
-                }
-            } catch (_: TimeoutCancellationException) {
-                errorMessage = "Password update timed out after 15 seconds. Please check your internet connection and try again."
-            } catch (e: CancellationException) {
-                throw e
-            } catch (t: Throwable) {
-                Log.e("ForceChangePassword", "Unexpected error updating password: ${t.javaClass.simpleName}")
-                errorMessage = "Unable to update password. Please try again."
-            } finally {
-                isUpdating = false
-            }
-        }
-    }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -124,7 +52,6 @@ fun ForceChangePasswordScreen(
             .navigationBarsPadding(),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
-        // Royal Navy curved header wrapping icon + white heading directly
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -179,7 +106,7 @@ fun ForceChangePasswordScreen(
                     Box(contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Default.LockReset,
-                            contentDescription = "Change Password Required",
+                            contentDescription = "Account Recovery Required",
                             tint = RoyalNavy,
                             modifier = Modifier.size(36.dp)
                         )
@@ -189,7 +116,7 @@ fun ForceChangePasswordScreen(
                 Spacer(modifier = Modifier.height(14.dp))
 
                 Text(
-                    text = "Set Your New Password",
+                    text = "Account Recovery Required",
                     fontFamily = PoppinsFontFamily,
                     fontSize = 22.sp,
                     fontWeight = FontWeight.Bold,
@@ -234,183 +161,94 @@ fun ForceChangePasswordScreen(
                 Column(
                     modifier = Modifier
                         .padding(22.dp)
-                        .fillMaxWidth()
+                        .fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Text(
-                        text = "Password Change Required",
+                        text = "Legacy Temporary-Password Account",
                         fontFamily = PoppinsFontFamily,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 16.sp,
                         color = RoyalNavy
                     )
 
-                    Spacer(modifier = Modifier.height(4.dp))
-
                     Text(
-                        text = "For your account security, you must set a new personal password before accessing your dashboard. Use at least 8 characters with both letters and numbers.",
+                        text = "This legacy account still requires a password reset flag to be cleared. On Firebase Spark (no Cloud Functions), security rules strictly prevent self-clearing that flag from the app.",
                         fontFamily = InterFontFamily,
                         fontSize = 13.sp,
-                        color = MutedText
+                        lineHeight = 19.sp,
+                        color = DarkText
                     )
 
-                    if (errorMessage != null) {
-                        Spacer(modifier = Modifier.height(14.dp))
-                        Surface(
-                            color = RoyalMaroonSoft,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, RoyalMaroon.copy(alpha = 0.25f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("force_change_password_error")
+                    Surface(
+                        color = LightGreyBg,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, BorderGrey),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(14.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.Top
                         ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.ErrorOutline,
-                                    contentDescription = "Error",
-                                    tint = RoyalMaroon,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = "How to upgrade your account",
+                                tint = RoyalNavy,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                                 Text(
-                                    text = errorMessage.orEmpty(),
-                                    color = RoyalMaroon,
+                                    text = "How to Restore Access",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = RoyalNavy
+                                )
+                                Text(
+                                    text = "1. Ask your Administrator to open the Members tab and tap 'Recover PW' for username '${member.portalUserId.ifBlank { "your account" }}'.\n" +
+                                        "2. Open the single-use Spark Account Recovery Link they share (or paste the activation code below).\n" +
+                                        "3. Choose your new personal password — your username, role, permissions, and academy records are preserved automatically.",
                                     fontFamily = InterFontFamily,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    lineHeight = 18.sp,
+                                    color = MutedText
                                 )
                             }
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    val fieldColors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = DarkText,
-                        unfocusedTextColor = DarkText,
-                        focusedBorderColor = RoyalNavy,
-                        unfocusedBorderColor = MutedText.copy(alpha = 0.45f),
-                        focusedLabelColor = RoyalNavy,
-                        unfocusedLabelColor = DarkText,
-                        cursorColor = RoyalNavy
-                    )
-
-                    OutlinedTextField(
-                        value = newPassword,
-                        onValueChange = {
-                            newPassword = it
-                            errorMessage = null
-                        },
-                        label = { Text("New Password", fontFamily = InterFontFamily) },
-                        singleLine = true,
-                        enabled = !isUpdating,
-                        visualTransformation = if (showNew) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Next
-                        ),
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { showNew = !showNew },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (showNew) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showNew) "Hide new password" else "Show new password",
-                                    tint = RoyalNavy
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("force_new_password_input")
-                    )
-
-                    Spacer(modifier = Modifier.height(12.dp))
-
-                    OutlinedTextField(
-                        value = confirmPassword,
-                        onValueChange = {
-                            confirmPassword = it
-                            errorMessage = null
-                        },
-                        label = { Text("Confirm New Password", fontFamily = InterFontFamily) },
-                        singleLine = true,
-                        enabled = !isUpdating,
-                        visualTransformation = if (showConfirm) VisualTransformation.None else PasswordVisualTransformation(),
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Password,
-                            imeAction = ImeAction.Done
-                        ),
-                        keyboardActions = KeyboardActions(
-                            onDone = { submitNewPassword() }
-                        ),
-                        trailingIcon = {
-                            IconButton(
-                                onClick = { showConfirm = !showConfirm },
-                                modifier = Modifier.size(48.dp)
-                            ) {
-                                Icon(
-                                    imageVector = if (showConfirm) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                    contentDescription = if (showConfirm) "Hide confirm password" else "Show confirm password",
-                                    tint = RoyalNavy
-                                )
-                            }
-                        },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = fieldColors,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("force_confirm_password_input")
-                    )
-
-                    Spacer(modifier = Modifier.height(20.dp))
+                    Spacer(modifier = Modifier.height(4.dp))
 
                     Button(
-                        onClick = { submitNewPassword() },
-                        enabled = !isUpdating,
+                        onClick = onOpenRecoveryActivation,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(52.dp)
-                            .testTag("force_update_password_button"),
+                            .testTag("force_open_recovery_activation_button"),
                         shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = RoyalMaroon,
                             contentColor = PureWhite
                         )
                     ) {
-                        if (isUpdating) {
-                            CircularProgressIndicator(
-                                color = PureWhite,
-                                modifier = Modifier.size(20.dp),
-                                strokeWidth = 2.dp
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text(
-                                text = "Updating Password...",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        } else {
-                            Text(
-                                text = "Update Password & Continue",
-                                fontFamily = PoppinsFontFamily,
-                                fontSize = 14.sp,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Default.Key,
+                            contentDescription = null,
+                            tint = PureWhite,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Activate with Recovery Link",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Medium
+                        )
                     }
-
-                    Spacer(modifier = Modifier.height(10.dp))
 
                     OutlinedButton(
                         onClick = onSignOut,
-                        enabled = !isUpdating,
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(48.dp)

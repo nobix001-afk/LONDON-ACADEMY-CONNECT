@@ -20,9 +20,10 @@ object CrashLogger {
 
         Thread.setDefaultUncaughtExceptionHandler { thread, error ->
             try {
-                getCrashFile(appContext).writeText(
-                    Log.getStackTraceString(error).take(12000)
-                )
+                val sanitizedTrace = com.example.data.firebase.SecurityLogSanitizer
+                    .sanitizeMessage(Log.getStackTraceString(error))
+                    .take(12000)
+                getCrashFile(appContext).writeText(sanitizedTrace)
             } catch (_: Exception) {
             }
 
@@ -35,7 +36,8 @@ object CrashLogger {
             val crashFile = getCrashFile(activity)
             if (!crashFile.exists()) return
 
-            val crashText = crashFile.readText()
+            val crashText = com.example.data.firebase.SecurityLogSanitizer
+                .sanitizeMessage(crashFile.readText())
             crashFile.delete()
 
             AlertDialog.Builder(activity)
@@ -54,7 +56,10 @@ object CrashLogger {
                 .show()
 
         } catch (error: Exception) {
-            Log.e("CrashLogger", "Unable to show crash report", error)
+            Log.e(
+                "CrashLogger",
+                "Unable to show crash report: ${com.example.data.firebase.SecurityLogSanitizer.sanitizeThrowableSummary(error)}"
+            )
         }
     }
 }

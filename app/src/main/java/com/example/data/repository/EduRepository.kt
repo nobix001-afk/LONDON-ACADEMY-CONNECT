@@ -213,6 +213,44 @@ class EduRepository(
 
     suspend fun insertStudent(student: StudentEntity, initialPass: String = "", creatorId: String = "ADMIN") {
         val normalizedStudent = student.copy(userId = normalizeUsername(student.userId))
+        val feeBundle = com.example.data.firebase.StudentInitialFeeSchedulePlanner.build(
+            student = normalizedStudent,
+            creatorId = creatorId
+        )
+        insertStudentLocalRecords(normalizedStudent, feeBundle)
+
+        syncCloud { fs, uid ->
+            fs.saveStudent(uid, normalizedStudent)
+            feeBundle.initialPayment?.let { pay ->
+                fs.saveFeePayment(uid, pay)
+            }
+            feeBundle.installments.forEach { inst ->
+                fs.saveFeeInstallment(uid, inst)
+            }
+        }
+        logAudit(creatorId, "STAFF", "STUDENT_ADDED", "Registered student: ${normalizedStudent.name} (${normalizedStudent.admissionNo})")
+    }
+
+    /**
+     * Persists a student + exact initial fee payment and installments into local Room cache AFTER
+     * `SparkInvitationRepository.createStudentRecordAndInvitation` has already atomically committed
+     * `students`, `account_invitations`, `username_reservations`, `fee_payments`, and
+     * `fee_installments` to Firestore. Avoids redundant or unauthorized post-registration cloud writes.
+     */
+    suspend fun insertStudentFromAtomicRegistration(
+        student: StudentEntity,
+        feeBundle: com.example.data.firebase.InitialStudentFeeBundle,
+        creatorId: String = "ADMIN"
+    ) {
+        val normalizedStudent = student.copy(userId = normalizeUsername(student.userId))
+        insertStudentLocalRecords(normalizedStudent, feeBundle)
+        logAudit(creatorId, "STAFF", "STUDENT_ADDED", "Registered student: ${normalizedStudent.name} (${normalizedStudent.admissionNo})")
+    }
+
+    private suspend fun insertStudentLocalRecords(
+        normalizedStudent: StudentEntity,
+        feeBundle: com.example.data.firebase.InitialStudentFeeBundle
+    ) {
         dao.insertStudent(normalizedStudent)
         val user = UserEntity(
             userId = normalizedStudent.userId,
@@ -222,98 +260,12 @@ class EduRepository(
             isActive = true
         )
         dao.insertUser(user)
-
-        // If initial payment was made at registration, record it
-        if (student.paidFees > 0) {
-            val receiptNo = "REC-${System.currentTimeMillis().toString().takeLast(6)}"
-            val payment = FeePaymentEntity(
-                receiptNo = receiptNo,
-                admissionNo = student.admissionNo,
-                studentName = student.name,
-                courseName = student.courseName,
-                amount = student.paidFees,
-                paymentDate = student.dateOfJoining,
-                paymentMode = "Cash / Initial",
-                paymentPlan = student.paymentPlan,
-                installmentMonth = "Initial Admission Fee",
-                nextDueDate = student.nextDueDate,
-                collectedBy = creatorId,
-                remarks = "Initial fee payment at admission"
-            )
-            dao.insertPayment(payment)
+        feeBundle.initialPayment?.let { payment ->
+            upsertFeePaymentFromCloud(payment)
         }
-
-        // If student has pending fees, generate installment records
-        if (student.pendingFees > 0) {
-            if (student.paymentPlan == "ONE-TIME") {
-                dao.insertInstallment(
-                    FeeInstallmentEntity(
-                        admissionNo = student.admissionNo,
-                        studentName = student.name,
-                        courseName = student.courseName,
-                        installmentNumber = 1,
-                        monthName = "Full Payment Balance",
-                        dueDate = student.nextDueDate.ifEmpty { student.dateOfJoining },
-                        installmentAmount = student.pendingFees,
-                        amountPaid = 0.0,
-                        remainingAmount = student.pendingFees,
-                        status = "PENDING"
-                    )
-                )
-            } else {
-                val instCount = if (student.installmentCount > 0) {
-                    student.installmentCount.coerceIn(1, 24)
-                } else if (student.monthlyFeeAmount > 0) {
-                    Math.ceil(student.pendingFees / student.monthlyFeeAmount).toInt().coerceIn(1, 12)
-                } else 3
-
-                val sdfDate = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault())
-                val sdfMonth = SimpleDateFormat("MMMM yyyy", Locale.getDefault())
-                val baseCal = Calendar.getInstance().apply {
-                    val parsed = try {
-                        if (student.nextDueDate.isNotBlank()) sdfDate.parse(student.nextDueDate) else null
-                    } catch (_: Exception) { null }
-                    if (parsed != null) {
-                        time = parsed
-                    } else {
-                        add(Calendar.MONTH, 1)
-                    }
-                }
-
-                val perInst = Math.round(student.pendingFees / instCount).toDouble()
-                for (i in 0 until instCount) {
-                    val instCal = (baseCal.clone() as Calendar).apply { add(Calendar.MONTH, i) }
-                    val mName = "${sdfMonth.format(instCal.time)} (Inst. ${i + 1}/$instCount)"
-                    val dDate = sdfDate.format(instCal.time)
-                    val amt = if (i == instCount - 1) student.pendingFees - (perInst * (instCount - 1)) else perInst
-                    dao.insertInstallment(
-                        FeeInstallmentEntity(
-                            admissionNo = student.admissionNo,
-                            studentName = student.name,
-                            courseName = student.courseName,
-                            installmentNumber = i + 1,
-                            monthName = mName,
-                            dueDate = dDate,
-                            installmentAmount = amt,
-                            amountPaid = 0.0,
-                            remainingAmount = amt,
-                            status = "PENDING"
-                        )
-                    )
-                }
-            }
+        feeBundle.installments.forEach { installment ->
+            upsertFeeInstallmentFromCloud(installment)
         }
-
-        syncCloud { fs, uid ->
-            fs.saveStudent(uid, normalizedStudent)
-            dao.getPaymentsForStudentFlow(normalizedStudent.admissionNo).first().forEach { pay ->
-                fs.saveFeePayment(uid, pay)
-            }
-            dao.getInstallmentsForStudentFlow(normalizedStudent.admissionNo).first().forEach { inst ->
-                fs.saveFeeInstallment(uid, inst)
-            }
-        }
-        logAudit(creatorId, "STAFF", "STUDENT_ADDED", "Registered student: ${normalizedStudent.name} (${normalizedStudent.admissionNo})")
     }
 
     suspend fun updateStudent(student: StudentEntity, modifierId: String = "ADMIN") {

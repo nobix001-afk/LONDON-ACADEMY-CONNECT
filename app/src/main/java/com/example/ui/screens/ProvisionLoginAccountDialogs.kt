@@ -10,7 +10,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.ErrorOutline
-import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.*
@@ -24,35 +24,38 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
-import com.example.data.firebase.CreatedMemberResponse
+import com.example.data.firebase.CreatedSparkInvitation
 import com.example.data.firebase.EMPLOYEE_PROVISIONABLE_ROLES
-import com.example.data.firebase.FunctionsCallResult
-import com.example.data.firebase.PERMANENT_OWNER_USERNAME
-import com.example.data.firebase.isPermanentOwnerIdentifier
-import com.example.data.firebase.normalizeUsername
+import com.example.data.firebase.SPARK_INVITATION_EXPIRY_HOURS
+import com.example.data.firebase.SparkInvitationPolicy
+import com.example.data.firebase.SparkInvitationResult
 import com.example.data.model.EmployeeEntity
 import com.example.data.model.StudentEntity
 import com.example.ui.theme.*
 import com.example.ui.viewmodel.EduViewModel
 
 /**
- * Reusable dialog allowing Admin Main Account (OWNER) or an active ADMIN to provision
- * a Firebase Authentication login account for ANY existing employee record without an authUid.
+ * Spark-compatible dialog allowing Admin Main Account (OWNER) or an active ADMIN to create
+ * a single-use activation invitation linked to ANY existing employee record without an authUid
+ * (including HARSHLA004).
+ *
+ * Security invariants:
  * - Requires explicit role selection (SUB_ADMIN, TEACHER, or STAFF) — never inferred from department.
- * - Preserves all existing employee details without creating duplicate records.
- * - Uses the server-configured DEFAULT_TEMP_PASSWORD secret + mustChangePassword = true.
+ * - Manually entered permanent username (trim + lowercase); blocks reserved OWNER IDs.
+ * - Generates a token-only activation link (72h expiry); zero Cloud Functions or shared passwords.
+ * - Preserves all existing employee profile and attendance history.
  */
 @Composable
 internal fun ProvisionEmployeeLoginDialog(
     employee: EmployeeEntity,
     viewModel: EduViewModel,
-    onProvisioned: (CreatedMemberResponse) -> Unit,
+    onInvitationCreated: (CreatedSparkInvitation) -> Unit,
     onDismiss: () -> Unit
 ) {
     // Explicit role selection required: starts unselected so role is never guessed from department
     var selectedRole by remember(employee.employeeId) { mutableStateOf<String?>(null) }
     var portalUserId by remember(employee.employeeId) {
-        mutableStateOf(normalizeUsername(employee.employeeId))
+        mutableStateOf(SparkInvitationPolicy.normalizePortalUserId(employee.employeeId))
     }
     var isSubmitting by remember(employee.employeeId) { mutableStateOf(false) }
     var errorMessage by remember(employee.employeeId) { mutableStateOf<String?>(null) }
@@ -79,19 +82,19 @@ internal fun ProvisionEmployeeLoginDialog(
                 ) {
                     Icon(
                         imageVector = Icons.Default.PersonAdd,
-                        contentDescription = "Create Employee Login Account",
+                        contentDescription = "Create Employee Login Invitation",
                         tint = RoyalMaroon,
                         modifier = Modifier.size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Create Login Account",
+                            text = "Create Login Invitation",
                             style = AcademyTextStyles.SectionHeading,
                             fontSize = 18.sp,
                             color = RoyalNavy
                         )
                         Text(
-                            text = "Link existing employee to Firebase Authentication",
+                            text = "Link existing employee via single-use Spark activation link",
                             fontFamily = InterFontFamily,
                             fontSize = 12.sp,
                             color = MutedText
@@ -124,7 +127,7 @@ internal fun ProvisionEmployeeLoginDialog(
                             color = DarkText
                         )
                         Text(
-                            text = "Branch: ${employee.branchName} • All existing profile & attendance data will be preserved.",
+                            text = "Branch: ${employee.branchName} • All existing profile & attendance records will be preserved.",
                             fontFamily = InterFontFamily,
                             fontSize = 11.sp,
                             color = MutedText
@@ -189,12 +192,12 @@ internal fun ProvisionEmployeeLoginDialog(
                         portalUserId = it
                         errorMessage = null
                     },
-                    label = { Text("Login Username *", fontFamily = InterFontFamily) },
-                    placeholder = { Text("e.g. ${normalizeUsername(employee.employeeId)}", fontFamily = InterFontFamily) },
+                    label = { Text("Permanent Login Username *", fontFamily = InterFontFamily) },
+                    placeholder = { Text("e.g. ${SparkInvitationPolicy.normalizePortalUserId(employee.employeeId)}", fontFamily = InterFontFamily) },
                     supportingText = {
-                        val normalized = normalizeUsername(portalUserId)
+                        val normalized = SparkInvitationPolicy.normalizePortalUserId(portalUserId)
                         Text(
-                            text = if (normalized.isNotBlank()) "Normalized login ID: $normalized" else "3-60 characters (letters, numbers, '.', '_', '-')",
+                            text = if (normalized.isNotBlank()) "Permanent login ID: $normalized" else "3-40 characters (letters, numbers, '.', '_', '-')",
                             fontFamily = InterFontFamily,
                             fontSize = 11.sp
                         )
@@ -230,13 +233,13 @@ internal fun ProvisionEmployeeLoginDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Key,
-                            contentDescription = "Server temporary password",
+                            imageVector = Icons.Default.Link,
+                            contentDescription = "Single-use activation link",
                             tint = RoyalNavy,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "The academy's server-configured temporary password will be assigned automatically. On first sign-in, this employee must set a new personal password.",
+                            text = "Generates a token-only activation link (valid ${SPARK_INVITATION_EXPIRY_HOURS}h). When ${employee.name} activates it and chooses their own personal password, their Firebase Auth UID is linked automatically to employee ${employee.employeeId}.",
                             fontFamily = InterFontFamily,
                             fontSize = 12.sp,
                             color = DarkText
@@ -293,17 +296,13 @@ internal fun ProvisionEmployeeLoginDialog(
                     Button(
                         onClick = {
                             val roleChoice = selectedRole
-                            val normalized = normalizeUsername(portalUserId)
                             if (roleChoice == null || roleChoice !in EMPLOYEE_PROVISIONABLE_ROLES) {
                                 errorMessage = "Please explicitly select a role: SUB_ADMIN, TEACHER, or STAFF."
                                 return@Button
                             }
-                            if (normalized.length < 3) {
-                                errorMessage = "Login username must be at least 3 characters."
-                                return@Button
-                            }
-                            if (isPermanentOwnerIdentifier(normalized)) {
-                                errorMessage = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
+                            val usernameErr = SparkInvitationPolicy.validatePortalUserId(portalUserId)
+                            if (usernameErr != null) {
+                                errorMessage = usernameErr
                                 return@Button
                             }
                             errorMessage = null
@@ -311,12 +310,12 @@ internal fun ProvisionEmployeeLoginDialog(
                             viewModel.provisionEmployeeLoginAccount(
                                 employee = employee,
                                 role = roleChoice,
-                                portalUserId = normalized
+                                portalUserId = portalUserId
                             ) { result ->
                                 isSubmitting = false
                                 when (result) {
-                                    is FunctionsCallResult.Success -> onProvisioned(result.data)
-                                    is FunctionsCallResult.Error -> errorMessage = result.message
+                                    is SparkInvitationResult.Success -> onInvitationCreated(result.data)
+                                    is SparkInvitationResult.Error -> errorMessage = result.message
                                 }
                             }
                         },
@@ -340,7 +339,7 @@ internal fun ProvisionEmployeeLoginDialog(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Creating...", fontFamily = PoppinsFontFamily, fontSize = 13.sp)
                         } else {
-                            Text("Create Login", fontFamily = PoppinsFontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Create Invite Link", fontFamily = PoppinsFontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }
@@ -350,21 +349,21 @@ internal fun ProvisionEmployeeLoginDialog(
 }
 
 /**
- * Reusable dialog allowing Admin Main Account (OWNER), active ADMIN, or active SUB_ADMIN
- * to provision a Firebase Authentication STUDENT login account for ANY existing student
- * record without a portalAuthUid.
- * - Preserves all existing student fees, attendance, admission details, and assigned teacher.
- * - Uses the server-configured DEFAULT_TEMP_PASSWORD secret + mustChangePassword = true.
+ * Spark-compatible dialog allowing Admin Main Account (OWNER), active ADMIN, or active SUB_ADMIN
+ * to create a single-use STUDENT activation invitation linked to ANY existing student record
+ * without a portalAuthUid.
+ * - Preserves all existing student fees, attendance, admission details, interviews, and assigned teacher.
+ * - Zero Cloud Functions or shared passwords.
  */
 @Composable
 internal fun ProvisionStudentLoginDialog(
     student: StudentEntity,
     viewModel: EduViewModel,
-    onProvisioned: (CreatedMemberResponse) -> Unit,
+    onInvitationCreated: (CreatedSparkInvitation) -> Unit,
     onDismiss: () -> Unit
 ) {
     val defaultUsername = remember(student.admissionNo, student.userId) {
-        normalizeUsername(student.userId.ifBlank { student.admissionNo.replace("-", "") })
+        SparkInvitationPolicy.normalizePortalUserId(student.userId.ifBlank { student.admissionNo.replace("-", "") })
     }
     var portalUserId by remember(student.admissionNo) { mutableStateOf(defaultUsername) }
     var isSubmitting by remember(student.admissionNo) { mutableStateOf(false) }
@@ -392,19 +391,19 @@ internal fun ProvisionStudentLoginDialog(
                 ) {
                     Icon(
                         imageVector = Icons.Default.School,
-                        contentDescription = "Create Student Login Account",
+                        contentDescription = "Create Student Login Invitation",
                         tint = RoyalMaroon,
                         modifier = Modifier.size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Create Student Login",
+                            text = "Create Student Invite",
                             style = AcademyTextStyles.SectionHeading,
                             fontSize = 18.sp,
                             color = RoyalNavy
                         )
                         Text(
-                            text = "Link existing student to Firebase Authentication (STUDENT)",
+                            text = "Link existing student via single-use Spark activation link",
                             fontFamily = InterFontFamily,
                             fontSize = 12.sp,
                             color = MutedText
@@ -437,7 +436,7 @@ internal fun ProvisionStudentLoginDialog(
                             color = DarkText
                         )
                         Text(
-                            text = "Existing fees (₹${student.paidFees.toInt()} paid / ₹${student.totalFees.toInt()} total), attendance, and admission details will be preserved.",
+                            text = "Existing fees (₹${student.paidFees.toInt()} paid / ₹${student.totalFees.toInt()} total), attendance, interviews, and admission details will be preserved.",
                             fontFamily = InterFontFamily,
                             fontSize = 11.sp,
                             color = MutedText
@@ -451,12 +450,12 @@ internal fun ProvisionStudentLoginDialog(
                         portalUserId = it
                         errorMessage = null
                     },
-                    label = { Text("Student Login Username *", fontFamily = InterFontFamily) },
+                    label = { Text("Permanent Student Username *", fontFamily = InterFontFamily) },
                     placeholder = { Text("e.g. $defaultUsername", fontFamily = InterFontFamily) },
                     supportingText = {
-                        val normalized = normalizeUsername(portalUserId)
+                        val normalized = SparkInvitationPolicy.normalizePortalUserId(portalUserId)
                         Text(
-                            text = if (normalized.isNotBlank()) "Normalized login ID: $normalized" else "3-60 characters (letters, numbers, '.', '_', '-')",
+                            text = if (normalized.isNotBlank()) "Permanent login ID: $normalized" else "3-40 characters (letters, numbers, '.', '_', '-')",
                             fontFamily = InterFontFamily,
                             fontSize = 11.sp
                         )
@@ -492,13 +491,13 @@ internal fun ProvisionStudentLoginDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Default.Key,
-                            contentDescription = "Server temporary password",
+                            imageVector = Icons.Default.Link,
+                            contentDescription = "Single-use activation link",
                             tint = RoyalNavy,
                             modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = "Assigns role STUDENT with the server-configured temporary password. The student must set a personal password on first sign-in.",
+                            text = "Creates a token-only STUDENT activation link (valid ${SPARK_INVITATION_EXPIRY_HOURS}h). The student sets their own personal password and links automatically to Admission #${student.admissionNo}.",
                             fontFamily = InterFontFamily,
                             fontSize = 12.sp,
                             color = DarkText
@@ -554,25 +553,21 @@ internal fun ProvisionStudentLoginDialog(
                     }
                     Button(
                         onClick = {
-                            val normalized = normalizeUsername(portalUserId)
-                            if (normalized.length < 3) {
-                                errorMessage = "Student username must be at least 3 characters."
-                                return@Button
-                            }
-                            if (isPermanentOwnerIdentifier(normalized)) {
-                                errorMessage = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
+                            val usernameErr = SparkInvitationPolicy.validatePortalUserId(portalUserId)
+                            if (usernameErr != null) {
+                                errorMessage = usernameErr
                                 return@Button
                             }
                             errorMessage = null
                             isSubmitting = true
                             viewModel.provisionStudentLoginAccount(
                                 student = student,
-                                portalUserId = normalized
+                                portalUserId = portalUserId
                             ) { result ->
                                 isSubmitting = false
                                 when (result) {
-                                    is FunctionsCallResult.Success -> onProvisioned(result.data)
-                                    is FunctionsCallResult.Error -> errorMessage = result.message
+                                    is SparkInvitationResult.Success -> onInvitationCreated(result.data)
+                                    is SparkInvitationResult.Error -> errorMessage = result.message
                                 }
                             }
                         },
@@ -596,7 +591,7 @@ internal fun ProvisionStudentLoginDialog(
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Creating...", fontFamily = PoppinsFontFamily, fontSize = 13.sp)
                         } else {
-                            Text("Create Login", fontFamily = PoppinsFontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Create Invite Link", fontFamily = PoppinsFontFamily, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
                 }

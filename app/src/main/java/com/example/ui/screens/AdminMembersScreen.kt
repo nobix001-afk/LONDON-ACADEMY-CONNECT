@@ -42,16 +42,22 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.R
+import com.example.data.firebase.CreatedSparkInvitation
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
-import com.example.data.firebase.FirestoreSubAdminPermissions
-import com.example.data.firebase.FunctionsCallResult
-import com.example.data.firebase.FunctionsClient
+import com.example.data.firebase.FirestoreAccountInvitation
 import com.example.data.firebase.GoogleAuthManager
+import com.example.data.firebase.LegacyBackfillExecutionReport
+import com.example.data.firebase.LegacyUsernameBackfillPlanner
+import com.example.data.firebase.LegacyUsernameBackfillRunner
 import com.example.data.firebase.PERMANENT_OWNER_EMAIL
 import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.SPARK_INVITATION_EXPIRY_HOURS
+import com.example.data.firebase.SecurityLogSanitizer
+import com.example.data.firebase.SparkInvitationPolicy
+import com.example.data.firebase.SparkInvitationRepository
+import com.example.data.firebase.SparkInvitationResult
 import com.example.data.firebase.isPermanentOwnerIdentifier
-import com.example.data.firebase.normalizeUsername
 import com.example.ui.components.OwnerPasswordResetDialog
 import com.example.ui.components.RoleBadge
 import com.example.ui.components.SectionHeader
@@ -69,123 +75,12 @@ import java.security.SecureRandom
 private const val TAG_ADMIN_MEMBERS = "AdminMembersScreen"
 private val PASSWORD_RESETTABLE_ROLES = setOf("ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
 
-internal data class AccountCreatedConfirmationPayload(
-    val title: String,
-    val displayName: String,
-    val role: String,
-    val loginId: String,
-    val notice: String
-)
-
 internal fun copyTextToClipboard(context: Context, label: String, text: String): Boolean {
     return runCatching {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         cm?.setPrimaryClip(ClipData.newPlainText(label, text))
         cm != null
     }.getOrDefault(false)
-}
-
-@Composable
-internal fun AccountCreatedConfirmationDialog(
-    payload: AccountCreatedConfirmationPayload,
-    onDismiss: () -> Unit
-) {
-    val context = LocalContext.current
-    var copied by remember(payload) { mutableStateOf(false) }
-
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        icon = {
-            Icon(
-                imageVector = Icons.Default.CheckCircle,
-                contentDescription = "Success",
-                tint = SuccessGreen,
-                modifier = Modifier.size(32.dp)
-            )
-        },
-        title = {
-            Text(
-                text = payload.title,
-                fontWeight = FontWeight.Bold
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = payload.notice,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Text(
-                            text = "${payload.displayName} (${payload.role})",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
-                        Text(
-                            text = "Login ID: ${payload.loginId}",
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            fontFamily = FontFamily.Monospace,
-                            color = PrimaryBlue,
-                            modifier = Modifier.testTag("created_member_login_id_text")
-                        )
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Text(
-                            text = "First-Login Security",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = "Assigned the academy's server-configured temporary password. This member must set a new personal password immediately upon first sign-in.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-
-                OutlinedButton(
-                    onClick = {
-                        copied = copyTextToClipboard(context, "Member Login ID", payload.loginId)
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .testTag("copy_created_login_id_button"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.ContentCopy,
-                        contentDescription = "Copy Login ID",
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text(
-                        text = if (copied) "Copied Login ID" else "Copy Login ID",
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("account_created_done_button")
-            ) {
-                Text("Done", fontWeight = FontWeight.Bold)
-            }
-        }
-    )
 }
 
 @Composable
@@ -222,11 +117,19 @@ fun AdminMembersSection(
         members.firstOrNull { it.uid == currentUid } ?: currentMember
     }
     val allowedRoles = remember(effectiveMember) {
-        effectiveMember?.allowedCreatableRoles() ?: emptyList()
+        SparkInvitationPolicy.allowedInvitationRoles(effectiveMember)
     }
     val canManageMembers = effectiveMember?.canManageAdminMember() == true
 
-    // Create Member form state
+    // Spark Invitation state
+    var invitations by remember { mutableStateOf<List<FirestoreAccountInvitation>>(emptyList()) }
+    var isLoadingInvitations by remember { mutableStateOf(true) }
+    var invitationListError by remember { mutableStateOf<String?>(null) }
+    var busyInvitationToken by remember { mutableStateOf<String?>(null) }
+    var revokeTarget by remember { mutableStateOf<FirestoreAccountInvitation?>(null) }
+    var createdInvitation by remember { mutableStateOf<CreatedSparkInvitation?>(null) }
+
+    // Create Invitation form state
     var selectedRole by remember(allowedRoles) {
         mutableStateOf(
             when {
@@ -242,10 +145,17 @@ fun AdminMembersSection(
     var createError by remember { mutableStateOf<String?>(null) }
 
     // Dialog states
-    var createdConfirmation by remember { mutableStateOf<AccountCreatedConfirmationPayload?>(null) }
     var resetTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
     var deleteTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
     var showOwnerCodeResetDialog by remember { mutableStateOf(false) }
+
+    // Owner-only manual legacy username reservation backfill state (never auto-run)
+    val isPermanentOwnerCaller = remember(effectiveMember) {
+        LegacyUsernameBackfillPlanner.isAuthorizedOwner(effectiveMember)
+    }
+    var isRunningLegacyBackfill by remember { mutableStateOf(false) }
+    var legacyBackfillReport by remember { mutableStateOf<LegacyBackfillExecutionReport?>(null) }
+    var legacyBackfillError by remember { mutableStateOf<String?>(null) }
 
     fun createRepo(): FirestoreAcademyRepository {
         val dbId = runCatching { appContext.getString(R.string.firestore_database_id).trim() }.getOrDefault("")
@@ -253,10 +163,14 @@ fun AdminMembersSection(
         return FirestoreAcademyRepository(firestore)
     }
 
+    fun createInvitationRepo(): SparkInvitationRepository = SparkInvitationRepository(appContext)
+
     fun refreshMembersManually() {
         coroutineScope.launch {
             isLoadingMembers = true
+            isLoadingInvitations = true
             listError = null
+            invitationListError = null
             try {
                 val result = withTimeout(15_000L) {
                     createRepo().fetchAcademyMembersOnce()
@@ -264,19 +178,40 @@ fun AdminMembersSection(
                 result.onSuccess { loaded ->
                     members = loaded
                 }.onFailure { err ->
-                    listError = err.localizedMessage?.takeIf { it.isNotBlank() }
+                    listError = SecurityLogSanitizer.sanitizeMessage(err.localizedMessage)
+                        .takeIf { it.isNotBlank() }
                         ?: "Unable to load members from academy/main/members."
                 }
-            } catch (e: TimeoutCancellationException) {
-                Log.e(TAG_ADMIN_MEMBERS, "Loading members timed out after 15s", e)
+            } catch (_: TimeoutCancellationException) {
+                Log.e(TAG_ADMIN_MEMBERS, "Loading members timed out after 15s")
                 listError = "Loading members timed out after 15 seconds. Tap Refresh to try again."
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e(TAG_ADMIN_MEMBERS, "Unexpected error loading members", t)
-                listError = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to load members."
+                Log.e(TAG_ADMIN_MEMBERS, "Unexpected error loading members: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}")
+                listError = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                    .takeIf { it.isNotBlank() } ?: "Unable to load members."
+            }
+            try {
+                val invResult = withTimeout(15_000L) {
+                    createInvitationRepo().fetchInvitationsOnce(effectiveMember)
+                }
+                invResult.onSuccess { loaded ->
+                    invitations = loaded
+                }.onFailure { err ->
+                    invitationListError = SecurityLogSanitizer.sanitizeMessage(err.localizedMessage)
+                        .takeIf { it.isNotBlank() }
+                        ?: "Unable to load account invitations."
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                invitationListError = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                    .takeIf { it.isNotBlank() }
+                    ?: "Unable to load account invitations."
             }
             isLoadingMembers = false
+            isLoadingInvitations = false
         }
     }
 
@@ -285,8 +220,12 @@ fun AdminMembersSection(
             val repo = createRepo()
             repo.observeAcademyMembers()
                 .catch { t ->
-                    Log.e(TAG_ADMIN_MEMBERS, "Snapshot error observing academy/main/members", t)
-                    listError = t.localizedMessage?.takeIf { it.isNotBlank() }
+                    Log.e(
+                        TAG_ADMIN_MEMBERS,
+                        "Snapshot error observing academy/main/members: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                    )
+                    listError = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                        .takeIf { it.isNotBlank() }
                         ?: "Permission denied or network error reading academy/main/members."
                     isLoadingMembers = false
                 }
@@ -298,30 +237,70 @@ fun AdminMembersSection(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            Log.e(TAG_ADMIN_MEMBERS, "Failed to start observing academy/main/members", t)
-            listError = t.localizedMessage?.takeIf { it.isNotBlank() } ?: "Unable to load members."
+            Log.e(
+                TAG_ADMIN_MEMBERS,
+                "Failed to start observing academy/main/members: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+            )
+            listError = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                .takeIf { it.isNotBlank() } ?: "Unable to load members."
             isLoadingMembers = false
         }
     }
 
-    fun submitCreateMember() {
-        if (isCreating) return
-        if (selectedRole !in allowedRoles) {
-            createError = "You do not have permission to create $selectedRole accounts."
-            return
+    LaunchedEffect(effectiveMember?.uid, effectiveMember?.role, effectiveMember?.isActive) {
+        val caller = effectiveMember
+        if (caller == null || !caller.isActive) {
+            invitations = emptyList()
+            isLoadingInvitations = false
+            return@LaunchedEffect
         }
-        val cleanName = fullName.trim()
-        val cleanId = normalizeUsername(loginId)
+        isLoadingInvitations = true
+        try {
+            createInvitationRepo().observeInvitations(caller)
+                .catch { t ->
+                    Log.e(
+                        TAG_ADMIN_MEMBERS,
+                        "Snapshot error observing account_invitations: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                    )
+                    invitationListError = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                        .takeIf { it.isNotBlank() }
+                        ?: "Unable to load account invitations."
+                    isLoadingInvitations = false
+                }
+                .collect { loaded ->
+                    invitations = loaded
+                    invitationListError = null
+                    isLoadingInvitations = false
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            invitationListError = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                .takeIf { it.isNotBlank() }
+                ?: "Unable to load account invitations."
+            isLoadingInvitations = false
+        }
+    }
 
-        if (cleanId.isBlank() || cleanName.isBlank()) {
-            createError = "Please enter both Login ID and Full Name."
+    fun submitCreateInvitation() {
+        if (isCreating) return
+        val caller = effectiveMember
+        if (!SparkInvitationPolicy.canCreateInvitationForRole(caller, selectedRole)) {
+            createError = "You do not have permission to create $selectedRole invitations."
             return
         }
-        if (isPermanentOwnerIdentifier(cleanId)) {
-            createError = "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account."
+        val usernameErr = SparkInvitationPolicy.validatePortalUserId(loginId)
+        if (usernameErr != null) {
+            createError = usernameErr
             return
         }
-        if (members.any { normalizeUsername(it.portalUserId) == cleanId }) {
+        val nameErr = SparkInvitationPolicy.validateDisplayName(fullName)
+        if (nameErr != null) {
+            createError = nameErr
+            return
+        }
+        val cleanId = SparkInvitationPolicy.normalizePortalUserId(loginId)
+        if (members.any { SparkInvitationPolicy.normalizePortalUserId(it.portalUserId) == cleanId }) {
             createError = "Username '$cleanId' is already in use. Usernames are case-insensitive."
             return
         }
@@ -332,33 +311,21 @@ fun AdminMembersSection(
         isCreating = true
 
         coroutineScope.launch {
-            val permissions = when (selectedRole) {
-                "ADMIN" -> FirestoreSubAdminPermissions.defaultForAdmin().toServerMap("ADMIN")
-                "SUB_ADMIN" -> FirestoreSubAdminPermissions.defaultForSubAdmin().toServerMap("SUB_ADMIN")
-                else -> null
-            }
-
-            when (
-                val result = FunctionsClient.createMember(
-                    role = selectedRole,
-                    portalUserId = cleanId,
-                    displayName = cleanName,
-                    permissions = permissions
-                )
-            ) {
-                is FunctionsCallResult.Success -> {
-                    val created = result.data
+            val result = createInvitationRepo().createInvitation(
+                caller = caller,
+                targetRole = selectedRole,
+                rawPortalUserId = loginId,
+                rawDisplayName = fullName,
+                existingMemberUsernames = members.map { it.portalUserId }.toSet()
+            )
+            when (result) {
+                is SparkInvitationResult.Success -> {
                     loginId = ""
                     fullName = ""
-                    createdConfirmation = AccountCreatedConfirmationPayload(
-                        title = "Account Created",
-                        displayName = created.displayName,
-                        role = created.role,
-                        loginId = created.portalUserId,
-                        notice = "Share the Login ID below with the new member. They must sign in with the academy temporary password and set their own password on first login."
-                    )
+                    createdInvitation = result.data
+                    actionStatus = "Invitation created for '${result.data.invitation.portalUserId}'."
                 }
-                is FunctionsCallResult.Error -> {
+                is SparkInvitationResult.Error -> {
                     createError = result.message
                 }
             }
@@ -416,216 +383,150 @@ fun AdminMembersSection(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // Create Member Form Card (shown only if caller has at least one creatable role)
+        // Create Spark Invitation Form Card (shown only if caller has at least one invitable role)
         if (allowedRoles.isNotEmpty()) {
             item {
-                Card(
+                SparkCreateInvitationCard(
+                    title = "Create Account Invitation",
+                    subtitle = "Assign a permanent username and generate a single-use token-only link (72h expiry)",
+                    allowedRoles = allowedRoles,
+                    selectedRole = selectedRole,
+                    onRoleSelected = { role ->
+                        selectedRole = role
+                        createError = null
+                    },
+                    usernameInput = loginId,
+                    onUsernameChange = {
+                        loginId = it
+                        createError = null
+                    },
+                    displayNameInput = fullName,
+                    onDisplayNameChange = {
+                        fullName = it
+                        createError = null
+                    },
+                    isCreating = isCreating,
+                    errorMessage = createError,
+                    onSubmit = { submitCreateInvitation() },
+                    cardTestTag = "admin_create_member_card",
+                    usernameInputTestTag = "create_member_login_id_input",
+                    nameInputTestTag = "create_member_name_input",
+                    submitButtonTestTag = "admin_create_member_submit_button",
+                    errorTestTag = "create_member_error_banner"
+                )
+            }
+        }
+
+        // Pending & Recent Account Invitations Section
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Account Invitations (${invitations.size})",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "Single-use activation links • username never embedded in URL",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+
+        if (invitationListError != null) {
+            item {
+                Surface(
+                    color = MaterialTheme.colorScheme.errorContainer,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = invitationListError.orEmpty(),
+                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        fontSize = 12.sp,
+                        modifier = Modifier.padding(12.dp)
+                    )
+                }
+            }
+        } else if (isLoadingInvitations) {
+            item {
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("admin_create_member_card"),
-                    shape = RoundedCornerShape(18.dp),
-                    colors = CardDefaults.cardColors(containerColor = PureWhite),
-                    border = BorderStroke(1.dp, BorderGrey),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                imageVector = Icons.Default.PersonAdd,
-                                contentDescription = null,
-                                tint = RoyalNavy,
-                                modifier = Modifier.size(22.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = "Create Academy Member",
-                                    style = AcademyTextStyles.SectionHeading,
-                                    color = RoyalNavy
-                                )
-                                Text(
-                                    text = "Server assigns the temporary password and requires a password change on first login",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    color = MutedText
-                                )
-                            }
-                        }
-
-                        // Role Selector Chips (horizontally scrollable for up to 5 roles)
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            allowedRoles.forEach { role ->
-                                FilterChip(
-                                    selected = selectedRole == role,
-                                    onClick = {
-                                        selectedRole = role
-                                        createError = null
-                                    },
-                                    label = {
-                                        Text(
-                                            text = role.replace("_", " "),
-                                            fontFamily = PoppinsFontFamily,
-                                            fontSize = 11.sp,
-                                            maxLines = 1
-                                        )
-                                    },
-                                    colors = FilterChipDefaults.filterChipColors(
-                                        selectedContainerColor = RoyalMaroon,
-                                        selectedLabelColor = PureWhite,
-                                        containerColor = LightGreyBg,
-                                        labelColor = RoyalNavy
-                                    ),
-                                    border = FilterChipDefaults.filterChipBorder(
-                                        enabled = true,
-                                        selected = selectedRole == role,
-                                        borderColor = BorderGrey,
-                                        selectedBorderColor = RoyalMaroon
-                                    ),
-                                    modifier = Modifier.testTag("member_role_chip_${role.lowercase()}")
-                                )
-                            }
-                        }
-
-                        OutlinedTextField(
-                            value = loginId,
-                            onValueChange = {
-                                loginId = it
-                                createError = null
-                            },
-                            label = { Text("Login ID (Username)") },
-                            placeholder = {
-                                Text(
-                                    when (selectedRole) {
-                                        "ADMIN" -> "e.g. admin_rahul"
-                                        "SUB_ADMIN" -> "e.g. subadmin01"
-                                        "TEACHER" -> "e.g. teacher101"
-                                        "STAFF" -> "e.g. staff101"
-                                        else -> "e.g. student101"
-                                    }
-                                )
-                            },
-                            singleLine = true,
-                            enabled = !isCreating,
-                            keyboardOptions = KeyboardOptions(
-                                keyboardType = KeyboardType.Ascii,
-                                imeAction = ImeAction.Next
-                            ),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("create_member_login_id_input")
-                        )
-
-                        OutlinedTextField(
-                            value = fullName,
-                            onValueChange = {
-                                fullName = it
-                                createError = null
-                            },
-                            label = { Text("Full Name") },
-                            placeholder = { Text("Member display name") },
-                            singleLine = true,
-                            enabled = !isCreating,
-                            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("create_member_name_input")
-                        )
-
-                        Surface(
-                            color = LightGreyBg,
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, BorderGrey),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Key,
-                                    contentDescription = "Server-managed temporary password",
-                                    tint = RoyalNavy,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text(
-                                    text = "A server-configured temporary password is assigned automatically. The member will be required to set a new personal password on first sign-in.",
-                                    fontFamily = InterFontFamily,
-                                    fontSize = 12.sp,
-                                    color = DarkText
-                                )
-                            }
-                        }
-
-                        if (createError != null) {
-                            Surface(
-                                color = MaterialTheme.colorScheme.errorContainer,
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("create_member_error_banner")
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(12.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.ErrorOutline,
-                                        contentDescription = "Error",
-                                        tint = MaterialTheme.colorScheme.onErrorContainer,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(
-                                        text = createError.orEmpty(),
-                                        color = MaterialTheme.colorScheme.onErrorContainer,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
-                        }
-
-                        Button(
-                            onClick = { submitCreateMember() },
-                            enabled = !isCreating,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(50.dp)
-                                .testTag("admin_create_member_submit_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = RoyalMaroon,
-                                contentColor = PureWhite
-                            )
-                        ) {
-                            if (isCreating) {
-                                CircularProgressIndicator(
-                                    color = PureWhite,
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text("Creating Member...", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
-                            } else {
-                                Icon(Icons.Default.PersonAdd, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Create ${selectedRole.replace("_", " ")}", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
-                            }
-                        }
-                    }
+                    CircularProgressIndicator(
+                        color = RoyalMaroon,
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Loading invitations...",
+                        fontSize = 12.sp,
+                        color = MutedText
+                    )
                 }
+            }
+        } else if (invitations.isEmpty()) {
+            item {
+                Surface(
+                    color = PureWhite,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "No account invitations yet. Create one above to reserve a username and share an activation link.",
+                        fontFamily = InterFontFamily,
+                        fontSize = 12.sp,
+                        color = MutedText,
+                        modifier = Modifier.padding(14.dp)
+                    )
+                }
+            }
+        } else {
+            items(invitations, key = { "inv_${it.token}" }) { invitation ->
+                val canRevoke = SparkInvitationPolicy.canRevokeInvitation(effectiveMember, invitation)
+                SparkInvitationRowCard(
+                    invitation = invitation,
+                    canRevoke = canRevoke,
+                    isBusy = busyInvitationToken == invitation.token,
+                    onCopyLink = {
+                        copyTextToClipboard(
+                            context = context,
+                            label = "Activation Link",
+                            text = invitation.tokenOnlyInvitationUrl()
+                        )
+                        actionError = null
+                        actionStatus = "Token-only activation link copied for '${invitation.portalUserId}'."
+                    },
+                    onShareLink = {
+                        shareTokenOnlyInvitationLink(context, invitation.tokenOnlyInvitationUrl())
+                    },
+                    onCopyUsername = {
+                        copyTextToClipboard(
+                            context = context,
+                            label = "Assigned Username",
+                            text = invitation.portalUserId
+                        )
+                        actionError = null
+                        actionStatus = "Assigned username '${invitation.portalUserId}' copied."
+                    },
+                    onRevokeClick = {
+                        actionError = null
+                        actionStatus = null
+                        revokeTarget = invitation
+                    }
+                )
             }
         }
 
@@ -718,6 +619,118 @@ fun AdminMembersSection(
             }
         }
 
+        if (isPermanentOwnerCaller) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("owner_legacy_username_backfill_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Shield,
+                                contentDescription = "Legacy Username Protection",
+                                tint = RoyalNavy,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Text(
+                                text = "Legacy Username Protection (Owner Only)",
+                                fontFamily = PoppinsFontFamily,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = RoyalNavy
+                            )
+                        }
+                        Text(
+                            text = "Reserves pre-Spark legacy member usernames in username_reservations so Sub-Admins cannot create shadowing invitations. Safe, idempotent, and never overwrites existing reservations.",
+                            fontFamily = InterFontFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                            color = MutedText
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                if (isRunningLegacyBackfill) return@OutlinedButton
+                                isRunningLegacyBackfill = true
+                                legacyBackfillError = null
+                                legacyBackfillReport = null
+                                coroutineScope.launch {
+                                    when (val res = LegacyUsernameBackfillRunner(appContext).runOwnerBackfill(effectiveMember)) {
+                                        is SparkInvitationResult.Success -> {
+                                            legacyBackfillReport = res.data
+                                            actionStatus = res.data.summaryMessage()
+                                            actionError = null
+                                        }
+                                        is SparkInvitationResult.Error -> {
+                                            legacyBackfillError = res.message
+                                        }
+                                    }
+                                    isRunningLegacyBackfill = false
+                                }
+                            },
+                            enabled = !isRunningLegacyBackfill,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, RoyalNavy),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("run_legacy_username_backfill_button")
+                        ) {
+                            if (isRunningLegacyBackfill) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    strokeWidth = 2.dp,
+                                    color = RoyalNavy
+                                )
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Reserving Legacy Usernames...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            } else {
+                                Text("Reserve Legacy Member Usernames", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                        }
+                        if (legacyBackfillError != null) {
+                            Text(
+                                text = legacyBackfillError.orEmpty(),
+                                color = MaterialTheme.colorScheme.error,
+                                fontSize = 11.sp
+                            )
+                        }
+                        legacyBackfillReport?.let { report ->
+                            Text(
+                                text = report.summaryMessage(),
+                                color = RoyalNavy,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                            if (report.conflicts.isNotEmpty()) {
+                                report.conflicts.take(5).forEach { conflict ->
+                                    Text(
+                                        text = "• ${conflict.portalUserId}: ${conflict.reason}",
+                                        color = RoyalDarkRed,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         if (listError != null) {
             item {
                 Surface(
@@ -768,8 +781,11 @@ fun AdminMembersSection(
                     isPermanentOwnerIdentifier(member.email) ||
                     isPermanentOwnerIdentifier(member.portalUserId)
                 val isSelf = member.uid == currentUid
+                val isSuperseded = member.accountStatus.equals("SUPERSEDED", ignoreCase = true) ||
+                    !member.supersededByUid.isNullOrBlank()
                 val isRowBusy = busyMemberUid == member.uid
-                val canResetPassword = !isProtectedOwner && member.role.uppercase() in PASSWORD_RESETTABLE_ROLES
+                val canResetPassword = !isProtectedOwner && !isSuperseded &&
+                    member.role.uppercase() in PASSWORD_RESETTABLE_ROLES
 
                 Card(
                     modifier = Modifier
@@ -792,10 +808,17 @@ fun AdminMembersSection(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
+                                val safeEmailForDisplay = member.email.takeIf {
+                                    it.isNotBlank() && !SecurityLogSanitizer.isSyntheticAuthEmail(it)
+                                }
                                 val resolvedDisplayName = if (isProtectedOwner && com.example.data.firebase.isLegacyOwnerDisplayName(member.displayName)) {
                                     com.example.data.firebase.PERMANENT_OWNER_DISPLAY_NAME
                                 } else {
-                                    member.displayName.ifBlank { member.portalUserId.ifBlank { member.email } }
+                                    member.displayName.ifBlank {
+                                        member.portalUserId.ifBlank {
+                                            safeEmailForDisplay ?: "Member (${member.uid.take(6)})"
+                                        }
+                                    }
                                 }
                                 Text(
                                     text = resolvedDisplayName,
@@ -809,8 +832,8 @@ fun AdminMembersSection(
                                         append("ID: $PERMANENT_OWNER_USERNAME • $PERMANENT_OWNER_EMAIL")
                                     } else if (member.portalUserId.isNotBlank()) {
                                         append("ID: ${member.portalUserId}")
-                                    } else if (member.email.isNotBlank()) {
-                                        append(member.email)
+                                    } else if (safeEmailForDisplay != null) {
+                                        append(safeEmailForDisplay)
                                     }
                                     if (isSelf) {
                                         if (isNotEmpty()) append(" • ")
@@ -832,7 +855,13 @@ fun AdminMembersSection(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 RoleBadge(role = member.role)
-                                StatusPill(if (member.isActive) "ACTIVE" else "INACTIVE")
+                                StatusPill(
+                                    when {
+                                        isSuperseded -> "SUPERSEDED"
+                                        member.isActive -> "ACTIVE"
+                                        else -> "INACTIVE"
+                                    }
+                                )
                             }
                         }
 
@@ -965,15 +994,15 @@ fun AdminMembersSection(
                                     ) {
                                         Icon(
                                             imageVector = Icons.Default.LockReset,
-                                            contentDescription = "Reset Password",
+                                            contentDescription = "Recover Password",
                                             modifier = Modifier.size(16.dp)
                                         )
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Reset PW", fontSize = 12.sp)
+                                        Text("Recover PW", fontSize = 12.sp)
                                     }
                                 }
 
-                                if (!isSelf) {
+                                if (!isSelf && !isSuperseded) {
                                     OutlinedButton(
                                         onClick = {
                                             if (isRowBusy) return@OutlinedButton
@@ -982,15 +1011,16 @@ fun AdminMembersSection(
                                             busyMemberUid = member.uid
                                             val targetActive = !member.isActive
                                             coroutineScope.launch {
-                                                when (val res = FunctionsClient.setMemberActive(member.uid, targetActive)) {
-                                                    is FunctionsCallResult.Success -> {
-                                                        actionStatus = if (res.data.isActive) {
-                                                            "Activated ${member.displayName.ifBlank { member.portalUserId }}."
+                                                when (val res = createInvitationRepo().setMemberActiveSpark(effectiveMember, member, targetActive)) {
+                                                    is SparkInvitationResult.Success -> {
+                                                        val label = member.displayName.ifBlank { member.portalUserId }
+                                                        actionStatus = if (targetActive) {
+                                                            "Activated $label."
                                                         } else {
-                                                            "Deactivated ${member.displayName.ifBlank { member.portalUserId }}."
+                                                            "Deactivated $label — academy Firestore access and login directory sign-in are revoked immediately."
                                                         }
                                                     }
-                                                    is FunctionsCallResult.Error -> {
+                                                    is SparkInvitationResult.Error -> {
                                                         actionError = res.message
                                                     }
                                                 }
@@ -1014,7 +1044,9 @@ fun AdminMembersSection(
                                             fontSize = 12.sp
                                         )
                                     }
+                                }
 
+                                if (!isSelf) {
                                     OutlinedButton(
                                         onClick = {
                                             actionError = null
@@ -1047,33 +1079,58 @@ fun AdminMembersSection(
         item { Spacer(modifier = Modifier.height(72.dp)) }
     }
 
-    // Account created / password reset confirmation dialog (never displays passwords)
-    createdConfirmation?.let { payload ->
-        AccountCreatedConfirmationDialog(
-            payload = payload,
-            onDismiss = { createdConfirmation = null }
+    // Spark invitation created dialog (token-only URL + separately displayed assigned username)
+    createdInvitation?.let { created ->
+        SparkInvitationCreatedDialog(
+            created = created,
+            onDismiss = { createdInvitation = null }
         )
     }
 
-    // Reset password dialog (resets to server-configured temporary default password)
+    // Spark invitation revoke confirmation dialog
+    revokeTarget?.let { target ->
+        SparkRevokeInvitationDialog(
+            invitation = target,
+            isBusy = busyInvitationToken == target.token,
+            onConfirm = {
+                if (busyInvitationToken != null) return@SparkRevokeInvitationDialog
+                busyInvitationToken = target.token
+                coroutineScope.launch {
+                    when (val res = createInvitationRepo().revokeInvitation(effectiveMember, target)) {
+                        is SparkInvitationResult.Success -> {
+                            actionError = null
+                            actionStatus = "Invitation revoked and username '${target.portalUserId}' released."
+                            revokeTarget = null
+                        }
+                        is SparkInvitationResult.Error -> {
+                            actionError = res.message
+                            revokeTarget = null
+                        }
+                    }
+                    busyInvitationToken = null
+                }
+            },
+            onDismiss = { revokeTarget = null }
+        )
+    }
+
+    // Spark Account Recovery Invitation dialog (replaces Cloud Functions temporary password reset)
     resetTarget?.let { member ->
-        ResetMemberPasswordDialog(
+        SparkRecoveryInvitationDialog(
+            caller = effectiveMember,
             member = member,
+            repository = createInvitationRepo(),
             onDismiss = { resetTarget = null },
-            onPasswordResetSuccess = {
+            onRecoveryInvitationCreated = { created ->
                 resetTarget = null
-                createdConfirmation = AccountCreatedConfirmationPayload(
-                    title = "Password Reset Complete",
-                    displayName = member.displayName.ifBlank { member.portalUserId },
-                    role = member.role,
-                    loginId = member.portalUserId.ifBlank { member.email },
-                    notice = "Password has been reset to the academy's server-configured temporary password. This member must set a new personal password on their next login."
-                )
+                actionError = null
+                actionStatus = "Spark recovery invitation created for '${created.invitation.portalUserId}'."
+                createdInvitation = created
             }
         )
     }
 
-    // Delete member confirmation dialog
+    // Delete member confirmation dialog (Spark Firestore atomic revocation)
     deleteTarget?.let { member ->
         var isDeleting by remember(member.uid) { mutableStateOf(false) }
         var deleteDialogError by remember(member.uid) { mutableStateOf<String?>(null) }
@@ -1087,11 +1144,16 @@ fun AdminMembersSection(
                     tint = RoyalDarkRed
                 )
             },
-            title = { Text("Delete Member?", fontWeight = FontWeight.Bold) },
+            title = { Text("Remove Member Access?", fontWeight = FontWeight.Bold) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Permanently remove ${member.displayName.ifBlank { member.portalUserId }} (${member.role})? They will immediately lose login access."
+                        text = "Remove ${member.displayName.ifBlank { member.portalUserId }} (${member.role}) from London Academy Connect? Their Firestore member record, login directory entry, and username reservation will be deleted immediately so they cannot access academy data."
+                    )
+                    Text(
+                        text = "Historical employee/student records (attendance, fees, interviews) are preserved. Note: on Firebase Spark, the old Firebase Auth UID cannot be deleted client-side and remains an auth-only account with zero academy access unless optionally removed in Firebase Console.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (deleteDialogError != null) {
                         Text(
@@ -1109,12 +1171,12 @@ fun AdminMembersSection(
                         isDeleting = true
                         deleteDialogError = null
                         coroutineScope.launch {
-                            when (val res = FunctionsClient.deleteMember(member.uid)) {
-                                is FunctionsCallResult.Success -> {
-                                    actionStatus = "Deleted ${member.displayName.ifBlank { member.portalUserId }}."
+                            when (val res = createInvitationRepo().deleteMemberSpark(effectiveMember, member)) {
+                                is SparkInvitationResult.Success -> {
+                                    actionStatus = "Removed academy access for ${member.displayName.ifBlank { member.portalUserId }} (historical records preserved)."
                                     deleteTarget = null
                                 }
-                                is FunctionsCallResult.Error -> {
+                                is SparkInvitationResult.Error -> {
                                     deleteDialogError = res.message
                                 }
                             }
@@ -1125,7 +1187,7 @@ fun AdminMembersSection(
                     colors = ButtonDefaults.buttonColors(containerColor = RoyalDarkRed),
                     modifier = Modifier.testTag("confirm_delete_member_button")
                 ) {
-                    Text(if (isDeleting) "Deleting..." else "Delete", fontWeight = FontWeight.Bold)
+                    Text(if (isDeleting) "Removing..." else "Remove Access", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1162,33 +1224,35 @@ fun AdminMembersSection(
 }
 
 @Composable
-private fun ResetMemberPasswordDialog(
+private fun SparkRecoveryInvitationDialog(
+    caller: FirestoreAcademyMember?,
     member: FirestoreAcademyMember,
+    repository: SparkInvitationRepository,
     onDismiss: () -> Unit,
-    onPasswordResetSuccess: () -> Unit
+    onRecoveryInvitationCreated: (CreatedSparkInvitation) -> Unit
 ) {
     val coroutineScope = rememberCoroutineScope()
-    var isResetting by remember(member.uid) { mutableStateOf(false) }
+    var isCreating by remember(member.uid) { mutableStateOf(false) }
     var dialogError by remember(member.uid) { mutableStateOf<String?>(null) }
 
     AlertDialog(
-        onDismissRequest = { if (!isResetting) onDismiss() },
+        onDismissRequest = { if (!isCreating) onDismiss() },
         icon = {
             Icon(
                 imageVector = Icons.Default.Key,
-                contentDescription = "Reset password",
+                contentDescription = "Create Spark recovery link",
                 tint = PrimaryBlue
             )
         },
-        title = { Text("Reset to Temporary Password?", fontWeight = FontWeight.Bold) },
+        title = { Text("Create Password Recovery Link?", fontWeight = FontWeight.Bold) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Reset the password for ${member.displayName.ifBlank { member.portalUserId }} (${member.role}) to the academy's server-configured temporary password?",
+                    text = "Generate a single-use Spark Account Recovery Link (valid $SPARK_INVITATION_EXPIRY_HOURS hours) for ${member.displayName.ifBlank { member.portalUserId }} (${member.role}, username '${member.portalUserId}')?",
                     style = MaterialTheme.typography.bodySmall
                 )
                 Text(
-                    text = "Active sessions will be revoked and the member will be required to set a new personal password on their next sign-in.",
+                    text = "When activated, the user sets a new personal password with a rotated Firebase Auth UID. Their permanent username, role, permissions, and linked employee/student records are preserved, and the previous UID is atomically marked SUPERSEDED.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -1205,31 +1269,31 @@ private fun ResetMemberPasswordDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    if (isResetting) return@Button
-                    isResetting = true
+                    if (isCreating) return@Button
+                    isCreating = true
                     dialogError = null
                     coroutineScope.launch {
-                        when (val res = FunctionsClient.resetMemberPassword(member.uid)) {
-                            is FunctionsCallResult.Success -> {
-                                onPasswordResetSuccess()
+                        when (val res = repository.createRecoveryInvitation(caller = caller, targetMember = member)) {
+                            is SparkInvitationResult.Success -> {
+                                onRecoveryInvitationCreated(res.data)
                             }
-                            is FunctionsCallResult.Error -> {
+                            is SparkInvitationResult.Error -> {
                                 dialogError = res.message
                             }
                         }
-                        isResetting = false
+                        isCreating = false
                     }
                 },
-                enabled = !isResetting,
+                enabled = !isCreating,
                 modifier = Modifier.testTag("confirm_reset_member_password_button")
             ) {
-                Text(if (isResetting) "Resetting..." else "Reset Password", fontWeight = FontWeight.Bold)
+                Text(if (isCreating) "Creating Link..." else "Create Recovery Link", fontWeight = FontWeight.Bold)
             }
         },
         dismissButton = {
             TextButton(
                 onClick = onDismiss,
-                enabled = !isResetting
+                enabled = !isCreating
             ) {
                 Text("Cancel")
             }

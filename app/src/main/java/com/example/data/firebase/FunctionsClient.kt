@@ -54,9 +54,13 @@ data class CompletePasswordChangeResponse(
 )
 
 /**
- * Thin wrapper around Cloud Functions v2 callables in asia-southeast1.
- * Every call is wrapped in try/catch with a 15-second timeout and never logs or persists passwords.
+ * Legacy Cloud Functions wrapper — DISABLED on Firebase Spark free plan.
+ *
+ * All active account creation, linking, recovery, activation/deactivation, deletion,
+ * and Owner reset flows have been migrated to Spark-compatible Firestore + Auth
+ * workflows (`SparkInvitationRepository`, `SparkActivationRepository`, `GoogleAuthManager`).
  */
+@Deprecated("Cloud Functions are disabled on Firebase Spark free plan. Use SparkInvitationRepository instead.")
 object FunctionsClient {
 
     private const val TAG = "FunctionsClient"
@@ -317,33 +321,11 @@ object FunctionsClient {
         payload: Map<String, Any>,
         parser: (Map<String, Any?>) -> T
     ): FunctionsCallResult<T> {
-        return try {
-            val rawResult = withTimeout(CALL_TIMEOUT_MS) {
-                val callable = functions()
-                    .getHttpsCallable(functionName)
-                    .apply { setTimeout(CALL_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
-                callable.call(payload).await().getData()
-            }
-            @Suppress("UNCHECKED_CAST")
-            val map = (rawResult as? Map<String, Any?>) ?: emptyMap()
-            FunctionsCallResult.Success(parser(map))
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG, "Callable '$functionName' timed out after 15 seconds", e)
-            FunctionsCallResult.Error(
-                message = "Request timed out after 15 seconds. Please check your internet connection and try again.",
-                errorCode = FirebaseFunctionsException.Code.DEADLINE_EXCEEDED
-            )
-        } catch (e: CancellationException) {
-            throw e
-        } catch (t: Throwable) {
-            val fnCode = generateSequence(t) { it.cause }
-                .filterIsInstance<FirebaseFunctionsException>()
-                .firstOrNull()
-                ?.code
-            val formatted = formatFunctionsError(functionName, t)
-            Log.e(TAG, "Callable '$functionName' failed: $formatted", t)
-            FunctionsCallResult.Error(message = formatted, errorCode = fnCode)
-        }
+        Log.w(TAG, "Blocked legacy Cloud Function call '$functionName' on Firebase Spark plan.")
+        return FunctionsCallResult.Error(
+            message = "Cloud Functions are disabled on the Firebase Spark free plan. Use the Spark invitation/recovery flow instead.",
+            errorCode = FirebaseFunctionsException.Code.FAILED_PRECONDITION
+        )
     }
 
     private fun formatFunctionsError(functionName: String, t: Throwable): String {

@@ -32,13 +32,15 @@ import com.google.firebase.auth.FirebaseUser
 import com.google.firebase.auth.GoogleAuthProvider
 import com.google.firebase.auth.OAuthProvider
 import com.google.firebase.auth.auth
-import com.google.firebase.functions.FirebaseFunctionsException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
@@ -158,8 +160,8 @@ object GoogleAuthManager {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.w(TAG, "Pending browser Google sign-in did not complete: ${e.message}", e)
-            GoogleSignInResult.Error(e.localizedMessage ?: "Browser Google Sign-In failed.")
+            Log.w(TAG, "Pending browser Google sign-in did not complete: ${SecurityLogSanitizer.sanitizeThrowableSummary(e)}")
+            GoogleSignInResult.Error(SecurityLogSanitizer.sanitizeMessage(e.localizedMessage).ifBlank { "Browser Google Sign-In failed." })
         }
     }
 
@@ -321,16 +323,16 @@ object GoogleAuthManager {
         } catch (e: CancellationException) {
             throw e
         } catch (e: FirebaseAuthException) {
-            Log.w(TAG, "Google Browser Sign-In FirebaseAuthException (${e.errorCode}): ${e.message}", e)
-            val msg = e.localizedMessage.orEmpty()
+            Log.w(TAG, "Google Browser Sign-In FirebaseAuthException (${e.errorCode}): ${SecurityLogSanitizer.sanitizeThrowableSummary(e)}")
+            val msg = SecurityLogSanitizer.sanitizeMessage(e.localizedMessage)
             if (msg.contains("canceled", ignoreCase = true) || msg.contains("cancelled", ignoreCase = true)) {
                 GoogleSignInResult.Cancelled("Browser sign-in window was closed.")
             } else {
                 GoogleSignInResult.Error("Google Browser Sign-In failed (${e.errorCode}): ${msg.ifBlank { "Please check internet & Firebase configuration." }}")
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Google Browser Sign-In failed: ${e.message}", e)
-            val msg = e.localizedMessage.orEmpty()
+            Log.w(TAG, "Google Browser Sign-In failed: ${SecurityLogSanitizer.sanitizeThrowableSummary(e)}")
+            val msg = SecurityLogSanitizer.sanitizeMessage(e.localizedMessage)
             if (msg.contains("canceled", ignoreCase = true) || msg.contains("cancelled", ignoreCase = true)) {
                 GoogleSignInResult.Cancelled("Browser sign-in window was closed.")
             } else {
@@ -358,53 +360,62 @@ object GoogleAuthManager {
 
     private const val AUTH_NETWORK_TIMEOUT_MS = 15_000L
 
+    private val _isPortalLoginInProgress = MutableStateFlow(false)
+    val isPortalLoginInProgress: StateFlow<Boolean> = _isPortalLoginInProgress.asStateFlow()
+
     suspend fun signInWithPortalIdAndPassword(
         portalUserId: String,
-        password: String
+        password: String,
+        context: Context? = null
     ): GoogleSignInResult {
         val cleanId = normalizeUsername(portalUserId)
         if (cleanId.isEmpty() || password.isEmpty()) {
             return GoogleSignInResult.Error("Please enter both User ID and Password.")
         }
-        val authEmail = resolvePortalLoginEmail(cleanId)
+
+        _isPortalLoginInProgress.value = true
         return try {
-            val authResult = withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
-                Firebase.auth.signInWithEmailAndPassword(authEmail, password).await()
+            val coordinator = SparkPortalLoginCoordinator(
+                directoryPort = FirebasePortalLoginDirectoryPort(resolvePortalFirestore(context)),
+                authPort = FirebasePortalLoginAuthPort(Firebase.auth),
+                timeoutMs = AUTH_NETWORK_TIMEOUT_MS
+            )
+            when (val outcome = coordinator.signIn(cleanId, password)) {
+                is PortalLoginOutcome.Success -> {
+                    val user = Firebase.auth.currentUser
+                    if (user != null && user.uid == outcome.uid) {
+                        GoogleSignInResult.Success(user)
+                    } else {
+                        signOutFirebaseImmediately()
+                        GoogleSignInResult.Error("Access denied. Contact your Admin.", isCredentialFailure = false)
+                    }
+                }
+                is PortalLoginOutcome.Error -> {
+                    GoogleSignInResult.Error(
+                        message = outcome.message,
+                        isCredentialFailure = outcome.isCredentialFailure
+                    )
+                }
             }
-            val user = authResult.user
-            if (user != null) {
-                GoogleSignInResult.Success(user)
-            } else {
-                GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
-            }
-        } catch (_: TimeoutCancellationException) {
-            Log.w(TAG, "ID/Password sign-in timed out after 15s")
-            GoogleSignInResult.Error("Sign-in timed out after 15 seconds. Please check your internet connection and try again.")
         } catch (e: CancellationException) {
             throw e
-        } catch (e: FirebaseAuthInvalidUserException) {
-            Log.w(TAG, "ID/Password sign-in invalid user (${e.errorCode})")
-            mapPortalSignInAuthError(e.errorCode, e.message, password)
-        } catch (e: FirebaseAuthInvalidCredentialsException) {
-            Log.w(TAG, "ID/Password sign-in invalid credentials (${e.errorCode})")
-            mapPortalSignInAuthError(e.errorCode, e.message, password)
-        } catch (e: FirebaseAuthException) {
-            Log.w(TAG, "ID/Password sign-in failed (${e.errorCode})")
-            mapPortalSignInAuthError(e.errorCode, e.message, password)
         } catch (t: Throwable) {
             Log.e(TAG, "ID/Password sign-in error: ${t.javaClass.simpleName}")
-            val detail = sanitizeFirebaseErrorDetail(t.message, "", password)
+            signOutFirebaseImmediately()
             GoogleSignInResult.Error(
-                message = "Sign-in failed (${t.javaClass.simpleName}): $detail",
+                message = "Sign-in failed. Please check your connection and try again.",
                 isCredentialFailure = false
             )
+        } finally {
+            _isPortalLoginInProgress.value = false
         }
     }
 
     internal fun mapPortalSignInAuthError(
         errorCode: String?,
         rawMessage: String?,
-        password: String
+        password: String,
+        authEmail: String = ""
     ): GoogleSignInResult.Error {
         val code = errorCode?.trim().orEmpty()
         return when (code) {
@@ -428,7 +439,7 @@ object GoogleAuthManager {
                 GoogleSignInResult.Error("Wrong ID or password", isCredentialFailure = true)
             else -> {
                 val displayCode = code.ifBlank { "UNKNOWN_AUTH_ERROR" }
-                val details = sanitizeFirebaseErrorDetail(rawMessage, "", password)
+                val details = sanitizeFirebaseErrorDetail(rawMessage, "", password, authEmail)
                 GoogleSignInResult.Error(
                     message = "Sign-in failed ($displayCode): $details",
                     isCredentialFailure = false
@@ -585,7 +596,7 @@ object GoogleAuthManager {
             }
             Result.failure(IllegalStateException(msg))
         } catch (t: Throwable) {
-            Log.e(TAG, "Password update error: ${t.javaClass.simpleName}", t)
+            Log.e(TAG, "Password update error: ${SecurityLogSanitizer.sanitizeThrowableSummary(t, listOf(currentPassword, newPassword))}")
             Result.failure(IllegalStateException("Could not update password. Please try again."))
         }
     }
@@ -703,37 +714,8 @@ object GoogleAuthManager {
         }
 
         return try {
-            // Explicitly await and inspect ensureOwnerAccount() BEFORE requesting a Firebase
-            // password reset email so first-time setup completes cleanly and nothing mutates
-            // the OWNER account after the single-use oobCode is generated.
-            when (val ensureResult = FunctionsClient.ensureOwnerAccount()) {
-                is FunctionsCallResult.Success -> {
-                    Log.i(TAG, "ensureOwnerAccount() verified permanent OWNER account before password reset")
-                }
-                is FunctionsCallResult.Error -> {
-                    val signedInAsOwner = Firebase.auth.currentUser?.email
-                        ?.equals(PERMANENT_OWNER_EMAIL, ignoreCase = true) == true
-                    val functionNotDeployed =
-                        ensureResult.errorCode == FirebaseFunctionsException.Code.NOT_FOUND ||
-                            ensureResult.message.contains("was not found", ignoreCase = true)
-                    if (signedInAsOwner || functionNotDeployed) {
-                        Log.w(
-                            TAG,
-                            "ensureOwnerAccount() did not complete (${ensureResult.errorCode ?: "UNKNOWN"}); proceeding with Firebase Auth reset email"
-                        )
-                    } else {
-                        val code = ensureResult.errorCode?.name ?: "ENSURE_OWNER_FAILED"
-                        Log.w(TAG, "Aborting Owner password reset email because ensureOwnerAccount() failed ($code)")
-                        return Result.failure(
-                            OwnerPasswordResetStageException(
-                                OwnerPasswordResetStage.SEND_EMAIL,
-                                "SEND EMAIL failure (ensureOwnerAccount)\nFirebase error code: $code\nDetails: ${sanitizeFirebaseErrorDetail(ensureResult.message, "", "")}"
-                            )
-                        )
-                    }
-                }
-            }
-
+            // Firebase Spark-compatible direct Firebase Auth reset email for permanent OWNER only.
+            // Never calls Cloud Functions.
             withTimeout(AUTH_NETWORK_TIMEOUT_MS) {
                 Firebase.auth.useAppLanguage()
                 Firebase.auth.sendPasswordResetEmail(PERMANENT_OWNER_EMAIL).await()
@@ -954,20 +936,14 @@ object GoogleAuthManager {
     private fun sanitizeFirebaseErrorDetail(
         rawMessage: String?,
         oobCode: String,
-        newPassword: String
+        newPassword: String,
+        authEmail: String = ""
     ): String {
-        var sanitized = rawMessage?.trim().orEmpty()
-        if (sanitized.isEmpty()) return "No additional error details returned by Firebase."
-        if (oobCode.isNotEmpty()) {
-            sanitized = sanitized.replace(oobCode, "[REDACTED]")
-        }
-        if (newPassword.isNotEmpty()) {
-            sanitized = sanitized.replace(newPassword, "[REDACTED]")
-        }
-        sanitized = sanitized
-            .replace(Regex("AIza[0-9A-Za-z_\\-]{20,}"), "[REDACTED]")
-            .replace(Regex("(?i)(oobCode|apiKey|idToken|refreshToken|token)=[^&\\s]+"), "$1=[REDACTED]")
-        return sanitized
+        val raw = rawMessage?.trim().orEmpty()
+        if (raw.isEmpty()) return "No additional error details returned by Firebase."
+        val explicitSecrets = listOf(oobCode, newPassword, authEmail).filter { it.isNotBlank() }
+        return SecurityLogSanitizer.sanitizeMessage(raw, explicitSecrets)
+            .ifBlank { "No additional error details returned by Firebase." }
     }
 
     private val exitCleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -979,7 +955,9 @@ object GoogleAuthManager {
      */
     fun signOutFirebaseImmediately() {
         runCatching { Firebase.auth.signOut() }
-            .onFailure { Log.w(TAG, "Failed to sign out Firebase Auth immediately", it) }
+            .onFailure {
+                Log.w(TAG, "Failed to sign out Firebase Auth immediately: ${SecurityLogSanitizer.sanitizeThrowableSummary(it)}")
+            }
     }
 
     /**

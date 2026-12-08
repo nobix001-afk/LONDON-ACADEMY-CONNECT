@@ -924,10 +924,17 @@ fun SubAdminStudentDetailsDialog(
                                     errorMsg = "Please enter valid Name, Contact, Course & Total Fees."
                                     return@Button
                                 }
-                                val instCount = when (paymentPlan) {
-                                    "ONE-TIME", "YEARLY" -> 1
-                                    else -> (installmentCountText.toIntOrNull() ?: 3).coerceIn(1, 36)
+                                val rawInstCount = installmentCountText.toIntOrNull()
+                                if (paymentPlan != "ONE-TIME" && paymentPlan != "YEARLY" &&
+                                    (rawInstCount == null || rawInstCount !in 1..com.example.data.firebase.StudentInitialFeeSchedulePlanner.MAX_INITIAL_INSTALLMENTS)
+                                ) {
+                                    errorMsg = "Installment count must be between 1 and ${com.example.data.firebase.StudentInitialFeeSchedulePlanner.MAX_INITIAL_INSTALLMENTS}."
+                                    return@Button
                                 }
+                                val instCount = com.example.data.firebase.StudentInitialFeeSchedulePlanner.normalizeInstallmentCount(
+                                    paymentPlan = paymentPlan,
+                                    installmentCount = rawInstCount ?: 1
+                                )
                                 val newPending = max(0.0, parsedTotal - student.paidFees)
                                 val perInst = if (instCount > 0) newPending / instCount else newPending
                                 val updated = student.copy(

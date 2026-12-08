@@ -27,6 +27,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import com.example.data.firebase.CreatedSparkInvitation
+import com.example.data.firebase.SPARK_INVITATION_EXPIRY_HOURS
 import com.example.ui.theme.BorderGrey
 import com.example.ui.theme.DarkText
 import com.example.ui.theme.ErrorRed
@@ -161,10 +163,10 @@ fun StudentRegistrationDialog(
     var nextDueDate by remember { mutableStateOf(defaultNextDue) }
     var installmentAmountText by remember { mutableStateOf("") }
 
-    // 4. Student Login Credentials (provisioned via server createMember with DEFAULT_TEMP_PASSWORD)
+    // 4. Student Login Credentials (Spark single-use activation invitation)
     var studentUserId by remember { mutableStateOf("") }
     var isSubmitting by remember { mutableStateOf(false) }
-    var createdConfirmation by remember { mutableStateOf<AccountCreatedConfirmationPayload?>(null) }
+    var createdInvitation by remember { mutableStateOf<CreatedSparkInvitation?>(null) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
     // 5. Optional Interview / Placement Details at Admission
@@ -191,12 +193,14 @@ fun StudentRegistrationDialog(
         }
     }
 
+    val pendingRegistrations by viewModel.pendingStudentRegistrations.collectAsState()
     val totalFees = totalFeesText.toDoubleOrNull() ?: 0.0
     val initialPaid = initialPaidText.toDoubleOrNull() ?: 0.0
     val pendingFees = max(0.0, totalFees - initialPaid)
+    val parsedInstallmentInput = installmentCountText.toIntOrNull()
     val effectiveInstallmentCount = when (selectedPlan) {
         "ONE-TIME", "YEARLY" -> 1
-        else -> (installmentCountText.toIntOrNull() ?: 3).coerceIn(1, 36)
+        else -> (parsedInstallmentInput ?: 3).coerceIn(1, com.example.data.firebase.StudentInitialFeeSchedulePlanner.MAX_INITIAL_INSTALLMENTS)
     }
 
     LaunchedEffect(pendingFees, effectiveInstallmentCount, selectedPlan) {
@@ -280,6 +284,73 @@ fun StudentRegistrationDialog(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    if (pendingRegistrations.isNotEmpty()) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("pending_student_registrations_card")
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "Interrupted Registration(s) Ready to Resume",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                pendingRegistrations.forEach { pendingReg ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = "${pendingReg.student.name} (#${pendingReg.student.admissionNo})",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                            Text(
+                                                text = "Synced ${pendingReg.lastSyncedInstallmentCount}/${pendingReg.expectedInstallmentCount} installments • @${pendingReg.portalUserId}",
+                                                fontSize = 11.sp,
+                                                color = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Button(
+                                            onClick = {
+                                                if (isSubmitting) return@Button
+                                                errorMessage = null
+                                                isSubmitting = true
+                                                viewModel.resumePendingStudentRegistration(pendingReg.studentDocId) { success, msg, invitation ->
+                                                    isSubmitting = false
+                                                    if (success && invitation != null) {
+                                                        createdInvitation = invitation
+                                                    } else if (success) {
+                                                        onDismiss()
+                                                    } else {
+                                                        errorMessage = msg
+                                                    }
+                                                }
+                                            },
+                                            enabled = !isSubmitting,
+                                            modifier = Modifier
+                                                .height(48.dp)
+                                                .testTag("resume_pending_registration_btn_${pendingReg.studentDocId}")
+                                        ) {
+                                            Text("Resume", fontSize = 12.sp)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     // 1. Personal & Family Details
                     Text("1. Student & Family Details", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = PrimaryBlue)
 
@@ -755,7 +826,7 @@ fun StudentRegistrationDialog(
                             OutlinedTextField(
                                 value = installmentCountText,
                                 onValueChange = { installmentCountText = it.filter { ch -> ch.isDigit() } },
-                                label = { Text("No. of Installments") },
+                                label = { Text("No. of Installments (1–24)") },
                                 modifier = Modifier
                                     .weight(1f)
                                     .testTag("input_installment_count"),
@@ -848,12 +919,12 @@ fun StudentRegistrationDialog(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Key,
-                                contentDescription = "Server temporary password",
+                                contentDescription = "Spark activation invitation",
                                 tint = RoyalNavy,
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "A Firebase STUDENT login account is created automatically using the server-configured temporary password. The student must set a personal password on first sign-in.",
+                                text = "Creates a single-use Spark activation link (valid $SPARK_INVITATION_EXPIRY_HOURS hours) bound to this permanent username. No temporary password is used — the student sets their own personal password when activating.",
                                 fontSize = 11.sp,
                                 color = DarkText
                             )
@@ -1060,6 +1131,21 @@ fun StudentRegistrationDialog(
                             errorMessage = "Total fees must be greater than 0"
                             return@Button
                         }
+                        if (selectedPlan != "ONE-TIME" && selectedPlan != "YEARLY") {
+                            val rawCount = installmentCountText.toIntOrNull()
+                            val countErr = if (rawCount == null) {
+                                "Please enter a valid number of installments (1 to 24)."
+                            } else {
+                                com.example.data.firebase.StudentInitialFeeSchedulePlanner.validateInstallmentCount(
+                                    paymentPlan = selectedPlan,
+                                    installmentCount = rawCount
+                                )
+                            }
+                            if (countErr != null) {
+                                errorMessage = countErr
+                                return@Button
+                            }
+                        }
                         val trainer = selectedTrainer ?: trainers.firstOrNull() ?: employees.firstOrNull()
                         if (trainer == null) {
                             errorMessage = "No trainer available to assign"
@@ -1097,7 +1183,7 @@ fun StudentRegistrationDialog(
                             userId = studentUserId,
                             monthlyAmount = installmentAmountText.toDoubleOrNull() ?: 0.0,
                             nextDueDate = nextDueDate
-                        ) { success, msg, createdMember ->
+                        ) { success, msg, invitation ->
                             isSubmitting = false
                             if (success) {
                                 val allDrafts = buildList {
@@ -1128,14 +1214,8 @@ fun StudentRegistrationDialog(
                                         remarks = iv.remarks
                                     )
                                 }
-                                if (createdMember != null) {
-                                    createdConfirmation = AccountCreatedConfirmationPayload(
-                                        title = "Student Registered & Login Created",
-                                        displayName = createdMember.displayName,
-                                        role = createdMember.role,
-                                        loginId = createdMember.portalUserId,
-                                        notice = "Student admission #${admissionNo.trim()} is saved and linked to Firebase Authentication. Share the Login ID below; they must sign in with the academy temporary password and set a personal password on first login."
-                                    )
+                                if (invitation != null) {
+                                    createdInvitation = invitation
                                 } else {
                                     onDismiss()
                                 }
@@ -1158,9 +1238,9 @@ fun StudentRegistrationDialog(
                             strokeWidth = 2.dp
                         )
                         Spacer(modifier = Modifier.width(8.dp))
-                        Text("Provisioning Student Login...", fontWeight = FontWeight.Bold)
+                        Text("Creating Student Invitation...", fontWeight = FontWeight.Bold)
                     } else {
-                        Text("Save & Add Student", fontWeight = FontWeight.Bold)
+                        Text("Save & Create Activation Link", fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1189,11 +1269,11 @@ fun StudentRegistrationDialog(
         )
     }
 
-    createdConfirmation?.let { payload ->
-        AccountCreatedConfirmationDialog(
-            payload = payload,
+    createdInvitation?.let { created ->
+        SparkInvitationCreatedDialog(
+            created = created,
             onDismiss = {
-                createdConfirmation = null
+                createdInvitation = null
                 onDismiss()
             }
         )

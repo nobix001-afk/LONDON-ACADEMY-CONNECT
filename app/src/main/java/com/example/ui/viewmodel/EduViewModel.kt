@@ -11,17 +11,22 @@ import com.example.data.AppMediaStorage
 import com.example.data.ExcelExporter
 import com.example.data.ExcelExporter.ExcelSheet
 import com.example.data.PasswordHasher
-import com.example.data.firebase.CreatedMemberResponse
+import com.example.data.firebase.CreatedSparkInvitation
 import com.example.data.firebase.EMPLOYEE_PROVISIONABLE_ROLES
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
-import com.example.data.firebase.FunctionsCallResult
-import com.example.data.firebase.FunctionsClient
 import com.example.data.firebase.OperationType
 import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.PendingStudentRegistration
+import com.example.data.firebase.PendingStudentRegistrationStore
+import com.example.data.firebase.SparkInvitationPolicy
+import com.example.data.firebase.SparkInvitationRepository
+import com.example.data.firebase.SparkInvitationResult
+import com.example.data.firebase.StudentInitialFeeSchedulePlanner
 import com.example.data.firebase.handleFirestoreError
 import com.example.data.firebase.isPermanentOwnerIdentifier
 import com.example.data.firebase.normalizeUsername
+import com.example.data.firebase.sanitizeFirestoreId
 import com.example.data.model.*
 import com.example.data.repository.EduRepository
 import java.io.File
@@ -85,6 +90,17 @@ class EduViewModel(
 
     private val _migrationState = MutableStateFlow<OwnerMigrationUiState>(OwnerMigrationUiState.Idle)
     val migrationState: StateFlow<OwnerMigrationUiState> = _migrationState.asStateFlow()
+
+    private val pendingRegistrationStore: PendingStudentRegistrationStore by lazy {
+        PendingStudentRegistrationStore.fromContext(firestoreRepo.firestoreDb.app.applicationContext)
+    }
+
+    private val _pendingStudentRegistrations = MutableStateFlow<List<PendingStudentRegistration>>(emptyList())
+    val pendingStudentRegistrations: StateFlow<List<PendingStudentRegistration>> = _pendingStudentRegistrations.asStateFlow()
+
+    private fun refreshPendingStudentRegistrations() {
+        _pendingStudentRegistrations.value = pendingRegistrationStore.listForCaller(authenticatedMember)
+    }
 
     @Volatile
     private var initialCloudSyncDone = false
@@ -152,6 +168,7 @@ class EduViewModel(
     }
 
     init {
+        refreshPendingStudentRegistrations()
         authenticatedMember?.let { member ->
             bindAuthenticatedMemberImmediate(member)
         }
@@ -407,12 +424,16 @@ class EduViewModel(
         } else {
             rawMemberName.ifBlank { "Academy Member" }
         }
+        val rawEmail = normalizeUsername(member.email.ifBlank { firebaseEmail })
+        val safePublicEmail = rawEmail.takeUnless {
+            com.example.data.firebase.SecurityLogSanitizer.isSyntheticAuthEmail(it)
+        }.orEmpty()
         _currentUser.value = UserEntity(
             userId = portalId,
             name = displayName,
             role = mappedRole,
             contactNo = "",
-            email = normalizeUsername(member.email.ifBlank { firebaseEmail }),
+            email = safePublicEmail,
             isActive = member.isActive
         )
         _currentDestination.value = when (mappedRole) {
@@ -452,11 +473,15 @@ class EduViewModel(
                     }
                 }
                 val today = SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(Date())
+                val rawEmpEmail = member.email.ifBlank { firebaseEmail }
+                val safeEmpEmail = rawEmpEmail.takeUnless {
+                    com.example.data.firebase.SecurityLogSanitizer.isSyntheticAuthEmail(it)
+                }.orEmpty()
                 _currentEmployee.value = matched ?: EmployeeEntity(
                     employeeId = member.linkedEntityId.ifBlank { member.portalUserId.ifBlank { member.uid } },
                     name = member.displayName.ifBlank { firebaseDisplayName.ifBlank { "Staff Member" } },
                     contactNo = "",
-                    email = member.email.ifBlank { firebaseEmail },
+                    email = safeEmpEmail,
                     department = if (member.role.equals("TEACHER", ignoreCase = true)) "Teaching Staff" else "Staff",
                     dateOfJoining = today,
                     canManageStudents = member.role.equals("TEACHER", ignoreCase = true),
@@ -477,51 +502,56 @@ class EduViewModel(
         }
     }
 
+    private fun createSparkInvitationRepo(): SparkInvitationRepository =
+        SparkInvitationRepository(
+            db = firestoreRepo.firestoreDb,
+            pendingRegistrationStore = pendingRegistrationStore
+        )
+
     fun createAdditionalAdmin(
         userId: String,
         name: String,
         contactNo: String,
         email: String,
-        onResult: (Boolean, String) -> Unit = { _, _ -> }
+        onResult: (SparkInvitationResult<CreatedSparkInvitation>) -> Unit = {}
     ) {
         val actor = _currentUser.value
-        val canCreateAdmins = authenticatedMember?.canCreateRole("ADMIN") == true
+        val caller = authenticatedMember
+        val canCreateAdmins = caller != null && SparkInvitationPolicy.canCreateInvitationForRole(caller, "ADMIN")
         if (actor == null || actor.role != UserRole.ADMIN || !canCreateAdmins) {
-            val msg = "Only Admin Main Account or an active Admin can create new Administrator accounts."
+            val msg = "Only Admin Main Account or an active Admin can invite new Administrator accounts."
             showMessage(msg, isError = true)
-            onResult(false, msg)
+            onResult(SparkInvitationResult.Error(msg, "PERMISSION_DENIED"))
             return
         }
         viewModelScope.launch {
-            val cleanId = com.example.data.firebase.normalizeUsername(userId)
+            val cleanId = SparkInvitationPolicy.normalizePortalUserId(userId)
             val cleanName = name.trim()
-            val defaultAdminPerms = com.example.data.firebase.FirestoreSubAdminPermissions
-                .defaultForAdmin()
-                .toServerMap("ADMIN")
-            when (
-                val serverResult = com.example.data.firebase.FunctionsClient.createMember(
-                    role = "ADMIN",
-                    portalUserId = cleanId,
-                    displayName = cleanName,
-                    permissions = defaultAdminPerms
-                )
-            ) {
-                is com.example.data.firebase.FunctionsCallResult.Error -> {
-                    showMessage(serverResult.message, isError = true)
-                    onResult(false, serverResult.message)
+            val existingUsernames = allUsers.value.map { it.userId }.toSet()
+            val result = createSparkInvitationRepo().createInvitation(
+                caller = caller,
+                targetRole = "ADMIN",
+                rawPortalUserId = cleanId,
+                rawDisplayName = cleanName,
+                existingMemberUsernames = existingUsernames
+            )
+            when (result) {
+                is SparkInvitationResult.Error -> {
+                    showMessage(result.message, isError = true)
+                    onResult(result)
                 }
-                is com.example.data.firebase.FunctionsCallResult.Success -> {
+                is SparkInvitationResult.Success -> {
                     // Cache non-secret profile locally (no password stored locally)
                     repository.createAdditionalAdmin(
                         actorAdminId = actor.userId,
-                        userId = serverResult.data.portalUserId,
-                        name = serverResult.data.displayName,
+                        userId = result.data.invitation.portalUserId,
+                        name = result.data.invitation.displayName,
                         contactNo = contactNo,
                         email = email
                     )
-                    val msg = "Administrator '${serverResult.data.displayName}' (${serverResult.data.portalUserId}) created. They must change the temporary password on first login."
+                    val msg = "Administrator invitation created for '${result.data.invitation.displayName}' (${result.data.invitation.portalUserId}). Share the single-use activation link."
                     showMessage(msg)
-                    onResult(true, msg)
+                    onResult(result)
                 }
             }
         }
@@ -531,29 +561,9 @@ class EduViewModel(
         targetAdminId: String,
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        val actor = _currentUser.value
-        val canManageAdmins = authenticatedMember?.canCreateRole("ADMIN") == true
-        if (actor == null || actor.role != UserRole.ADMIN || !canManageAdmins) {
-            val msg = "Only Admin Main Account or an active Admin can remove another Administrator."
-            showMessage(msg, isError = true)
-            onResult(false, msg)
-            return
-        }
-        viewModelScope.launch {
-            val result = repository.removeSecondaryAdmin(
-                targetAdminId = targetAdminId,
-                actorAdminId = actor.userId
-            )
-            result.onSuccess {
-                val msg = "Administrator '$targetAdminId' removed."
-                showMessage(msg)
-                onResult(true, msg)
-            }.onFailure { err ->
-                val msg = err.message ?: "Unable to remove administrator."
-                showMessage(msg, isError = true)
-                onResult(false, msg)
-            }
-        }
+        val msg = "Administrator deactivation and removal are enforced via Firestore in the Members tab so cloud access is revoked immediately."
+        showMessage(msg, isError = true)
+        onResult(false, msg)
     }
 
     fun logout() {
@@ -577,7 +587,7 @@ class EduViewModel(
         newPassword: String,
         onResult: (Boolean, String) -> Unit = { _, _ -> }
     ) {
-        val msg = "Passwords are managed by Firebase Auth. Open the Members tab to reset '$targetUserId's password."
+        val msg = "Direct password resets are unavailable on Firebase Spark. Open the Members tab and issue a single-use Spark Recovery Invitation for '$targetUserId'."
         showMessage(msg, isError = true)
         onResult(false, msg)
     }
@@ -1044,29 +1054,57 @@ class EduViewModel(
         userId: String,
         monthlyAmount: Double = 0.0,
         nextDueDate: String = "",
-        onResult: (Boolean, String, CreatedMemberResponse?) -> Unit
+        onResult: (Boolean, String, CreatedSparkInvitation?) -> Unit
     ) {
         viewModelScope.launch {
             val caller = authenticatedMember
-            if (caller == null || !caller.canCreateRole("STUDENT")) {
+            val callerRole = caller?.role?.trim()?.uppercase().orEmpty()
+            val subAdminAllowed = callerRole != "SUB_ADMIN" || (caller?.permissions?.canCreateStudents == true)
+            if (caller == null ||
+                !caller.isAccountUsable() ||
+                !caller.canCreateRole("STUDENT") ||
+                !SparkInvitationPolicy.canCreateInvitationForRole(caller, "STUDENT") ||
+                !subAdminAllowed
+            ) {
                 onResult(false, "You are not authorized to register student accounts.", null)
                 return@launch
             }
 
+            val installmentCountErr = StudentInitialFeeSchedulePlanner.validateInstallmentCount(
+                paymentPlan = paymentPlan,
+                installmentCount = installmentCount
+            )
+            if (installmentCountErr != null) {
+                showMessage(installmentCountErr, isError = true)
+                onResult(false, installmentCountErr, null)
+                return@launch
+            }
+            val normalizedInstCount = StudentInitialFeeSchedulePlanner.normalizeInstallmentCount(
+                paymentPlan = paymentPlan,
+                installmentCount = installmentCount
+            )
+
             val cleanAdmissionNo = admissionNo.trim()
-            val existing = allStudents.value.firstOrNull { it.admissionNo.equals(cleanAdmissionNo, ignoreCase = true) }
-            if (existing != null) {
-                onResult(false, "Admission number $cleanAdmissionNo already exists! Must be unique.", null)
+            val usernameErr = SparkInvitationPolicy.validatePortalUserId(userId)
+            if (usernameErr != null) {
+                onResult(false, usernameErr, null)
+                return@launch
+            }
+            val normalizedUserId = SparkInvitationPolicy.normalizePortalUserId(userId)
+
+            // If this exact student + username has an interrupted local checkpoint (e.g., after app
+            // restart or continuation failure), resume it idempotently instead of blocking locally.
+            val matchingPending = pendingRegistrationStore.findMatching(cleanAdmissionNo, normalizedUserId)
+            if (matchingPending != null &&
+                (callerRole in setOf("OWNER", "ADMIN") || matchingPending.createdByUid == caller.uid)
+            ) {
+                resumePendingStudentRegistration(matchingPending.studentDocId, onResult)
                 return@launch
             }
 
-            val normalizedUserId = normalizeUsername(userId)
-            if (normalizedUserId.isBlank()) {
-                onResult(false, "Student User ID is required.", null)
-                return@launch
-            }
-            if (isPermanentOwnerIdentifier(normalizedUserId)) {
-                onResult(false, "Username '$PERMANENT_OWNER_USERNAME' is reserved for Admin Main Account.", null)
+            val existing = allStudents.value.firstOrNull { it.admissionNo.equals(cleanAdmissionNo, ignoreCase = true) }
+            if (existing != null) {
+                onResult(false, "Admission number $cleanAdmissionNo already exists! Must be unique.", null)
                 return@launch
             }
 
@@ -1076,77 +1114,136 @@ class EduViewModel(
                 return@launch
             }
 
-            // Provision the Firebase Auth account & /academy/main/members/{uid} on the server first
-            // using DEFAULT_TEMP_PASSWORD + mustChangePassword = true. If provisioning fails
-            // (duplicate username, unauthorized caller, or missing secret), do not create an unlinked student.
+            val pending = max(0.0, totalFees - paidFees)
+            val assignedTeacherUid = allEmployees.value
+                .firstOrNull { it.employeeId == assignedTeacherId }
+                ?.authUid
+                .orEmpty()
+            val student = StudentEntity(
+                admissionNo = cleanAdmissionNo,
+                name = name.trim(),
+                contactNo = contact.trim(),
+                address = address.trim(),
+                fatherName = fatherName.trim(),
+                motherName = motherName.trim(),
+                aadhaarCardUri = aadhaarCardUri.trim(),
+                courseName = courseName.trim(),
+                branchName = branchName.trim().ifBlank { "Main Campus (Delhi)" },
+                batchName = batchName.trim(),
+                batchTiming = batchTiming.trim(),
+                dateOfJoining = doj.trim(),
+                courseDuration = duration.trim(),
+                totalFees = totalFees,
+                paidFees = paidFees,
+                pendingFees = pending,
+                paymentPlan = paymentPlan,
+                installmentCount = normalizedInstCount,
+                assignedTeacherId = assignedTeacherId,
+                assignedTeacherName = assignedTeacherName,
+                userId = normalizedUserId,
+                monthlyFeeAmount = monthlyAmount,
+                nextDueDate = nextDueDate.trim(),
+                portalAuthUid = "",
+                assignedTeacherUid = assignedTeacherUid
+            )
+
+            // Atomically create the unlinked Firestore student record, single-use Spark STUDENT
+            // invitation, username reservation, and initial admission fee/installment records,
+            // verifying every expected installment in Firestore before inserting into Room.
+            val existingUsernames = allUsers.value.map { it.userId }.toSet()
+            val creator = _currentUser.value?.userId?.takeIf { it.isNotBlank() }
+                ?: caller.portalUserId.takeIf { it.isNotBlank() }
+                ?: caller.role.ifBlank { "ADMIN" }
             when (
-                val provisionResult = FunctionsClient.createMember(
-                    role = "STUDENT",
-                    portalUserId = normalizedUserId,
-                    displayName = name.trim(),
-                    linkedEntityId = cleanAdmissionNo
+                val inviteResult = createSparkInvitationRepo().createStudentRecordAndInvitation(
+                    caller = caller,
+                    student = student,
+                    rawPortalUserId = normalizedUserId,
+                    existingMemberUsernames = existingUsernames,
+                    collectedBy = creator
                 )
             ) {
-                is FunctionsCallResult.Error -> {
-                    showMessage(provisionResult.message, isError = true)
-                    onResult(false, provisionResult.message, null)
+                is SparkInvitationResult.Error -> {
+                    refreshPendingStudentRegistrations()
+                    showMessage(inviteResult.message, isError = true)
+                    onResult(false, inviteResult.message, null)
                     return@launch
                 }
-                is FunctionsCallResult.Success -> {
-                    val createdMember = provisionResult.data
-                    val pending = max(0.0, totalFees - paidFees)
-                    val assignedTeacherUid = allEmployees.value
-                        .firstOrNull { it.employeeId == assignedTeacherId }
-                        ?.authUid
-                        .orEmpty()
-                    val student = StudentEntity(
-                        admissionNo = cleanAdmissionNo,
-                        name = name.trim(),
-                        contactNo = contact.trim(),
-                        address = address.trim(),
-                        fatherName = fatherName.trim(),
-                        motherName = motherName.trim(),
-                        aadhaarCardUri = aadhaarCardUri.trim(),
-                        courseName = courseName.trim(),
-                        branchName = branchName.trim().ifBlank { "Main Campus (Delhi)" },
-                        batchName = batchName.trim(),
-                        batchTiming = batchTiming.trim(),
-                        dateOfJoining = doj.trim(),
-                        courseDuration = duration.trim(),
-                        totalFees = totalFees,
-                        paidFees = paidFees,
-                        pendingFees = pending,
-                        paymentPlan = paymentPlan,
-                        installmentCount = installmentCount.coerceAtLeast(1),
-                        assignedTeacherId = assignedTeacherId,
-                        assignedTeacherName = assignedTeacherName,
-                        userId = createdMember.portalUserId.ifBlank { normalizedUserId },
-                        monthlyFeeAmount = monthlyAmount,
-                        nextDueDate = nextDueDate.trim(),
-                        portalAuthUid = createdMember.uid,
-                        assignedTeacherUid = assignedTeacherUid
+                is SparkInvitationResult.Success -> {
+                    refreshPendingStudentRegistrations()
+                    repository.insertStudentFromAtomicRegistration(
+                        student = student,
+                        feeBundle = inviteResult.data.feeBundle,
+                        creatorId = creator
                     )
-
-                    val creator = _currentUser.value?.userId ?: "ADMIN"
-                    repository.insertStudent(student, creatorId = creator)
-                    showMessage("Student registered & Firebase login provisioned for Admission #$cleanAdmissionNo")
-                    onResult(true, "Student registered successfully", createdMember)
+                    showMessage("Student registered & Spark activation link created for Admission #$cleanAdmissionNo")
+                    onResult(true, "Student registered successfully", inviteResult.data.invitation)
                 }
             }
         }
     }
 
     /**
-     * Provisions a Firebase Authentication login account for an existing employee record
-     * without an authUid. Strictly restricted to permanent Admin Main Account (OWNER)
-     * and active ADMIN, requiring explicit role selection (SUB_ADMIN, TEACHER, or STAFF).
+     * Resumes an interrupted multi-batch student registration after a network interruption or
+     * app restart, completing only missing installments for the exact same student, invitation,
+     * and username reservation. Inserts into local Room ONLY after Firestore verification passes.
+     */
+    fun resumePendingStudentRegistration(
+        studentDocId: String,
+        onResult: (Boolean, String, CreatedSparkInvitation?) -> Unit
+    ) {
+        viewModelScope.launch {
+            val caller = authenticatedMember
+            val pending = pendingRegistrationStore.findByStudentDocId(studentDocId)
+            if (caller == null || !caller.isAccountUsable() || pending == null) {
+                refreshPendingStudentRegistrations()
+                val msg = if (caller == null || !caller.isAccountUsable()) {
+                    "You are not authorized to resume student registrations."
+                } else {
+                    "No pending interrupted registration found to resume."
+                }
+                showMessage(msg, isError = true)
+                onResult(false, msg, null)
+                return@launch
+            }
+
+            when (
+                val resumeResult = createSparkInvitationRepo().resumePendingStudentRegistration(
+                    caller = caller,
+                    studentDocId = studentDocId
+                )
+            ) {
+                is SparkInvitationResult.Error -> {
+                    refreshPendingStudentRegistrations()
+                    showMessage(resumeResult.message, isError = true)
+                    onResult(false, resumeResult.message, null)
+                }
+                is SparkInvitationResult.Success -> {
+                    refreshPendingStudentRegistrations()
+                    val authoritativeStudent = resumeResult.data.verifiedStudent ?: pending.student
+                    repository.insertStudentFromAtomicRegistration(
+                        student = authoritativeStudent,
+                        feeBundle = resumeResult.data.feeBundle,
+                        creatorId = pending.collectorId
+                    )
+                    showMessage("Resumed & verified all ${resumeResult.data.feeBundle.installments.size} installments for Admission #${authoritativeStudent.admissionNo}")
+                    onResult(true, "Student registration resumed and verified", resumeResult.data.invitation)
+                }
+            }
+        }
+    }
+
+    /**
+     * Creates a single-use Spark invitation linked to an existing employee record (e.g., HARSHLA004)
+     * without an authUid. Strictly restricted to permanent Admin Main Account (OWNER) and active
+     * ADMIN, requiring explicit role selection (SUB_ADMIN, TEACHER, or STAFF — never inferred from department).
+     * Preserves all existing employee records, profile details, and attendance history.
      */
     fun provisionEmployeeLoginAccount(
         employee: EmployeeEntity,
         role: String,
         portalUserId: String,
-        permissions: Map<String, Boolean>? = null,
-        onResult: (FunctionsCallResult<CreatedMemberResponse>) -> Unit
+        onResult: (SparkInvitationResult<CreatedSparkInvitation>) -> Unit
     ) {
         viewModelScope.launch {
             val caller = authenticatedMember
@@ -1154,45 +1251,48 @@ class EduViewModel(
                 val msg = if (employee.authUid.isNotBlank()) {
                     "This employee already has a linked Firebase login account."
                 } else {
-                    "Only Admin Main Account or an active Admin can create login accounts for existing employees."
+                    "Only Admin Main Account or an active Admin can create login invitations for existing employees."
                 }
-                onResult(FunctionsCallResult.Error(msg))
+                onResult(SparkInvitationResult.Error(msg, "PERMISSION_DENIED"))
                 return@launch
             }
 
             val cleanRole = role.trim().uppercase()
             if (cleanRole !in EMPLOYEE_PROVISIONABLE_ROLES) {
                 onResult(
-                    FunctionsCallResult.Error(
-                        "Please select a valid role: SUB_ADMIN, TEACHER, or STAFF."
+                    SparkInvitationResult.Error(
+                        "Please select a valid role: SUB_ADMIN, TEACHER, or STAFF.",
+                        "INVALID_ROLE"
                     )
                 )
                 return@launch
             }
 
-            val result = FunctionsClient.provisionEmployeeLoginAccount(
-                employeeId = employee.employeeId,
-                role = cleanRole,
-                portalUserId = portalUserId,
-                displayName = employee.name,
-                permissions = permissions
+            val linkedEmployeeDocId = sanitizeFirestoreId(employee.employeeId, "emp")
+            val result = createSparkInvitationRepo().createInvitation(
+                caller = caller,
+                targetRole = cleanRole,
+                rawPortalUserId = portalUserId,
+                rawDisplayName = employee.name,
+                linkedEntityType = "EMPLOYEE",
+                linkedEntityId = linkedEmployeeDocId
             )
-            if (result is FunctionsCallResult.Success) {
-                repository.updateEmployeeAuthUidLocal(employee.employeeId, result.data.uid)
-                showMessage("Login account '${result.data.portalUserId}' (${result.data.role}) linked to ${employee.name}!")
+            if (result is SparkInvitationResult.Success) {
+                showMessage("Spark activation invitation '${result.data.invitation.portalUserId}' ($cleanRole) created for ${employee.name}.")
             }
             onResult(result)
         }
     }
 
     /**
-     * Provisions a Firebase Authentication STUDENT login account for an existing student
-     * record without a portalAuthUid. Allowed for OWNER, active ADMIN, and active SUB_ADMIN.
+     * Creates a single-use Spark STUDENT invitation linked to an existing student record without a
+     * portalAuthUid. Allowed for OWNER, active ADMIN, and active SUB_ADMIN (with canCreateStudents).
+     * Preserves all existing student fees, attendance, admission details, and interviews.
      */
     fun provisionStudentLoginAccount(
         student: StudentEntity,
         portalUserId: String,
-        onResult: (FunctionsCallResult<CreatedMemberResponse>) -> Unit
+        onResult: (SparkInvitationResult<CreatedSparkInvitation>) -> Unit
     ) {
         viewModelScope.launch {
             val caller = authenticatedMember
@@ -1200,24 +1300,23 @@ class EduViewModel(
                 val msg = if (student.portalAuthUid.isNotBlank()) {
                     "This student already has a linked Firebase login account."
                 } else {
-                    "You are not authorized to create a login account for this student."
+                    "You are not authorized to create a login invitation for this student."
                 }
-                onResult(FunctionsCallResult.Error(msg))
+                onResult(SparkInvitationResult.Error(msg, "PERMISSION_DENIED"))
                 return@launch
             }
 
-            val result = FunctionsClient.provisionStudentLoginAccount(
-                admissionNo = student.admissionNo,
-                portalUserId = portalUserId,
-                displayName = student.name
+            val linkedStudentDocId = sanitizeFirestoreId(student.admissionNo, "stu")
+            val result = createSparkInvitationRepo().createInvitation(
+                caller = caller,
+                targetRole = "STUDENT",
+                rawPortalUserId = portalUserId,
+                rawDisplayName = student.name,
+                linkedEntityType = "STUDENT",
+                linkedEntityId = linkedStudentDocId
             )
-            if (result is FunctionsCallResult.Success) {
-                repository.updateStudentPortalAuthLocal(
-                    admissionNo = student.admissionNo,
-                    portalAuthUid = result.data.uid,
-                    portalUserId = result.data.portalUserId
-                )
-                showMessage("Student login '${result.data.portalUserId}' linked to ${student.name}!")
+            if (result is SparkInvitationResult.Success) {
+                showMessage("Spark student activation invitation '${result.data.invitation.portalUserId}' created for ${student.name}.")
             }
             onResult(result)
         }

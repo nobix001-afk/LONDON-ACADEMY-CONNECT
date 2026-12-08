@@ -156,15 +156,30 @@ data class FirestoreAcademyMember(
     val email: String = "",
     val portalUserId: String = "",
     val displayName: String = "",
+    val linkedEntityType: String = "",
     val linkedEntityId: String = "",
     val permissions: FirestoreSubAdminPermissions? = null,
     val mustChangePassword: Boolean = false,
+    val accountStatus: String = "ACTIVE",
+    val supersededByUid: String = "",
     val updatedAtMillis: Long = 0L
 ) {
     val isPermanentOwnerAccount: Boolean
         get() = role.equals("OWNER", ignoreCase = true) ||
             isPermanentOwnerIdentifier(email) ||
             isPermanentOwnerIdentifier(portalUserId)
+
+    /**
+     * Returns true ONLY when the member account is active and neither inactive, suspended,
+     * nor superseded by a recovered account. Permanent Owner is always usable.
+     */
+    fun isAccountUsable(): Boolean {
+        if (isPermanentOwnerAccount) return true
+        if (!isActive) return false
+        if (supersededByUid.isNotBlank()) return false
+        val normalizedStatus = accountStatus.trim().uppercase()
+        return normalizedStatus.isEmpty() || normalizedStatus == "ACTIVE"
+    }
 
     /**
      * Mandatory first-login password change applies strictly to ADMIN, SUB_ADMIN,
@@ -183,7 +198,7 @@ data class FirestoreAcademyMember(
      * - TEACHER, STAFF, STUDENT, or inactive accounts: empty list.
      */
     fun allowedCreatableRoles(): List<String> {
-        if (!isActive) return emptyList()
+        if (!isAccountUsable()) return emptyList()
         if (isPermanentOwnerAccount) {
             return listOf("ADMIN", "SUB_ADMIN", "TEACHER", "STAFF", "STUDENT")
         }
@@ -203,14 +218,14 @@ data class FirestoreAcademyMember(
     fun canAccessAccountCreation(): Boolean = allowedCreatableRoles().isNotEmpty()
 
     fun canEditPermissionsFor(target: FirestoreAcademyMember): Boolean {
-        if (!isActive || target.uid == uid || target.isPermanentOwnerAccount) return false
+        if (!isAccountUsable() || target.uid == uid || target.isPermanentOwnerAccount) return false
         val targetRole = target.role.trim().uppercase()
         if (targetRole != "ADMIN" && targetRole != "SUB_ADMIN") return false
         return isPermanentOwnerAccount || role.equals("ADMIN", ignoreCase = true)
     }
 
     fun canManageAdminMember(): Boolean =
-        isActive && (isPermanentOwnerAccount || role.equals("ADMIN", ignoreCase = true))
+        isAccountUsable() && (isPermanentOwnerAccount || role.equals("ADMIN", ignoreCase = true))
 
     /**
      * Only permanent Admin Main Account (OWNER) and active ADMIN may provision a Firebase login
@@ -252,8 +267,21 @@ data class FirestoreAcademyMember(
             } else {
                 rawDisplayName
             }
+            val linkedEntityType = (snap.get("linkedEntityType") as? String)?.trim()?.uppercase().orEmpty()
             val linkedEntityId = (snap.get("linkedEntityId") as? String)?.trim().orEmpty()
             val mustChangePassword = if (isPermanentOwner) false else (snap.get("mustChangePassword") as? Boolean) == true
+            val rawAccountStatus = (snap.get("accountStatus") as? String)?.trim()?.uppercase().orEmpty()
+            val accountStatus = when {
+                isPermanentOwner -> "ACTIVE"
+                rawAccountStatus.isNotEmpty() -> rawAccountStatus
+                isActive -> "ACTIVE"
+                else -> "INACTIVE"
+            }
+            val supersededByUid = if (isPermanentOwner) {
+                ""
+            } else {
+                (snap.get("supersededByUid") as? String)?.trim().orEmpty()
+            }
             val updatedAtMillis = (snap.get("updatedAt") as? Timestamp)?.toDate()?.time
                 ?: (snap.get("createdAt") as? Timestamp)?.toDate()?.time
                 ?: 0L
@@ -272,9 +300,12 @@ data class FirestoreAcademyMember(
                 email = email,
                 portalUserId = portalUserId,
                 displayName = displayName,
+                linkedEntityType = linkedEntityType,
                 linkedEntityId = linkedEntityId,
                 permissions = permissions,
                 mustChangePassword = mustChangePassword,
+                accountStatus = accountStatus,
+                supersededByUid = supersededByUid,
                 updatedAtMillis = updatedAtMillis
             )
         }
@@ -496,6 +527,7 @@ data class FirestoreStudent(
     val pendingFees: Double = 0.0,
     val paymentPlan: String = "MONTHLY",
     val installmentCount: Long = 1L,
+    val initialScheduleSyncedCount: Long? = null,
     val assignedTeacherId: String = "",
     val assignedTeacherName: String = "",
     val portalUserId: String = "",
@@ -504,6 +536,7 @@ data class FirestoreStudent(
     val status: String = "ACTIVE",
     val portalAuthUid: String? = null,
     val assignedTeacherUid: String? = null,
+    val createdByUid: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -554,13 +587,22 @@ data class FirestoreStudent(
         put("totalFees", totalFees.coerceAtLeast(0.0))
         put("paidFees", paidFees.coerceAtLeast(0.0))
         put("pendingFees", pendingFees.coerceAtLeast(0.0))
-        put("paymentPlan", paymentPlan.ifBlank { "MONTHLY" }.take(40))
-        put("installmentCount", installmentCount.coerceIn(1L, 60L))
+        val cleanPlan = paymentPlan.ifBlank { "MONTHLY" }.take(40)
+        val normalizedCount = StudentInitialFeeSchedulePlanner.normalizeInstallmentCount(
+            paymentPlan = cleanPlan,
+            installmentCount = installmentCount.toInt()
+        ).toLong()
+        put("paymentPlan", cleanPlan)
+        put("installmentCount", normalizedCount)
+        if (initialScheduleSyncedCount != null) {
+            put("initialScheduleSyncedCount", initialScheduleSyncedCount.coerceIn(0L, StudentInitialFeeSchedulePlanner.MAX_INITIAL_INSTALLMENTS.toLong()))
+        }
         put("assignedTeacherId", assignedTeacherId.ifBlank { "STAFF" }.take(80))
         put("assignedTeacherName", assignedTeacherName.ifBlank { "Staff" }.take(100))
         put("portalUserId", normalizeUsername(portalUserId.ifBlank { admissionNo }).take(80))
         if (!portalAuthUid.isNullOrBlank()) put("portalAuthUid", portalAuthUid.take(128))
         if (!assignedTeacherUid.isNullOrBlank()) put("assignedTeacherUid", assignedTeacherUid.take(128))
+        if (!createdByUid.isNullOrBlank()) put("createdByUid", createdByUid.take(128))
         if (!nextDueDate.isNullOrBlank()) put("nextDueDate", nextDueDate.take(20))
         if (monthlyFeeAmount != null && monthlyFeeAmount >= 0.0) put("monthlyFeeAmount", monthlyFeeAmount)
         put("status", if (status in listOf("ACTIVE", "INACTIVE", "COMPLETED")) status else "ACTIVE")
@@ -584,8 +626,13 @@ data class FirestoreStudent(
         put("totalFees", totalFees.coerceAtLeast(0.0))
         put("paidFees", paidFees.coerceAtLeast(0.0))
         put("pendingFees", pendingFees.coerceAtLeast(0.0))
-        put("paymentPlan", paymentPlan.ifBlank { "MONTHLY" }.take(40))
-        put("installmentCount", installmentCount.coerceIn(1L, 60L))
+        val cleanPlan = paymentPlan.ifBlank { "MONTHLY" }.take(40)
+        val normalizedCount = StudentInitialFeeSchedulePlanner.normalizeInstallmentCount(
+            paymentPlan = cleanPlan,
+            installmentCount = installmentCount.toInt()
+        ).toLong()
+        put("paymentPlan", cleanPlan)
+        put("installmentCount", normalizedCount)
         put("assignedTeacherId", assignedTeacherId.ifBlank { "STAFF" }.take(80))
         put("assignedTeacherName", assignedTeacherName.ifBlank { "Staff" }.take(100))
         put("portalUserId", normalizeUsername(portalUserId.ifBlank { admissionNo }).take(80))
@@ -618,7 +665,7 @@ fun StudentEntity.toFirestoreDoc(): FirestoreStudent = FirestoreStudent(
     paidFees = paidFees,
     pendingFees = pendingFees,
     paymentPlan = paymentPlan,
-    installmentCount = installmentCount.toLong().coerceAtLeast(1L),
+    installmentCount = StudentInitialFeeSchedulePlanner.normalizeInstallmentCount(paymentPlan, installmentCount).toLong(),
     assignedTeacherId = assignedTeacherId,
     assignedTeacherName = assignedTeacherName,
     portalUserId = normalizeUsername(userId),
@@ -846,6 +893,7 @@ data class FirestoreFeePayment(
     @DocumentId val id: String = "",
     val receiptNo: String = "",
     val admissionNo: String = "",
+    val studentDocId: String? = null,
     val studentName: String = "",
     val amount: Double = 0.0,
     val paymentDate: String = "",
@@ -877,6 +925,7 @@ data class FirestoreFeePayment(
     fun toCreateMap(): Map<String, Any> = buildMap<String, Any?> {
         put("receiptNo", receiptNo.take(60))
         put("admissionNo", admissionNo.take(60))
+        if (!studentDocId.isNullOrBlank()) put("studentDocId", studentDocId.take(128))
         put("studentName", studentName.take(100))
         put("amount", if (amount > 0.0) amount else 1.0)
         put("paymentDate", paymentDate.ifBlank { "2026-01-01" }.take(20))
@@ -910,6 +959,7 @@ fun FeePaymentEntity.toFirestoreDoc(): FirestoreFeePayment = FirestoreFeePayment
     id = sanitizeFirestoreId(receiptNo, "rec"),
     receiptNo = receiptNo,
     admissionNo = admissionNo,
+    studentDocId = sanitizeFirestoreId(admissionNo, "stu"),
     studentName = studentName,
     amount = amount,
     paymentDate = paymentDate,
@@ -926,6 +976,7 @@ fun FeePaymentEntity.toFirestoreDoc(): FirestoreFeePayment = FirestoreFeePayment
 data class FirestoreFeeInstallment(
     @DocumentId val id: String = "",
     val admissionNo: String = "",
+    val studentDocId: String? = null,
     val studentName: String = "",
     val courseName: String = "",
     val monthName: String = "",
@@ -959,10 +1010,11 @@ data class FirestoreFeeInstallment(
 
     fun toCreateMap(): Map<String, Any> = buildMap<String, Any?> {
         put("admissionNo", admissionNo.take(60))
+        if (!studentDocId.isNullOrBlank()) put("studentDocId", studentDocId.take(128))
         put("studentName", studentName.take(100))
         put("courseName", courseName.ifBlank { "Course" }.take(120))
         put("monthName", monthName.ifBlank { "Installment" }.take(80))
-        put("installmentNumber", installmentNumber.coerceIn(1L, 60L))
+        put("installmentNumber", installmentNumber.coerceIn(1L, StudentInitialFeeSchedulePlanner.MAX_INITIAL_INSTALLMENTS.toLong()))
         put("dueDate", dueDate.ifBlank { "2026-01-01" }.take(20))
         put("installmentAmount", installmentAmount.coerceAtLeast(0.0))
         put("amountPaid", amountPaid.coerceAtLeast(0.0))
@@ -992,12 +1044,13 @@ data class FirestoreFeeInstallment(
 }
 
 fun FeeInstallmentEntity.toFirestoreDoc(): FirestoreFeeInstallment = FirestoreFeeInstallment(
-    id = sanitizeFirestoreId("${admissionNo}_inst_${installmentNumber}_${monthName}", "inst"),
+    id = StudentInitialFeeSchedulePlanner.buildDeterministicInstallmentId(admissionNo, installmentNumber),
     admissionNo = admissionNo,
+    studentDocId = sanitizeFirestoreId(admissionNo, "stu"),
     studentName = studentName,
     courseName = courseName,
     monthName = monthName,
-    installmentNumber = installmentNumber.toLong().coerceAtLeast(1L),
+    installmentNumber = installmentNumber.toLong().coerceIn(1L, StudentInitialFeeSchedulePlanner.MAX_INITIAL_INSTALLMENTS.toLong()),
     dueDate = dueDate,
     installmentAmount = installmentAmount,
     amountPaid = amountPaid,

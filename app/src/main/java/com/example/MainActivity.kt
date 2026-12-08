@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -72,11 +73,11 @@ import com.example.data.AppUpdateInfo
 import com.example.data.LoginSessionPreferences
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
-import com.example.data.firebase.FunctionsCallResult
-import com.example.data.firebase.FunctionsClient
 import com.example.data.firebase.GoogleAuthManager
 import com.example.data.firebase.MemberVerificationOutcome
+import com.example.data.firebase.SecurityLogSanitizer
 import com.example.data.firebase.SessionCleanupService
+import com.example.data.firebase.SparkActivationPolicy
 import com.example.data.firebase.authStateFlow
 import java.util.concurrent.atomic.AtomicInteger
 import com.example.data.repository.EduRepository
@@ -88,6 +89,7 @@ import com.example.ui.screens.AdminDashboardScreen
 import com.example.ui.screens.EmployeeDashboardScreen
 import com.example.ui.screens.ForceChangePasswordScreen
 import com.example.ui.screens.LoginScreen
+import com.example.ui.screens.SparkActivationScreen
 import com.example.ui.screens.SplashScreen
 import com.example.ui.screens.StudentDashboardScreen
 import com.example.ui.screens.SubAdminDashboardScreen
@@ -236,11 +238,37 @@ internal object ColdStartSessionGate {
 
 class MainActivity : ComponentActivity() {
 
+    private var deepLinkActivationToken by mutableStateOf<String?>(null)
+    private var showActivationFlow by mutableStateOf(false)
+
+    private fun handleIncomingActivationIntent(incomingIntent: Intent?) {
+        val dataUri = incomingIntent?.data ?: return
+        val token = SparkActivationPolicy.extractTokenFromUri(dataUri)
+        // Always scrub activation URI from the Activity Intent immediately so the secret token
+        // is never retained in intent state or replayed on configuration changes.
+        if (token != null || dataUri.path?.startsWith("/activate") == true) {
+            incomingIntent.data = null
+            setIntent(Intent(Intent.ACTION_MAIN))
+        }
+        if (token != null) {
+            deepLinkActivationToken = token
+            showActivationFlow = true
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingActivationIntent(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
         CrashLogger.install(this)
         CrashLogger.showIfAny(this)
+
+        handleIncomingActivationIntent(intent)
 
         // Never restore a prior Firebase Auth session on a fresh/cold app launch.
         // Preserves active sessions during configuration changes or OS restoration of backgrounded tasks.
@@ -258,7 +286,7 @@ class MainActivity : ComponentActivity() {
             MyApplicationTheme(dynamicColor = false) {
                 val context = LocalContext.current
                 val coroutineScope = rememberCoroutineScope()
-                var showSplash by remember { mutableStateOf(true) }
+                var showSplash by remember { mutableStateOf(!showActivationFlow) }
                 var pendingUpdate by remember { mutableStateOf<AppUpdateInfo?>(null) }
                 var accessDeniedMessage by remember { mutableStateOf<String?>(null) }
 
@@ -309,6 +337,8 @@ class MainActivity : ComponentActivity() {
                     val authFlow = remember { Firebase.auth.authStateFlow() }
                     val firebaseUser by authFlow
                         .collectAsStateWithLifecycle(initialValue = Firebase.auth.currentUser)
+                    val isPortalLoginInProgress by GoogleAuthManager.isPortalLoginInProgress
+                        .collectAsStateWithLifecycle()
 
                     val activeUser = firebaseUser
                     var loginSessionNonce by remember { mutableIntStateOf(0) }
@@ -347,10 +377,34 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    if (activeUser == null) {
+                    if (showActivationFlow) {
+                        // Render SparkActivationScreen ahead of MemberVerifiedHost so Firebase Auth
+                        // creation during activation never races with member-doc verification.
+                        SparkActivationScreen(
+                            initialToken = deepLinkActivationToken,
+                            onActivatedContinueToDashboard = {
+                                deepLinkActivationToken = null
+                                showActivationFlow = false
+                            },
+                            onActivatedSignOutToLogin = {
+                                deepLinkActivationToken = null
+                                showActivationFlow = false
+                                GoogleAuthManager.signOutFirebaseImmediately()
+                            },
+                            onCloseToLogin = {
+                                deepLinkActivationToken = null
+                                showActivationFlow = false
+                            }
+                        )
+                    } else if (activeUser == null || isPortalLoginInProgress) {
                         LoginScreen(
                             externalErrorMessage = accessDeniedMessage,
-                            onClearExternalError = { accessDeniedMessage = null }
+                            onClearExternalError = { accessDeniedMessage = null },
+                            onActivateWithInvitationClick = {
+                                accessDeniedMessage = null
+                                deepLinkActivationToken = null
+                                showActivationFlow = true
+                            }
                         )
                     } else {
                         // Exiting the app with Back from an authenticated root screen automatically
@@ -372,7 +426,7 @@ class MainActivity : ComponentActivity() {
                             firebaseUser = activeUser,
                             sessionNonce = loginSessionNonce,
                             onAccessDenied = { message ->
-                                accessDeniedMessage = message
+                                accessDeniedMessage = SecurityLogSanitizer.sanitizeMessage(message)
                                 SessionCleanupService.stop(context)
                                 LoginSessionPreferences.onSessionEnded(context)
                                 markSessionEnded()
@@ -380,7 +434,29 @@ class MainActivity : ComponentActivity() {
                                     try {
                                         GoogleAuthManager.signOut(context)
                                     } catch (t: Throwable) {
-                                        Log.e(TAG_ACCESS_VERIFY, "Error during access-denied sign out", t)
+                                        Log.e(
+                                            TAG_ACCESS_VERIFY,
+                                            "Error during access-denied sign out: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                                        )
+                                        GoogleAuthManager.signOutFirebaseImmediately()
+                                    }
+                                }
+                            },
+                            onSignOutToActivation = {
+                                accessDeniedMessage = null
+                                deepLinkActivationToken = null
+                                SessionCleanupService.stop(context)
+                                LoginSessionPreferences.onExplicitLogout(context)
+                                markSessionEnded()
+                                showActivationFlow = true
+                                coroutineScope.launch {
+                                    try {
+                                        GoogleAuthManager.signOut(context)
+                                    } catch (t: Throwable) {
+                                        Log.e(
+                                            TAG_ACCESS_VERIFY,
+                                            "Error during recovery sign out: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                                        )
                                         GoogleAuthManager.signOutFirebaseImmediately()
                                     }
                                 }
@@ -394,7 +470,10 @@ class MainActivity : ComponentActivity() {
                                     try {
                                         GoogleAuthManager.signOut(context)
                                     } catch (t: Throwable) {
-                                        Log.e(TAG_ACCESS_VERIFY, "Error during sign out", t)
+                                        Log.e(
+                                            TAG_ACCESS_VERIFY,
+                                            "Error during sign out: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                                        )
                                         GoogleAuthManager.signOutFirebaseImmediately()
                                     }
                                 }
@@ -437,6 +516,7 @@ private fun MemberVerifiedHost(
     firebaseUser: FirebaseUser,
     sessionNonce: Int,
     onAccessDenied: (String) -> Unit,
+    onSignOutToActivation: () -> Unit,
     onSignOut: () -> Unit
 ) {
     val context = LocalContext.current
@@ -455,7 +535,10 @@ private fun MemberVerifiedHost(
                 val mustChangeClaim = if (verification is MemberVerificationOutcome.Active) {
                     runCatching { GoogleAuthManager.hasMustChangePasswordClaim(firebaseUser) }
                         .onFailure { t ->
-                            Log.e(TAG_ACCESS_VERIFY, "Failed to read ID token claims for uid=${firebaseUser.uid}", t)
+                            Log.e(
+                                TAG_ACCESS_VERIFY,
+                                "Failed to read ID token claims for uid=${firebaseUser.uid}: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                            )
                         }
                         .getOrDefault(false)
                 } else {
@@ -476,31 +559,38 @@ private fun MemberVerifiedHost(
                     }
                 }
                 is MemberVerificationOutcome.Missing -> {
-                    Log.e(TAG_ACCESS_VERIFY, "Missing member document: ${outcome.message}")
+                    Log.e(
+                        TAG_ACCESS_VERIFY,
+                        "Missing member document: ${SecurityLogSanitizer.sanitizeMessage(outcome.message)}"
+                    )
                     onAccessDenied("Access denied. Contact your Admin.")
                 }
                 is MemberVerificationOutcome.Inactive -> {
-                    Log.e(TAG_ACCESS_VERIFY, "Inactive member account at ${outcome.path} (role=${outcome.role})")
+                    Log.e(
+                        TAG_ACCESS_VERIFY,
+                        "Inactive member account at ${SecurityLogSanitizer.sanitizePath(outcome.path)} (role=${outcome.role})"
+                    )
                     onAccessDenied("Access denied. Contact your Admin.")
                 }
                 is MemberVerificationOutcome.InvalidRole -> {
-                    Log.e(TAG_ACCESS_VERIFY, "Invalid member role '${outcome.role}' at ${outcome.path}")
+                    Log.e(
+                        TAG_ACCESS_VERIFY,
+                        "Invalid member role '${outcome.role}' at ${SecurityLogSanitizer.sanitizePath(outcome.path)}"
+                    )
                     onAccessDenied("Access denied. Contact your Admin.")
                 }
                 is MemberVerificationOutcome.Failure -> {
-                    if (outcome.throwable != null) {
-                        Log.e(TAG_ACCESS_VERIFY, "Member verification failed: ${outcome.reason}", outcome.throwable)
-                    } else {
-                        Log.e(TAG_ACCESS_VERIFY, "Member verification failed: ${outcome.reason}")
-                    }
+                    val safeReason = SecurityLogSanitizer.sanitizeMessage(outcome.reason)
+                    val safeErr = outcome.throwable?.let { " (${SecurityLogSanitizer.sanitizeThrowableSummary(it)})" }.orEmpty()
+                    Log.e(TAG_ACCESS_VERIFY, "Member verification failed: $safeReason$safeErr")
                     gateState = MemberGateState.Error(
                         title = "Access Verification Failed",
-                        reason = outcome.reason
+                        reason = safeReason
                     )
                 }
             }
-        } catch (e: TimeoutCancellationException) {
-            Log.e(TAG_ACCESS_VERIFY, "Account access verification timed out after 15 seconds for uid=${firebaseUser.uid}", e)
+        } catch (_: TimeoutCancellationException) {
+            Log.e(TAG_ACCESS_VERIFY, "Account access verification timed out after 15 seconds for uid=${firebaseUser.uid}")
             gateState = MemberGateState.Error(
                 title = "Verification Timed Out",
                 reason = "Verifying account access timed out after 15 seconds. Please check your internet connection and tap Retry."
@@ -508,8 +598,10 @@ private fun MemberVerifiedHost(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            Log.e(TAG_ACCESS_VERIFY, "Unexpected exception during account access verification for uid=${firebaseUser.uid}", t)
-            val detail = t.localizedMessage?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
+            val safeSummary = SecurityLogSanitizer.sanitizeThrowableSummary(t)
+            Log.e(TAG_ACCESS_VERIFY, "Unexpected exception during account access verification for uid=${firebaseUser.uid}: $safeSummary")
+            val detail = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage)
+                .takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
             gateState = MemberGateState.Error(
                 title = "Access Verification Failed",
                 reason = "Unable to verify account access: $detail"
@@ -572,58 +664,7 @@ private fun MemberVerifiedHost(
         is MemberGateState.RequirePasswordChange -> {
             ForceChangePasswordScreen(
                 member = state.member,
-                onPasswordUpdated = {
-                    try {
-                        withTimeout(ACCESS_VERIFICATION_TIMEOUT_MS) {
-                            // Trusted server-side operation verifies Firebase Auth password changed
-                            // and clears mustChangePassword on custom claims & Firestore.
-                            when (val serverResult = FunctionsClient.completeFirstLoginPasswordChange()) {
-                                is FunctionsCallResult.Error -> {
-                                    Result.failure(IllegalStateException(serverResult.message))
-                                }
-                                is FunctionsCallResult.Success -> {
-                                    // Refresh ID token so cleared custom claim takes effect immediately
-                                    firebaseUser.getIdToken(true).await()
-                                    val firestoreRepo = FirestoreAcademyRepository(createAcademyFirestore(appContext))
-                                    when (val refreshed = firestoreRepo.verifyOrBootstrapAcademyMember(firebaseUser)) {
-                                        is MemberVerificationOutcome.Active -> {
-                                            val claimStillPending = GoogleAuthManager.hasMustChangePasswordClaim(firebaseUser)
-                                            if (refreshed.member.requiresMandatoryPasswordChange(claimStillPending)) {
-                                                Result.failure(
-                                                    IllegalStateException("Server still requires a password change before dashboard access. Please try again.")
-                                                )
-                                            } else {
-                                                gateState = MemberGateState.Authorized(
-                                                    refreshed.member.copy(mustChangePassword = false)
-                                                )
-                                                Result.success(Unit)
-                                            }
-                                        }
-                                        is MemberVerificationOutcome.Failure -> {
-                                            Result.failure(IllegalStateException(refreshed.reason))
-                                        }
-                                        else -> {
-                                            onAccessDenied("Access denied. Contact your Admin.")
-                                            Result.failure(IllegalStateException("Access denied. Contact your Admin."))
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    } catch (e: TimeoutCancellationException) {
-                        Log.e(TAG_ACCESS_VERIFY, "Server password-change completion timed out after 15s", e)
-                        Result.failure(
-                            IllegalStateException("Confirming password update with server timed out after 15 seconds. Please try again.")
-                        )
-                    } catch (e: CancellationException) {
-                        throw e
-                    } catch (t: Throwable) {
-                        Log.e(TAG_ACCESS_VERIFY, "Trusted completeFirstLoginPasswordChange failed", t)
-                        Result.failure(
-                            IllegalStateException(t.localizedMessage ?: "Unable to verify password update with server. Please try again.")
-                        )
-                    }
-                },
+                onOpenRecoveryActivation = onSignOutToActivation,
                 onSignOut = onSignOut
             )
         }
@@ -704,7 +745,7 @@ private fun AccessVerificationErrorScreen(
                             .testTag("access_verification_error_reason")
                     ) {
                         Text(
-                            text = reason,
+                            text = SecurityLogSanitizer.sanitizeMessage(reason),
                             color = RoyalMaroon,
                             fontFamily = InterFontFamily,
                             style = MaterialTheme.typography.bodyMedium,
@@ -714,9 +755,11 @@ private fun AccessVerificationErrorScreen(
 
                     Spacer(modifier = Modifier.height(12.dp))
 
+                    val isPrivateSyntheticEmail = SecurityLogSanitizer.isSyntheticAuthEmail(accountEmail)
+
                     Text(
                         text = buildString {
-                            if (accountEmail.isNotBlank()) {
+                            if (accountEmail.isNotBlank() && !isPrivateSyntheticEmail) {
                                 append("Signed-in email: ")
                                 append(accountEmail)
                                 append("\n")

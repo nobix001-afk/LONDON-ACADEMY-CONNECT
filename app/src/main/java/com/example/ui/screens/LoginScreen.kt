@@ -59,6 +59,7 @@ import com.example.data.firebase.GoogleAuthManager
 import com.example.data.firebase.GoogleSignInResult
 import com.example.data.firebase.PERMANENT_OWNER_EMAIL
 import com.example.data.firebase.PERMANENT_OWNER_USERNAME
+import com.example.data.firebase.SecurityLogSanitizer
 import com.example.data.firebase.isPermanentOwnerIdentifier
 import com.example.data.firebase.normalizeUsername
 import com.example.ui.components.AppUpdateDialog
@@ -124,7 +125,8 @@ private tailrec fun Context.findHostActivity(): Activity? = when (this) {
 fun LoginScreen(
     externalErrorMessage: String? = null,
     onClearExternalError: () -> Unit = {},
-    onSignedIn: () -> Unit = {}
+    onSignedIn: () -> Unit = {},
+    onActivateWithInvitationClick: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val activityContext = remember(context) { context.findHostActivity() ?: context }
@@ -204,7 +206,10 @@ fun LoginScreen(
         } catch (e: CancellationException) {
             throw e
         } catch (t: Throwable) {
-            Log.e(TAG_LOGIN, "Unexpected error checking pending browser sign-in", t)
+            Log.e(
+                TAG_LOGIN,
+                "Unexpected error checking pending browser sign-in: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+            )
         }
     }
 
@@ -226,8 +231,12 @@ fun LoginScreen(
         isPasswordSigningIn = true
         coroutineScope.launch {
             try {
-                val result = withTimeout(LOGIN_CALL_TIMEOUT_MS) {
-                    GoogleAuthManager.signInWithPortalIdAndPassword(cleanId, portalPassword)
+                val result = withTimeout(25_000L) {
+                    GoogleAuthManager.signInWithPortalIdAndPassword(
+                        portalUserId = cleanId,
+                        password = portalPassword,
+                        context = context
+                    )
                 }
                 when (result) {
                     is GoogleSignInResult.Success -> {
@@ -262,7 +271,10 @@ fun LoginScreen(
             } catch (e: CancellationException) {
                 throw e
             } catch (t: Throwable) {
-                Log.e(TAG_LOGIN, "Unexpected error during ID/Password login", t)
+                Log.e(
+                    TAG_LOGIN,
+                    "Unexpected error during ID/Password login: ${SecurityLogSanitizer.sanitizeThrowableSummary(t, listOf(portalPassword))}"
+                )
                 localErrorMessage = "Unable to sign in. Please try again."
             } finally {
                 isPasswordSigningIn = false
@@ -523,8 +535,12 @@ fun LoginScreen(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (t: Throwable) {
-                                    Log.e(TAG_LOGIN, "Unexpected error during Google Sign-In", t)
-                                    localErrorMessage = "Google Sign-In failed: ${t.localizedMessage ?: "Please try again."}"
+                                    Log.e(
+                                        TAG_LOGIN,
+                                        "Unexpected error during Google Sign-In: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                                    )
+                                    val safeMsg = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage).ifBlank { "Please try again." }
+                                    localErrorMessage = "Google Sign-In failed: $safeMsg"
                                 } finally {
                                     isGoogleSigningIn = false
                                 }
@@ -594,8 +610,12 @@ fun LoginScreen(
                                 } catch (e: CancellationException) {
                                     throw e
                                 } catch (t: Throwable) {
-                                    Log.e(TAG_LOGIN, "Unexpected error during Browser Google Sign-In", t)
-                                    localErrorMessage = "Google Browser Sign-In failed: ${t.localizedMessage ?: "Please try again."}"
+                                    Log.e(
+                                        TAG_LOGIN,
+                                        "Unexpected error during Browser Google Sign-In: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                                    )
+                                    val safeMsg = SecurityLogSanitizer.sanitizeMessage(t.localizedMessage).ifBlank { "Please try again." }
+                                    localErrorMessage = "Google Browser Sign-In failed: $safeMsg"
                                 } finally {
                                     isBrowserSigningIn = false
                                 }
@@ -870,7 +890,28 @@ fun LoginScreen(
                         }
                     }
 
-                    Spacer(modifier = Modifier.height(12.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = onActivateWithInvitationClick,
+                        enabled = !isBusy,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("login_activate_invitation_button"),
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, RoyalNavy.copy(alpha = 0.45f)),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy)
+                    ) {
+                        Text(
+                            text = "Have an Invitation Link? Activate Account",
+                            fontFamily = PoppinsFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 13.sp
+                        )
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
 
                     Text(
                         text = "Ask your Admin or Sub-Admin to reset your password.",
