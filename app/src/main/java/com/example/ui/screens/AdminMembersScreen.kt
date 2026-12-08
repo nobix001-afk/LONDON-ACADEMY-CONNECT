@@ -57,6 +57,7 @@ import com.example.data.firebase.SecurityLogSanitizer
 import com.example.data.firebase.SparkInvitationPolicy
 import com.example.data.firebase.SparkInvitationRepository
 import com.example.data.firebase.SparkInvitationResult
+import com.example.data.firebase.SparkUsernameConflictCodes
 import com.example.data.firebase.isPermanentOwnerIdentifier
 import com.example.ui.components.OwnerPasswordResetDialog
 import com.example.ui.components.RoleBadge
@@ -143,6 +144,7 @@ fun AdminMembersSection(
     var fullName by remember { mutableStateOf("") }
     var isCreating by remember { mutableStateOf(false) }
     var createError by remember { mutableStateOf<String?>(null) }
+    var canRecoverStaleReservation by remember { mutableStateOf(false) }
 
     // Dialog states
     var resetTarget by remember { mutableStateOf<FirestoreAcademyMember?>(null) }
@@ -282,30 +284,40 @@ fun AdminMembersSection(
         }
     }
 
-    fun submitCreateInvitation() {
+    fun submitCreateInvitation(recoverStaleReservation: Boolean = false) {
         if (isCreating) return
         val caller = effectiveMember
         if (!SparkInvitationPolicy.canCreateInvitationForRole(caller, selectedRole)) {
             createError = "You do not have permission to create $selectedRole invitations."
+            canRecoverStaleReservation = false
             return
         }
         val usernameErr = SparkInvitationPolicy.validatePortalUserId(loginId)
         if (usernameErr != null) {
             createError = usernameErr
+            canRecoverStaleReservation = false
             return
         }
         val nameErr = SparkInvitationPolicy.validateDisplayName(fullName)
         if (nameErr != null) {
             createError = nameErr
+            canRecoverStaleReservation = false
             return
         }
         val cleanId = SparkInvitationPolicy.normalizePortalUserId(loginId)
-        if (members.any { SparkInvitationPolicy.normalizePortalUserId(it.portalUserId) == cleanId }) {
-            createError = "Username '$cleanId' is already in use. Usernames are case-insensitive."
+        val activeMatchingMember = members.firstOrNull {
+            !it.accountStatus.equals("SUPERSEDED", ignoreCase = true) &&
+                it.supersededByUid.isBlank() &&
+                SparkInvitationPolicy.normalizePortalUserId(it.portalUserId) == cleanId
+        }
+        if (activeMatchingMember != null) {
+            createError = "Username '$cleanId' is already owned by an existing ${activeMatchingMember.role} member. Use Password Recovery below instead."
+            canRecoverStaleReservation = false
             return
         }
 
         createError = null
+        canRecoverStaleReservation = false
         actionError = null
         actionStatus = null
         isCreating = true
@@ -316,17 +328,27 @@ fun AdminMembersSection(
                 targetRole = selectedRole,
                 rawPortalUserId = loginId,
                 rawDisplayName = fullName,
-                existingMemberUsernames = members.map { it.portalUserId }.toSet()
+                existingMemberUsernames = members
+                    .filter {
+                        !it.accountStatus.equals("SUPERSEDED", ignoreCase = true) &&
+                            it.supersededByUid.isBlank()
+                    }
+                    .map { it.portalUserId }
+                    .toSet(),
+                recoverStaleReservation = recoverStaleReservation
             )
             when (result) {
                 is SparkInvitationResult.Success -> {
                     loginId = ""
                     fullName = ""
+                    canRecoverStaleReservation = false
                     createdInvitation = result.data
                     actionStatus = "Invitation created for '${result.data.invitation.portalUserId}'."
                 }
                 is SparkInvitationResult.Error -> {
                     createError = result.message
+                    canRecoverStaleReservation =
+                        result.code == SparkUsernameConflictCodes.STALE_RESERVATION_RECOVERABLE
                 }
             }
             isCreating = false
@@ -394,25 +416,31 @@ fun AdminMembersSection(
                     onRoleSelected = { role ->
                         selectedRole = role
                         createError = null
+                        canRecoverStaleReservation = false
                     },
                     usernameInput = loginId,
                     onUsernameChange = {
                         loginId = it
                         createError = null
+                        canRecoverStaleReservation = false
                     },
                     displayNameInput = fullName,
                     onDisplayNameChange = {
                         fullName = it
                         createError = null
+                        canRecoverStaleReservation = false
                     },
                     isCreating = isCreating,
                     errorMessage = createError,
-                    onSubmit = { submitCreateInvitation() },
+                    onSubmit = { submitCreateInvitation(recoverStaleReservation = false) },
                     cardTestTag = "admin_create_member_card",
                     usernameInputTestTag = "create_member_login_id_input",
                     nameInputTestTag = "create_member_name_input",
                     submitButtonTestTag = "admin_create_member_submit_button",
-                    errorTestTag = "create_member_error_banner"
+                    errorTestTag = "create_member_error_banner",
+                    showRecoverStaleAction = canRecoverStaleReservation,
+                    onRecoverStaleSubmit = { submitCreateInvitation(recoverStaleReservation = true) },
+                    recoverButtonTestTag = "admin_recover_stale_reservation_button"
                 )
             }
         }

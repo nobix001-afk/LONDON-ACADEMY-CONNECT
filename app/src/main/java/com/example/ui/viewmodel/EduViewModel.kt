@@ -1243,6 +1243,7 @@ class EduViewModel(
         employee: EmployeeEntity,
         role: String,
         portalUserId: String,
+        recoverStaleReservation: Boolean = false,
         onResult: (SparkInvitationResult<CreatedSparkInvitation>) -> Unit
     ) {
         viewModelScope.launch {
@@ -1268,14 +1269,12 @@ class EduViewModel(
                 return@launch
             }
 
-            val linkedEmployeeDocId = sanitizeFirestoreId(employee.employeeId, "emp")
-            val result = createSparkInvitationRepo().createInvitation(
+            val result = createSparkInvitationRepo().createInvitationForExistingEmployee(
                 caller = caller,
+                employee = employee,
                 targetRole = cleanRole,
                 rawPortalUserId = portalUserId,
-                rawDisplayName = employee.name,
-                linkedEntityType = "EMPLOYEE",
-                linkedEntityId = linkedEmployeeDocId
+                recoverStaleReservation = recoverStaleReservation
             )
             if (result is SparkInvitationResult.Success) {
                 showMessage("Spark activation invitation '${result.data.invitation.portalUserId}' ($cleanRole) created for ${employee.name}.")

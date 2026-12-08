@@ -18,6 +18,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.VerifiedUser
@@ -86,7 +87,10 @@ fun SparkCreateInvitationCard(
     usernameInputTestTag: String = "spark_invite_username_input",
     nameInputTestTag: String = "spark_invite_name_input",
     submitButtonTestTag: String = "spark_invite_submit_button",
-    errorTestTag: String = "spark_invite_error_banner"
+    errorTestTag: String = "spark_invite_error_banner",
+    showRecoverStaleAction: Boolean = false,
+    onRecoverStaleSubmit: (() -> Unit)? = null,
+    recoverButtonTestTag: String = "spark_invite_recover_stale_button"
 ) {
     val normalizedPreview = remember(usernameInput) {
         SparkInvitationPolicy.normalizePortalUserId(usernameInput)
@@ -306,6 +310,33 @@ fun SparkCreateInvitationCard(
                             fontSize = 12.sp
                         )
                     }
+                }
+            }
+
+            if (showRecoverStaleAction && onRecoverStaleSubmit != null) {
+                OutlinedButton(
+                    onClick = onRecoverStaleSubmit,
+                    enabled = !isCreating,
+                    border = BorderStroke(1.dp, RoyalNavy),
+                    colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag(recoverButtonTestTag)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Refresh,
+                        contentDescription = "Release stale reservation and create invite",
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = "Release Stale & Create Invite",
+                        fontFamily = PoppinsFontFamily,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
                 }
             }
 

@@ -3,6 +3,7 @@ package com.example.data.firebase
 import android.content.Context
 import android.util.Log
 import com.example.R
+import com.example.data.model.EmployeeEntity
 import com.example.data.model.StudentEntity
 import com.google.firebase.firestore.DocumentReference
 import com.google.firebase.firestore.DocumentSnapshot
@@ -245,6 +246,350 @@ class SparkInvitationRepository(
         }
     }
 
+    private fun buildExistingEmployeeGateway(): ExistingEmployeeInvitationGateway =
+        object : ExistingEmployeeInvitationGateway {
+            override suspend fun inspectForInvitation(
+                normalizedUsername: String,
+                targetRole: String,
+                explicitEmployeeId: String?,
+                explicitEmployeeDocId: String?,
+                requireExistingEmployee: Boolean
+            ): UsernameLinkInspectionSnapshot {
+                // 1. Inspect username_reservations/{normalizedUsername} from SERVER
+                val resSnap = getDocumentStrictServer(usernameReservationDoc(normalizedUsername))
+                val reservationState = if (resSnap.exists()) {
+                    ServerUsernameReservationState(
+                        exists = true,
+                        status = resSnap.getString("status")?.trim()?.uppercase(Locale.ROOT).orEmpty(),
+                        invitationToken = resSnap.getString("invitationToken")?.trim().orEmpty(),
+                        uid = resSnap.getString("uid")?.trim().orEmpty(),
+                        role = resSnap.getString("role")?.trim()?.uppercase(Locale.ROOT).orEmpty(),
+                        linkedEntityType = resSnap.getString("linkedEntityType")?.trim()?.takeIf { it.isNotEmpty() },
+                        linkedEntityId = resSnap.getString("linkedEntityId")?.trim()?.takeIf { it.isNotEmpty() }
+                    )
+                } else {
+                    ServerUsernameReservationState(exists = false)
+                }
+
+                // 2. If RESERVED with a non-sentinel token, inspect referenced account_invitations/{token}
+                val referencedInvitationState = if (
+                    reservationState.exists &&
+                    reservationState.status == "RESERVED" &&
+                    reservationState.invitationToken.isNotBlank() &&
+                    reservationState.invitationToken != LEGACY_BACKFILL_RESERVATION_SENTINEL
+                ) {
+                    val invSnap = getDocumentStrictServer(accountInvitationDoc(reservationState.invitationToken))
+                    if (invSnap.exists()) {
+                        ServerReferencedInvitationState(
+                            exists = true,
+                            token = invSnap.id,
+                            status = invSnap.getString("status")?.trim()?.uppercase(Locale.ROOT).orEmpty(),
+                            expiresAtMillis = invSnap.getTimestamp("expiresAt")?.toDate()?.time ?: 0L,
+                            role = invSnap.getString("role")?.trim()?.uppercase(Locale.ROOT).orEmpty(),
+                            linkedEntityType = invSnap.getString("linkedEntityType")?.trim()?.takeIf { it.isNotEmpty() },
+                            linkedEntityId = invSnap.getString("linkedEntityId")?.trim()?.takeIf { it.isNotEmpty() }
+                        )
+                    } else {
+                        ServerReferencedInvitationState(exists = false, token = reservationState.invitationToken)
+                    }
+                } else {
+                    ServerReferencedInvitationState(exists = false)
+                }
+
+                // 3. If CLAIMED with a UID, inspect members/{uid}
+                val reservationMemberState = if (
+                    reservationState.exists &&
+                    reservationState.status == "CLAIMED" &&
+                    reservationState.uid.isNotBlank()
+                ) {
+                    parseMemberSnapshot(getDocumentStrictServer(memberDoc(reservationState.uid)))
+                } else {
+                    ServerMemberSnapshotState(exists = false)
+                }
+
+                // 4. Inspect login_directory/{normalizedUsername}
+                val dirSnap = getDocumentStrictServer(loginDirectoryDoc(normalizedUsername))
+                val loginDirState = if (dirSnap.exists()) {
+                    ServerLoginDirectoryState(
+                        exists = true,
+                        status = dirSnap.getString("status")?.trim()?.uppercase(Locale.ROOT).orEmpty(),
+                        authEmail = dirSnap.getString("authEmail")?.trim().orEmpty()
+                    )
+                } else {
+                    ServerLoginDirectoryState(exists = false)
+                }
+
+                // 5. Inspect academy/main/members for any member owning this normalized username
+                val allMembersSnap = academyMainDoc().collection("members").get(Source.SERVER).await()
+                val matchingMembers = allMembersSnap.documents
+                    .map { parseMemberSnapshot(it) }
+                    .filter {
+                        it.exists &&
+                            SparkInvitationPolicy.normalizePortalUserId(it.portalUserId) == normalizedUsername
+                    }
+
+                // 6. Resolve exact existing employee document when linking an employee or matching
+                // an employee-role invitation (preserves exact doc ID, never creates duplicates).
+                val shouldCheckEmployee = requireExistingEmployee ||
+                    targetRole.trim().uppercase(Locale.ROOT) in EMPLOYEE_PROVISIONABLE_ROLES
+                val employeeState: ServerEmployeeLinkState? = if (shouldCheckEmployee) {
+                    resolveExistingEmployeeState(
+                        explicitEmployeeId = explicitEmployeeId,
+                        explicitEmployeeDocId = explicitEmployeeDocId,
+                        normalizedUsername = normalizedUsername,
+                        requireExistingEmployee = requireExistingEmployee
+                    )
+                } else {
+                    null
+                }
+
+                return UsernameLinkInspectionSnapshot(
+                    normalizedUsername = normalizedUsername,
+                    reservation = reservationState,
+                    referencedInvitation = referencedInvitationState,
+                    reservationMember = reservationMemberState,
+                    loginDirectory = loginDirState,
+                    matchingMembersByUsername = matchingMembers,
+                    targetEmployee = employeeState,
+                    requireExistingEmployee = requireExistingEmployee
+                )
+            }
+
+            override suspend fun executeStaleCleanup(
+                callerUid: String,
+                cleanupPlan: StaleReservationCleanupPlan
+            ) {
+                if (cleanupPlan.isEmpty) return
+                val batch = db.batch()
+                cleanupPlan.revokeExpiredInvitationToken?.let { expiredToken ->
+                    batch.update(
+                        accountInvitationDoc(expiredToken),
+                        SparkInvitationPolicy.buildRevokeInvitationPayload(callerUid)
+                    )
+                }
+                cleanupPlan.deleteReservationUsername?.let { username ->
+                    batch.delete(usernameReservationDoc(username))
+                }
+                cleanupPlan.deleteOrphanedLoginDirectoryUsername?.let { username ->
+                    batch.delete(loginDirectoryDoc(username))
+                }
+                cleanupPlan.clearDanglingEmployeeDocId?.let { empDocId ->
+                    batch.update(
+                        employeeDoc(empDocId),
+                        mapOf(
+                            "authUid" to "",
+                            "updatedAt" to FieldValue.serverTimestamp()
+                        )
+                    )
+                }
+                batch.commit().await()
+            }
+
+            override suspend fun commitNewInvitation(
+                caller: FirestoreAcademyMember,
+                targetRole: String,
+                normalizedUsername: String,
+                displayName: String,
+                linkedEntityType: String?,
+                linkedEntityId: String?
+            ): CreatedSparkInvitation {
+                val callerRole = caller.role.trim().uppercase(Locale.ROOT)
+                val normalizedRole = targetRole.trim().uppercase(Locale.ROOT)
+                val nowMillis = clockMillis()
+                val expiresAtMillis = SparkInvitationPolicy.computeExpiryMillis(nowMillis)
+                val token = SparkInvitationPolicy.generateSecretToken(secureRandom)
+                val syntheticAuthEmail = SparkInvitationPolicy.generateSyntheticAuthEmail(
+                    rawPortalUserId = normalizedUsername,
+                    random = secureRandom
+                )
+                val permissions = SparkInvitationPolicy.defaultPermissionsForRole(normalizedRole)
+
+                val invitationPayload = SparkInvitationPolicy.buildCreateInvitationPayload(
+                    token = token,
+                    portalUserId = normalizedUsername,
+                    authEmail = syntheticAuthEmail,
+                    displayName = displayName,
+                    role = normalizedRole,
+                    permissions = permissions,
+                    linkedEntityType = linkedEntityType,
+                    linkedEntityId = linkedEntityId,
+                    createdByUid = caller.uid,
+                    createdByRole = callerRole,
+                    expiresAtMillis = expiresAtMillis
+                )
+
+                val reservationPayload = SparkInvitationPolicy.buildCreateUsernameReservationPayload(
+                    portalUserId = normalizedUsername,
+                    role = normalizedRole,
+                    invitationToken = token,
+                    linkedEntityType = linkedEntityType,
+                    linkedEntityId = linkedEntityId,
+                    createdByUid = caller.uid
+                )
+
+                val batch = db.batch()
+                batch.set(accountInvitationDoc(token), invitationPayload)
+                batch.set(usernameReservationDoc(normalizedUsername), reservationPayload)
+                batch.commit().await()
+
+                val createdInvite = FirestoreAccountInvitation(
+                    token = token,
+                    inviteType = SPARK_INVITE_TYPE_NEW_ACCOUNT,
+                    status = SPARK_INVITE_STATUS_PENDING,
+                    portalUserId = normalizedUsername,
+                    authEmail = syntheticAuthEmail,
+                    displayName = displayName,
+                    role = normalizedRole,
+                    permissions = permissions,
+                    linkedEntityType = linkedEntityType,
+                    linkedEntityId = linkedEntityId,
+                    targetPreviousUid = null,
+                    createdByUid = caller.uid,
+                    createdByRole = callerRole,
+                    createdAtMillis = nowMillis,
+                    expiresAtMillis = expiresAtMillis,
+                    updatedAtMillis = nowMillis
+                )
+                val invitationUrl = SparkInvitationPolicy.buildTokenOnlyInvitationUrl(token)
+                return CreatedSparkInvitation(
+                    invitation = createdInvite,
+                    invitationUrl = invitationUrl
+                )
+            }
+        }
+
+    private fun parseMemberSnapshot(snap: DocumentSnapshot): ServerMemberSnapshotState {
+        if (!snap.exists()) return ServerMemberSnapshotState(exists = false)
+        return ServerMemberSnapshotState(
+            exists = true,
+            uid = snap.id,
+            role = snap.getString("role")?.trim()?.uppercase(Locale.ROOT).orEmpty(),
+            portalUserId = snap.getString("portalUserId")?.trim().orEmpty(),
+            isActive = snap.getBoolean("isActive") ?: false,
+            accountStatus = snap.getString("accountStatus")?.trim().orEmpty().ifBlank { "ACTIVE" },
+            supersededByUid = snap.getString("supersededByUid")?.trim().orEmpty(),
+            linkedEntityId = snap.getString("linkedEntityId")?.trim().orEmpty()
+        )
+    }
+
+    private suspend fun resolveExistingEmployeeState(
+        explicitEmployeeId: String?,
+        explicitEmployeeDocId: String?,
+        normalizedUsername: String,
+        requireExistingEmployee: Boolean
+    ): ServerEmployeeLinkState? {
+        val cleanExplicitEmpId = explicitEmployeeId?.trim().orEmpty()
+        val cleanExplicitDocId = explicitEmployeeDocId?.trim().orEmpty()
+        val normalizedExplicitId = SparkInvitationPolicy.normalizePortalUserId(cleanExplicitEmpId)
+
+        // Query all employees from SERVER (OWNER/ADMIN has allow list) so we detect both exact
+        // doc IDs, legacy/case-variant doc IDs, and accidental duplicate employee records safely.
+        val allEmployeesSnap = academyMainDoc().collection("employees").get(Source.SERVER).await()
+        val matchingDocs = allEmployeesSnap.documents.filter { doc ->
+            val docEmpId = doc.getString("employeeId")?.trim().orEmpty()
+            val normalizedDocEmpId = SparkInvitationPolicy.normalizePortalUserId(docEmpId)
+            val normalizedDocId = SparkInvitationPolicy.normalizePortalUserId(doc.id)
+            if (requireExistingEmployee) {
+                (cleanExplicitDocId.isNotEmpty() && doc.id == cleanExplicitDocId) ||
+                    (cleanExplicitEmpId.isNotEmpty() &&
+                        (docEmpId.equals(cleanExplicitEmpId, ignoreCase = true) ||
+                            doc.id.equals(cleanExplicitEmpId, ignoreCase = true) ||
+                            normalizedDocEmpId == normalizedExplicitId ||
+                            normalizedDocId == normalizedExplicitId))
+            } else {
+                normalizedDocEmpId == normalizedUsername || normalizedDocId == normalizedUsername
+            }
+        }
+
+        if (matchingDocs.isEmpty()) {
+            return if (requireExistingEmployee) {
+                ServerEmployeeLinkState(
+                    exists = false,
+                    employeeId = cleanExplicitEmpId.ifBlank { cleanExplicitDocId }
+                )
+            } else {
+                null
+            }
+        }
+
+        if (matchingDocs.size > 1) {
+            return ServerEmployeeLinkState(
+                exists = true,
+                docId = matchingDocs.first().id,
+                employeeId = cleanExplicitEmpId.ifBlank {
+                    matchingDocs.first().getString("employeeId")?.trim().orEmpty().ifBlank { normalizedUsername }
+                },
+                duplicateCount = matchingDocs.size
+            )
+        }
+
+        val empSnap = matchingDocs.single()
+        val empAuthUid = empSnap.getString("authUid")?.trim().orEmpty()
+        val authUidMember = if (empAuthUid.isNotBlank()) {
+            parseMemberSnapshot(getDocumentStrictServer(memberDoc(empAuthUid)))
+        } else {
+            null
+        }
+        return ServerEmployeeLinkState(
+            exists = true,
+            docId = empSnap.id,
+            employeeId = empSnap.getString("employeeId")?.trim().orEmpty().ifBlank { empSnap.id },
+            authUid = empAuthUid,
+            authUidMember = authUidMember,
+            duplicateCount = 1
+        )
+    }
+
+    /**
+     * Creates a single-use Spark invitation explicitly linked to an existing Firestore employee
+     * record (preserving its exact document ID, profile fields, and all attendance/historical data).
+     *
+     * Strictly limited to OWNER and active ADMIN; role must be explicitly chosen
+     * (`SUB_ADMIN`, `TEACHER`, or `STAFF` — never inferred from department).
+     *
+     * When a stale username reservation, orphaned login directory entry, or dangling employee
+     * `authUid` is detected:
+     * - If `recoverStaleReservation == false`: returns [SparkUsernameConflictCodes.STALE_RESERVATION_RECOVERABLE]
+     *   without modifying any Firestore data.
+     * - If `recoverStaleReservation == true`: safely clears only the verified stale records in an
+     *   atomic WriteBatch and issues the fresh linked invitation.
+     * - Never steals or overwrites any active invitation or active member account.
+     */
+    suspend fun createInvitationForExistingEmployee(
+        caller: FirestoreAcademyMember?,
+        employee: EmployeeEntity,
+        targetRole: String,
+        rawPortalUserId: String,
+        recoverStaleReservation: Boolean = false
+    ): SparkInvitationResult<CreatedSparkInvitation> {
+        val normalizedUsername = SparkInvitationPolicy.normalizePortalUserId(rawPortalUserId)
+        val candidateDocId = sanitizeFirestoreId(employee.employeeId, "emp")
+        return try {
+            val coordinator = ExistingEmployeeInvitationCoordinator(
+                gateway = buildExistingEmployeeGateway(),
+                clockMillis = clockMillis
+            )
+            coordinator.createOrRecoverInvitation(
+                caller = caller,
+                targetRole = targetRole,
+                rawPortalUserId = rawPortalUserId,
+                rawDisplayName = employee.name,
+                linkedEntityType = "EMPLOYEE",
+                linkedEntityId = candidateDocId,
+                explicitEmployeeId = employee.employeeId.trim(),
+                recoverStaleReservation = recoverStaleReservation
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            Log.e(
+                TAG,
+                "Failed to create existing-employee Spark invitation for role=$targetRole: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+            )
+            mapCreateFailure(t, normalizedUsername)
+        }
+    }
+
     /**
      * Creates a Spark single-use account invitation and permanently reserves the manually assigned
      * username in a single atomic Firestore WriteBatch.
@@ -258,7 +603,8 @@ class SparkInvitationRepository(
         rawDisplayName: String,
         linkedEntityType: String? = null,
         linkedEntityId: String? = null,
-        existingMemberUsernames: Set<String> = emptySet()
+        existingMemberUsernames: Set<String> = emptySet(),
+        recoverStaleReservation: Boolean = false
     ): SparkInvitationResult<CreatedSparkInvitation> {
         if (caller == null || !caller.isAccountUsable()) {
             return SparkInvitationResult.Error(
@@ -276,6 +622,46 @@ class SparkInvitationRepository(
                 else -> "You do not have permission to create $normalizedRole invitations."
             }
             return SparkInvitationResult.Error(message = msg, code = "PERMISSION_DENIED")
+        }
+
+        // OWNER and active ADMIN use the full conflict-checked server inspection & safe stale
+        // recovery coordinator (also auto-linking to an existing unlinked employee if username
+        // matches an employeeId for SUB_ADMIN/TEACHER/STAFF roles).
+        if (callerRole == "OWNER" || callerRole == "ADMIN") {
+            val normalizedUsername = SparkInvitationPolicy.normalizePortalUserId(rawPortalUserId)
+            return try {
+                val coordinator = ExistingEmployeeInvitationCoordinator(
+                    gateway = buildExistingEmployeeGateway(),
+                    clockMillis = clockMillis
+                )
+                coordinator.createOrRecoverInvitation(
+                    caller = caller,
+                    targetRole = normalizedRole,
+                    rawPortalUserId = rawPortalUserId,
+                    rawDisplayName = rawDisplayName,
+                    linkedEntityType = linkedEntityType,
+                    linkedEntityId = linkedEntityId,
+                    explicitEmployeeId = null,
+                    recoverStaleReservation = recoverStaleReservation
+                )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (t: Throwable) {
+                Log.e(
+                    TAG,
+                    "Failed to create Spark invitation for role=$normalizedRole: ${SecurityLogSanitizer.sanitizeThrowableSummary(t)}"
+                )
+                mapCreateFailure(t, normalizedUsername)
+            }
+        }
+
+        // SUB_ADMIN path: strictly STUDENT invitations only; stale reservation recovery is
+        // restricted to OWNER/ADMIN so SUB_ADMIN can never inspect or delete global reservations.
+        if (recoverStaleReservation) {
+            return SparkInvitationResult.Error(
+                message = "Only Admin Main Account or an active Admin can recover stale username reservations.",
+                code = SparkUsernameConflictCodes.PERMISSION_DENIED
+            )
         }
 
         val usernameError = SparkInvitationPolicy.validatePortalUserId(rawPortalUserId)
@@ -311,22 +697,6 @@ class SparkInvitationRepository(
         }
 
         return try {
-            // OWNER and ADMIN are permitted by rules to read username_reservations/{portalUserId}
-            // for clear pre-flight duplicate feedback. SUB_ADMIN cannot get reservations created by
-            // other admins, so SUB_ADMIN relies directly on the atomic WriteBatch rule enforcement.
-            if (callerRole == "OWNER" || callerRole == "ADMIN") {
-                val existingReservation = getDocumentPreferServer(usernameReservationDoc(normalizedUsername))
-                if (existingReservation.exists()) {
-                    val status = existingReservation.getString("status")?.uppercase(Locale.ROOT) ?: "RESERVED"
-                    val detail = if (status == "CLAIMED") {
-                        "Username '$normalizedUsername' is already assigned to an active account."
-                    } else {
-                        "Username '$normalizedUsername' already has a pending invitation. Revoke the existing invitation first to reuse it."
-                    }
-                    return SparkInvitationResult.Error(message = detail, code = "DUPLICATE_USERNAME")
-                }
-            }
-
             val nowMillis = clockMillis()
             val expiresAtMillis = SparkInvitationPolicy.computeExpiryMillis(nowMillis)
             val token = SparkInvitationPolicy.generateSecretToken(secureRandom)

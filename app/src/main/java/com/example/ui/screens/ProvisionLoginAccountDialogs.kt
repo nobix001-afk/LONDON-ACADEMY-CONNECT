@@ -12,6 +12,7 @@ import androidx.compose.material.icons.filled.Badge
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Link
 import androidx.compose.material.icons.filled.PersonAdd
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.School
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -29,6 +30,7 @@ import com.example.data.firebase.EMPLOYEE_PROVISIONABLE_ROLES
 import com.example.data.firebase.SPARK_INVITATION_EXPIRY_HOURS
 import com.example.data.firebase.SparkInvitationPolicy
 import com.example.data.firebase.SparkInvitationResult
+import com.example.data.firebase.SparkUsernameConflictCodes
 import com.example.data.model.EmployeeEntity
 import com.example.data.model.StudentEntity
 import com.example.ui.theme.*
@@ -59,6 +61,41 @@ internal fun ProvisionEmployeeLoginDialog(
     }
     var isSubmitting by remember(employee.employeeId) { mutableStateOf(false) }
     var errorMessage by remember(employee.employeeId) { mutableStateOf<String?>(null) }
+    var canRecoverStaleReservation by remember(employee.employeeId) { mutableStateOf(false) }
+
+    fun submitProvision(recoverStale: Boolean) {
+        val roleChoice = selectedRole
+        if (roleChoice == null || roleChoice !in EMPLOYEE_PROVISIONABLE_ROLES) {
+            errorMessage = "Please explicitly select a role: SUB_ADMIN, TEACHER, or STAFF."
+            canRecoverStaleReservation = false
+            return
+        }
+        val usernameErr = SparkInvitationPolicy.validatePortalUserId(portalUserId)
+        if (usernameErr != null) {
+            errorMessage = usernameErr
+            canRecoverStaleReservation = false
+            return
+        }
+        errorMessage = null
+        canRecoverStaleReservation = false
+        isSubmitting = true
+        viewModel.provisionEmployeeLoginAccount(
+            employee = employee,
+            role = roleChoice,
+            portalUserId = portalUserId,
+            recoverStaleReservation = recoverStale
+        ) { result ->
+            isSubmitting = false
+            when (result) {
+                is SparkInvitationResult.Success -> onInvitationCreated(result.data)
+                is SparkInvitationResult.Error -> {
+                    errorMessage = result.message
+                    canRecoverStaleReservation =
+                        result.code == SparkUsernameConflictCodes.STALE_RESERVATION_RECOVERABLE
+                }
+            }
+        }
+    }
 
     Dialog(onDismissRequest = { if (!isSubmitting) onDismiss() }) {
         Card(
@@ -156,6 +193,7 @@ internal fun ProvisionEmployeeLoginDialog(
                                     if (!isSubmitting) {
                                         selectedRole = role
                                         errorMessage = null
+                                        canRecoverStaleReservation = false
                                     }
                                 },
                                 label = {
@@ -191,6 +229,7 @@ internal fun ProvisionEmployeeLoginDialog(
                     onValueChange = {
                         portalUserId = it
                         errorMessage = null
+                        canRecoverStaleReservation = false
                     },
                     label = { Text("Permanent Login Username *", fontFamily = InterFontFamily) },
                     placeholder = { Text("e.g. ${SparkInvitationPolicy.normalizePortalUserId(employee.employeeId)}", fontFamily = InterFontFamily) },
@@ -278,6 +317,33 @@ internal fun ProvisionEmployeeLoginDialog(
                     }
                 }
 
+                if (canRecoverStaleReservation) {
+                    OutlinedButton(
+                        onClick = { submitProvision(recoverStale = true) },
+                        enabled = !isSubmitting,
+                        border = BorderStroke(1.dp, RoyalNavy),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("recover_stale_emp_reservation_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Refresh,
+                            contentDescription = "Release stale reservation and create invite",
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Release Stale & Create Invite",
+                            fontFamily = PoppinsFontFamily,
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -294,31 +360,7 @@ internal fun ProvisionEmployeeLoginDialog(
                         Text("Cancel", fontFamily = PoppinsFontFamily, fontWeight = FontWeight.Medium)
                     }
                     Button(
-                        onClick = {
-                            val roleChoice = selectedRole
-                            if (roleChoice == null || roleChoice !in EMPLOYEE_PROVISIONABLE_ROLES) {
-                                errorMessage = "Please explicitly select a role: SUB_ADMIN, TEACHER, or STAFF."
-                                return@Button
-                            }
-                            val usernameErr = SparkInvitationPolicy.validatePortalUserId(portalUserId)
-                            if (usernameErr != null) {
-                                errorMessage = usernameErr
-                                return@Button
-                            }
-                            errorMessage = null
-                            isSubmitting = true
-                            viewModel.provisionEmployeeLoginAccount(
-                                employee = employee,
-                                role = roleChoice,
-                                portalUserId = portalUserId
-                            ) { result ->
-                                isSubmitting = false
-                                when (result) {
-                                    is SparkInvitationResult.Success -> onInvitationCreated(result.data)
-                                    is SparkInvitationResult.Error -> errorMessage = result.message
-                                }
-                            }
-                        },
+                        onClick = { submitProvision(recoverStale = false) },
                         enabled = !isSubmitting,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = RoyalMaroon,

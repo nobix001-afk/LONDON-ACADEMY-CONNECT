@@ -5543,6 +5543,359 @@ test("Phase 12: YEARLY payment plan enforces installmentCount == 1 alongside ONE
   );
 });
 
+// =============================================================================
+// 24. PHASE 15: EXISTING EMPLOYEE (HARSHLA004) INVITATION LINKING, STALE
+//     RESERVATION RECOVERY, ATTENDANCE/DOC-ID PRESERVATION & SUB_ADMIN BLOCK
+// =============================================================================
+test("Phase 15: HARSHLA004 existing employee linking preserves doc ID & attendance, allows safe OWNER/ADMIN stale reservation recovery, blocks stealing active reservations, and blocks SUB_ADMIN employee invites", async () => {
+  await seedCoreMembers();
+  const owner = ownerDb();
+  const admin1 = admin1Db();
+  const subAdmin1 = subAdminDb();
+
+  // Seed existing unlinked employee HARSHLA004 and historical attendance via admin rules bypass
+  const harshDocId = "HARSHLA004";
+  const harshAttDocId = "HARSHLA004_2026-04-15";
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const db = ctx.firestore();
+    const root = academy(db);
+    const createdTs = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000);
+    await root.collection("employees").doc(harshDocId).set({
+      employeeId: "HARSHLA004",
+      authUid: "",
+      name: "Harsh Kumar",
+      contactNo: "9876543210",
+      email: "",
+      department: "Operations",
+      branchName: "Main Campus (Delhi)",
+      dateOfJoining: "2025-02-01",
+      canManageStudents: true,
+      canViewFees: false,
+      canMarkAttendance: true,
+      createdAt: createdTs,
+      updatedAt: createdTs,
+    });
+    await root.collection("employee_attendance").doc(harshAttDocId).set({
+      employeeId: "HARSHLA004",
+      employeeName: "Harsh Kumar",
+      date: "2026-04-15",
+      status: "Present",
+      branchName: "Main Campus (Delhi)",
+      markedBy: OWNER_UID,
+      createdAt: createdTs,
+      updatedAt: createdTs,
+    });
+  });
+
+  // 1. SUB_ADMIN CANNOT create SUB_ADMIN/TEACHER/STAFF invitations or link EMPLOYEE records
+  for (const forbiddenRole of ["SUB_ADMIN", "TEACHER", "STAFF"]) {
+    const tok = makeSecretToken();
+    const { inviteDoc, reservationDoc } = buildNewInvitationDocs({
+      token: tok,
+      portalUserId: "harshla004",
+      authEmail: makeSyntheticAuthEmail("harshla004"),
+      displayName: "Harsh Kumar",
+      role: forbiddenRole,
+      permissions:
+        forbiddenRole === "SUB_ADMIN"
+          ? {
+              canCreateAdmins: false,
+              canCreateSubAdmins: false,
+              canCreateTeachers: false,
+              canCreateStaff: false,
+              canCreateStudents: true,
+              canEditStudents: true,
+              canViewFees: false,
+              canMarkAttendance: true,
+            }
+          : null,
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: harshDocId,
+      createdByUid: SUBADMIN_UID,
+      createdByRole: "SUB_ADMIN",
+    });
+    const b = subAdmin1.batch();
+    b.set(academy(subAdmin1).collection("account_invitations").doc(tok), inviteDoc);
+    b.set(academy(subAdmin1).collection("username_reservations").doc("harshla004"), reservationDoc);
+    await assertFails(b.commit());
+  }
+
+  // 2. Seed an ORPHANED RESERVED username_reservation (invitation doc missing) for harshla004
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = academy(ctx.firestore());
+    await root.collection("username_reservations").doc("harshla004").set({
+      portalUserId: "harshla004",
+      status: "RESERVED",
+      role: "SUB_ADMIN",
+      invitationToken: "missing_invite_" + "x".repeat(40),
+      uid: null,
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: harshDocId,
+      createdByUid: OWNER_UID,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+
+  // SUB_ADMIN CANNOT delete orphaned reservation
+  await assertFails(
+    academy(subAdmin1).collection("username_reservations").doc("harshla004").delete()
+  );
+
+  // OWNER CAN safely delete orphaned RESERVED reservation
+  await assertSucceeds(
+    academy(owner).collection("username_reservations").doc("harshla004").delete()
+  );
+
+  // 3. Seed an EXPIRED PENDING invitation + reservation for harshla004
+  const expiredTok = makeSecretToken();
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = academy(ctx.firestore());
+    const pastTs = new Date(Date.now() - 3600 * 1000);
+    await root.collection("account_invitations").doc(expiredTok).set({
+      token: expiredTok,
+      inviteType: "NEW_ACCOUNT",
+      status: "PENDING",
+      portalUserId: "harshla004",
+      authEmail: makeSyntheticAuthEmail("harshla004"),
+      displayName: "Harsh Kumar",
+      role: "SUB_ADMIN",
+      permissions: {
+        canCreateAdmins: false,
+        canCreateSubAdmins: false,
+        canCreateTeachers: false,
+        canCreateStaff: false,
+        canCreateStudents: true,
+        canEditStudents: true,
+        canViewFees: false,
+        canMarkAttendance: true,
+      },
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: harshDocId,
+      targetPreviousUid: null,
+      createdByUid: OWNER_UID,
+      createdByRole: "OWNER",
+      createdAt: pastTs,
+      expiresAt: pastTs,
+      claimedByUid: null,
+      claimedAt: null,
+      revokedByUid: null,
+      revokedAt: null,
+      updatedAt: pastTs,
+    });
+    await root.collection("username_reservations").doc("harshla004").set({
+      portalUserId: "harshla004",
+      status: "RESERVED",
+      role: "SUB_ADMIN",
+      invitationToken: expiredTok,
+      uid: null,
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: harshDocId,
+      createdByUid: OWNER_UID,
+      createdAt: pastTs,
+      updatedAt: pastTs,
+    });
+  });
+
+  // ADMIN atomically revokes expired invite + releases stale reservation
+  {
+    const b = admin1.batch();
+    b.update(academy(admin1).collection("account_invitations").doc(expiredTok), {
+      status: "REVOKED",
+      revokedByUid: ADMIN1_UID,
+      revokedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    b.delete(academy(admin1).collection("username_reservations").doc("harshla004"));
+    await assertSucceeds(b.commit());
+  }
+
+  // 4. Seed leftover reservation pointing to an ALREADY-REVOKED invitation -> OWNER can delete
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = academy(ctx.firestore());
+    await root.collection("username_reservations").doc("harshla004").set({
+      portalUserId: "harshla004",
+      status: "RESERVED",
+      role: "SUB_ADMIN",
+      invitationToken: expiredTok,
+      uid: null,
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: harshDocId,
+      createdByUid: OWNER_UID,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+  await assertSucceeds(
+    academy(owner).collection("username_reservations").doc("harshla004").delete()
+  );
+
+  // 5. Seed ORPHANED CLAIMED reservation (member deleted) + orphaned login_directory -> OWNER can clean up atomically
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = academy(ctx.firestore());
+    await root.collection("username_reservations").doc("harshla004").set({
+      portalUserId: "harshla004",
+      status: "CLAIMED",
+      role: "SUB_ADMIN",
+      invitationToken: expiredTok,
+      uid: "deleted_member_uid_999",
+      activeAuthEmail: makeSyntheticAuthEmail("harshla004"),
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: harshDocId,
+      createdByUid: OWNER_UID,
+      createdAt: serverTimestamp(),
+      claimedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await root.collection("login_directory").doc("harshla004").set({
+      portalUserId: "harshla004",
+      authEmail: makeSyntheticAuthEmail("harshla004"),
+      status: "ACTIVE",
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+  {
+    const b = owner.batch();
+    b.delete(academy(owner).collection("username_reservations").doc("harshla004"));
+    b.delete(academy(owner).collection("login_directory").doc("harshla004"));
+    await assertSucceeds(b.commit());
+  }
+
+  // 6. Active CLAIMED reservation owned by an existing member CANNOT be deleted/stolen by OWNER or ADMIN
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = academy(ctx.firestore());
+    await root.collection("username_reservations").doc("teacher1_live").set({
+      portalUserId: "teacher1_live",
+      status: "CLAIMED",
+      role: "TEACHER",
+      invitationToken: "__legacy_backfill__",
+      uid: TEACHER_UID,
+      activeAuthEmail: "teacher1@internal.londonacademy.local",
+      createdByUid: OWNER_UID,
+      createdAt: serverTimestamp(),
+      claimedAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+  });
+  await assertFails(
+    academy(owner).collection("username_reservations").doc("teacher1_live").delete()
+  );
+  await assertFails(
+    academy(admin1).collection("username_reservations").doc("teacher1_live").delete()
+  );
+
+  // 7. OWNER creates fresh SUB_ADMIN invitation linked to existing HARSHLA004 employee
+  const freshTok = makeSecretToken();
+  const freshEmail = makeSyntheticAuthEmail("harshla004");
+  const subPerms = {
+    canCreateAdmins: false,
+    canCreateSubAdmins: false,
+    canCreateTeachers: false,
+    canCreateStaff: false,
+    canCreateStudents: true,
+    canEditStudents: true,
+    canViewFees: false,
+    canMarkAttendance: true,
+  };
+  await assertSucceeds(
+    createNewInvitationAtomic(owner, {
+      token: freshTok,
+      portalUserId: "harshla004",
+      authEmail: freshEmail,
+      displayName: "Harsh Kumar",
+      role: "SUB_ADMIN",
+      permissions: subPerms,
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: harshDocId,
+      createdByUid: OWNER_UID,
+      createdByRole: "OWNER",
+    })
+  );
+
+  // Active unexpired PENDING reservation CANNOT be deleted directly without revoking it
+  await assertFails(
+    academy(owner).collection("username_reservations").doc("harshla004").delete()
+  );
+  await assertFails(
+    academy(admin1).collection("username_reservations").doc("harshla004").delete()
+  );
+
+  // 8. Harsh activates the invitation -> atomic 5-doc batch links authUid to existing HARSHLA004 doc
+  const harshUid = "uid_harsh_activated_004";
+  const harshDb = testEnv
+    .authenticatedContext(harshUid, { email: freshEmail, email_verified: false })
+    .firestore();
+  {
+    const now = serverTimestamp();
+    const b = harshDb.batch();
+    const root = academy(harshDb);
+    b.update(root.collection("account_invitations").doc(freshTok), {
+      status: "CLAIMED",
+      claimedByUid: harshUid,
+      claimedAt: now,
+      updatedAt: now,
+    });
+    b.set(root.collection("members").doc(harshUid), {
+      uid: harshUid,
+      role: "SUB_ADMIN",
+      isActive: true,
+      accountStatus: "ACTIVE",
+      mustChangePassword: false,
+      email: freshEmail,
+      portalUserId: "harshla004",
+      displayName: "Harsh Kumar",
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: harshDocId,
+      permissions: subPerms,
+      invitationToken: freshTok,
+      createdByUid: OWNER_UID,
+      createdAt: now,
+      updatedAt: now,
+    });
+    b.update(root.collection("username_reservations").doc("harshla004"), {
+      status: "CLAIMED",
+      uid: harshUid,
+      activeAuthEmail: freshEmail,
+      claimedAt: now,
+      updatedAt: now,
+    });
+    b.set(root.collection("login_directory").doc("harshla004"), {
+      portalUserId: "harshla004",
+      authEmail: freshEmail,
+      status: "ACTIVE",
+      updatedAt: now,
+    });
+    b.update(root.collection("employees").doc(harshDocId), {
+      authUid: harshUid,
+      updatedAt: now,
+    });
+    await assertSucceeds(b.commit());
+  }
+
+  // 9. Verify existing employee doc ID, profile, and historical attendance are 100% preserved & zero duplicates exist
+  const empSnap = await assertSucceeds(
+    academy(owner).collection("employees").doc(harshDocId).get()
+  );
+  assert.equal(empSnap.id, harshDocId);
+  assert.equal(empSnap.data().employeeId, "HARSHLA004");
+  assert.equal(empSnap.data().authUid, harshUid);
+  assert.equal(empSnap.data().name, "Harsh Kumar");
+  assert.equal(empSnap.data().department, "Operations");
+
+  const allHarshEmps = await assertSucceeds(
+    academy(owner).collection("employees").where("employeeId", "==", "HARSHLA004").get()
+  );
+  assert.equal(allHarshEmps.size, 1);
+
+  const attSnap = await assertSucceeds(
+    academy(owner).collection("employee_attendance").doc(harshAttDocId).get()
+  );
+  assert.equal(attSnap.exists, true);
+  assert.equal(attSnap.data().status, "Present");
+  assert.equal(attSnap.data().date, "2026-04-15");
+});
+
 
 
 

@@ -834,17 +834,31 @@ service cloud.firestore {
              );
     }
 
+    function isStaleReservedInvite(invPath, allowRevokedAlready) {
+      let invData = get(invPath).data;
+      return (allowRevokedAlready && invData.status == 'REVOKED') ||
+             (invData.status == 'PENDING' && invData.expiresAt <= request.time) ||
+             getAfter(invPath).data.status == 'REVOKED';
+    }
+
     function canDeleteUsernameReservation(portalUserId) {
       let prev = resource.data;
+      let hasToken = 'invitationToken' in prev && prev.invitationToken is string && prev.invitationToken.size() > 0;
+      let invPath = hasToken ? invitationPath(prev.invitationToken) : invitationPath('__missing__');
+      let adminOrOwner = isAdminOrOwner();
       return isSignedIn() && isValidPortalUserId(portalUserId) && (
         (prev.status == 'RESERVED' &&
          (!('uid' in prev) || prev.uid == null) &&
-         (isAdminOrOwner() || (isSubAdmin() && prev.createdByUid == request.auth.uid)) &&
-         exists(invitationPath(prev.invitationToken)) &&
-         (getAfter(invitationPath(prev.invitationToken)).data.status == 'REVOKED' ||
-          get(invitationPath(prev.invitationToken)).data.expiresAt <= request.time)) ||
+         ((adminOrOwner &&
+           (!hasToken || !exists(invPath) || isStaleReservedInvite(invPath, true))) ||
+          (!adminOrOwner &&
+           isSubAdmin() &&
+           prev.createdByUid == request.auth.uid &&
+           hasToken &&
+           exists(invPath) &&
+           isStaleReservedInvite(invPath, false)))) ||
         (prev.status == 'CLAIMED' &&
-         isAdminOrOwner() &&
+         adminOrOwner &&
          'uid' in prev && prev.uid is string &&
          !existsAfter(memberPath(prev.uid)))
       );
