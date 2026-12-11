@@ -156,6 +156,13 @@ class EduRepository(
     }
 
     suspend fun insertEmployee(employee: EmployeeEntity, initialPass: String = "") {
+        if (isPermanentOwnerIdentifier(employee.employeeId) ||
+            (employee.email.isNotBlank() && isPermanentOwnerIdentifier(employee.email))
+        ) {
+            throw IllegalArgumentException(
+                "Account '$PERMANENT_OWNER_USERNAME' ($PERMANENT_OWNER_EMAIL) is reserved exclusively for Admin Main Account."
+            )
+        }
         dao.insertEmployee(employee)
         // Never infer privileged roles (e.g., SUB_ADMIN) from department strings.
         // Real login roles are assigned exclusively via Firebase Auth + /academy/main/members/{uid}.
@@ -198,16 +205,82 @@ class EduRepository(
         )
     }
 
-    suspend fun deleteEmployee(employeeId: String, actorId: String = "ADMIN") {
+    /**
+     * Cloud-first employee removal for legacy/repository callers:
+     * - Blocks Permanent Owner identifiers (`adminla000` / `ownerla000` / `nobix001@gmail.com`).
+     * - When cloud Firestore is attached (`firestoreRepo != null`), requires verified cloud deletion
+     *   BEFORE removing local Room records or logging `EMPLOYEE_REMOVED`.
+     * - Unassigns linked local students (`UNASSIGNED`) and strictly preserves `employee_attendance`.
+     */
+    suspend fun deleteEmployee(employeeId: String, actorId: String = "ADMIN"): Result<Unit> {
         val emp = dao.getEmployeeById(employeeId)
+        if (isPermanentOwnerIdentifier(employeeId) ||
+            (emp != null && (isPermanentOwnerIdentifier(emp.employeeId) ||
+                (emp.email.isNotBlank() && isPermanentOwnerIdentifier(emp.email))))
+        ) {
+            return Result.failure(
+                IllegalArgumentException(
+                    "Admin Main Account ($PERMANENT_OWNER_USERNAME / $PERMANENT_OWNER_EMAIL) cannot be deleted or modified."
+                )
+            )
+        }
+        val fs = firestoreRepo
+        if (fs != null) {
+            val uid = firebaseUid?.trim().orEmpty()
+            if (uid.isEmpty()) {
+                return Result.failure(
+                    IllegalStateException("Not signed in to Firebase. Employee removal aborted safely.")
+                )
+            }
+            val cloudResult = fs.deleteEmployee(uid, employeeId)
+            if (cloudResult.isFailure) {
+                return Result.failure(
+                    cloudResult.exceptionOrNull()
+                        ?: IllegalStateException("Cloud employee deletion failed. No local records were removed.")
+                )
+            }
+        }
         dao.deleteEmployee(employeeId)
         dao.deleteNonAdminUser(normalizeUsername(employeeId))
-        syncCloud { fs, uid -> fs.deleteEmployee(uid, employeeId) }
+        dao.unassignTeacherFromStudents(employeeId.trim(), emp?.authUid?.trim().orEmpty())
         logAudit(
             actorId,
             "ADMIN",
             "EMPLOYEE_REMOVED",
-            "Removed staff/teacher who left institute: ${emp?.name ?: employeeId} ($employeeId)"
+            "Removed staff/teacher who left institute: ${emp?.name ?: employeeId} ($employeeId); attendance preserved"
+        )
+        return Result.success(Unit)
+    }
+
+    /**
+     * Applies local Room synchronization strictly AFTER [com.example.data.firebase.SparkEmployeeDeletionRepository]
+     * has committed the atomic Firestore deletion batch (which already appended the cloud audit log).
+     * Strictly preserves all local `employee_attendance` rows and selfies.
+     */
+    suspend fun applyVerifiedEmployeeDeletionLocal(
+        employee: EmployeeEntity,
+        outcome: com.example.data.firebase.EmployeeDeletionOutcome
+    ) {
+        dao.deleteEmployee(employee.employeeId)
+        dao.deleteNonAdminUser(normalizeUsername(employee.employeeId))
+        outcome.plan.revokedUsernames.forEach { username ->
+            dao.deleteNonAdminUser(normalizeUsername(username))
+        }
+        dao.unassignTeacherFromStudents(employee.employeeId.trim(), employee.authUid.trim())
+        outcome.plan.linkedAuthUids.forEach { linkedUid ->
+            if (linkedUid.isNotBlank()) {
+                dao.unassignTeacherFromStudents(employee.employeeId.trim(), linkedUid.trim())
+            }
+        }
+        dao.insertAuditLog(
+            AuditLogEntity(
+                userId = outcome.actorId,
+                role = outcome.actorRole,
+                action = "EMPLOYEE_REMOVED",
+                details = outcome.plan.auditDetails,
+                date = outcome.auditDate,
+                time = outcome.auditTime
+            )
         )
     }
 

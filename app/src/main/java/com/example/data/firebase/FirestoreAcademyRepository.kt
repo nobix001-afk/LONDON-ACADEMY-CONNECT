@@ -764,6 +764,11 @@ class FirestoreAcademyRepository(private val db: FirebaseFirestore) {
     }
 
     suspend fun deleteEmployee(userId: String, employeeId: String): Result<Unit> {
+        if (isPermanentOwnerIdentifier(employeeId)) {
+            return Result.failure(
+                IllegalArgumentException("Admin Main Account ($PERMANENT_OWNER_USERNAME) cannot be deleted.")
+            )
+        }
         val docId = sanitizeFirestoreId(employeeId, "emp")
         val docRef = academyMainDoc().collection("employees").document(docId)
         return try {

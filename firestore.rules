@@ -380,6 +380,12 @@ service cloud.firestore {
              ('portalUserId' in data && isPermanentOwnerUsername(data.portalUserId));
     }
 
+    function isProtectedOwnerEmployeeDoc(docId, data) {
+      return isPermanentOwnerUsername(docId) ||
+             ('employeeId' in data && isPermanentOwnerUsername(data.employeeId)) ||
+             ('email' in data && data.email != null && isPermanentOwnerEmail(data.email));
+    }
+
     // =========================================================================
     // 2. SCHEMA VALIDATION BLUEPRINTS (NO PASSWORD HASHES ALLOWED ANYWHERE)
     // =========================================================================
@@ -662,7 +668,8 @@ service cloud.firestore {
                     ((prev.inviteType == 'NEW_ACCOUNT' &&
                       !existsAfter(usernameReservationPath(prev.portalUserId))) ||
                      (prev.inviteType == 'RECOVERY' &&
-                      getAfter(usernameReservationPath(prev.portalUserId)).data.pendingRecoveryToken == null)))
+                      (!existsAfter(usernameReservationPath(prev.portalUserId)) ||
+                       getAfter(usernameReservationPath(prev.portalUserId)).data.pendingRecoveryToken == null))))
              );
     }
 
@@ -1747,9 +1754,12 @@ service cloud.firestore {
                          incoming().keys().hasAll(['employeeId', 'name', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'createdAt']) &&
                          incoming().keys().hasOnly(['employeeId', 'authUid', 'name', 'contactNo', 'email', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'photoUri', 'createdAt', 'updatedAt']) &&
                          isValidEmployee(incoming()) &&
+                         !isProtectedOwnerEmployeeDoc(employeeId, incoming()) &&
                          isAdminOrOwner();
         allow update: if isSignedIn() && isValidId(employeeId) &&
                          isValidEmployee(incoming()) &&
+                         !isProtectedOwnerEmployeeDoc(employeeId, existing()) &&
+                         !isProtectedOwnerEmployeeDoc(employeeId, incoming()) &&
                          incoming().employeeId == existing().employeeId &&
                          incoming().createdAt == existing().createdAt && (
           // Atomic invite self-linking (NEW_ACCOUNT on unlinked employee or RECOVERY rotating from targetPreviousUid)
@@ -1761,7 +1771,9 @@ service cloud.firestore {
           (incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'name', 'contactNo', 'email', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'photoUri', 'updatedAt']) &&
            isAdminOrOwner())
         );
-        allow delete: if isValidId(employeeId) && isAdminOrOwner();
+        allow delete: if isValidId(employeeId) &&
+                         !isProtectedOwnerEmployeeDoc(employeeId, existing()) &&
+                         isAdminOrOwner();
       }
 
       // 3.6 Students

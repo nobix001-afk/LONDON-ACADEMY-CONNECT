@@ -5896,6 +5896,242 @@ test("Phase 15: HARSHLA004 existing employee linking preserves doc ID & attendan
   assert.equal(attSnap.data().date, "2026-04-15");
 });
 
+// =============================================================================
+// 25. SPARK ATOMIC EMPLOYEE DELETION, STUDENT UNASSIGNMENT & OWNER IMMUTABILITY
+// =============================================================================
+test("Spark employee deletion atomically deletes employee+member+reservation+login_dir, revokes pending RECOVERY invite, unassigns students, preserves attendance, and protects Permanent Owner", async () => {
+  await seedCoreMembers();
+  const owner = ownerDb();
+  const admin1 = admin1Db();
+  const subAdmin = subAdminDb();
+
+  const targetEmpDocId = "LEGACY_EMP_AARTI_009";
+  const targetUid = "uid_aarti_del_009";
+  const targetUsername = "aartila009";
+  const targetEmail = makeSyntheticAuthEmail(targetUsername);
+  const recoveryEmail = makeSyntheticAuthEmail(targetUsername);
+  const recoveryTok = makeSecretToken();
+  const origTok = makeSecretToken();
+  const attDocId = "LEGACY_EMP_AARTI_009_2026-04-12";
+  const stuDocId = "LA2026_DEL_STU1";
+
+  // Seed employee, active member, CLAIMED reservation with open RECOVERY invite, login_directory,
+  // historical attendance, and assigned student
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    const root = ctx.firestore().collection("academy").doc("main");
+    const pastTs = new Date(Date.now() - 60_000);
+    await root.collection("employees").doc(targetEmpDocId).set({
+      employeeId: "AARTILA009",
+      authUid: targetUid,
+      name: "Aarti Verma",
+      contactNo: "9876543210",
+      email: "aarti@londonacademy.edu",
+      department: "IELTS Trainer",
+      branchName: "Main Campus (Delhi)",
+      dateOfJoining: "2026-01-10",
+      canManageStudents: false,
+      canViewFees: false,
+      canMarkAttendance: true,
+      createdAt: pastTs,
+      updatedAt: pastTs,
+    });
+    await root.collection("members").doc(targetUid).set({
+      uid: targetUid,
+      role: "TEACHER",
+      isActive: true,
+      accountStatus: "ACTIVE",
+      mustChangePassword: false,
+      email: targetEmail,
+      portalUserId: targetUsername,
+      displayName: "Aarti Verma",
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: targetEmpDocId,
+      invitationToken: origTok,
+      createdByUid: OWNER_UID,
+      createdAt: pastTs,
+      updatedAt: pastTs,
+    });
+    await root.collection("account_invitations").doc(recoveryTok).set({
+      token: recoveryTok,
+      inviteType: "RECOVERY",
+      status: "PENDING",
+      portalUserId: targetUsername,
+      authEmail: recoveryEmail,
+      displayName: "Aarti Verma",
+      role: "TEACHER",
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: targetEmpDocId,
+      targetPreviousUid: targetUid,
+      createdByUid: OWNER_UID,
+      createdByRole: "OWNER",
+      createdAt: pastTs,
+      expiresAt: expiresInHours(24),
+      updatedAt: pastTs,
+    });
+    await root.collection("username_reservations").doc(targetUsername).set({
+      portalUserId: targetUsername,
+      status: "CLAIMED",
+      role: "TEACHER",
+      invitationToken: origTok,
+      uid: targetUid,
+      activeAuthEmail: targetEmail,
+      pendingRecoveryToken: recoveryTok,
+      linkedEntityType: "EMPLOYEE",
+      linkedEntityId: targetEmpDocId,
+      createdByUid: OWNER_UID,
+      createdAt: pastTs,
+      claimedAt: pastTs,
+      updatedAt: pastTs,
+    });
+    await root.collection("login_directory").doc(targetUsername).set({
+      portalUserId: targetUsername,
+      authEmail: targetEmail,
+      status: "ACTIVE",
+      updatedAt: pastTs,
+    });
+    await root.collection("employee_attendance").doc(attDocId).set({
+      employeeId: "AARTILA009",
+      authUid: targetUid,
+      employeeName: "Aarti Verma",
+      department: "IELTS Trainer",
+      date: "2026-04-12",
+      time: "09:00:00",
+      status: "PRESENT",
+      latitude: 28.6139,
+      longitude: 77.209,
+      distanceMeters: 10,
+      isMockLocation: false,
+      workedMinutes: 480,
+      requiredMinutes: 480,
+      createdAt: pastTs,
+      updatedAt: pastTs,
+    });
+    await root.collection("students").doc(stuDocId).set({
+      admissionNo: "LA2026-DEL-1",
+      name: "Rohan Sharma",
+      courseName: "IELTS",
+      branchName: "Main Campus (Delhi)",
+      batchName: "Batch A",
+      dateOfJoining: "2026-02-01",
+      courseDuration: "3 Months",
+      totalFees: 15000,
+      paidFees: 5000,
+      pendingFees: 10000,
+      paymentPlan: "MONTHLY",
+      installmentCount: 3,
+      assignedTeacherId: "AARTILA009",
+      assignedTeacherUid: targetUid,
+      assignedTeacherName: "Aarti Verma",
+      portalUserId: "rohan_del_1",
+      status: "ACTIVE",
+      createdAt: pastTs,
+      updatedAt: pastTs,
+    });
+  });
+
+  // 1. Permanent Owner employee documents CANNOT be created or deleted even by OWNER or ADMIN
+  const nowTs = serverTimestamp();
+  await assertFails(
+    academy(owner).collection("employees").doc("adminla000").set({
+      employeeId: "adminla000",
+      name: "Spoof Owner",
+      department: "Admin",
+      branchName: "Main Campus (Delhi)",
+      dateOfJoining: "2026-01-01",
+      canManageStudents: true,
+      canViewFees: true,
+      canMarkAttendance: true,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    })
+  );
+  await assertFails(
+    academy(admin1).collection("employees").doc("EMP_OWNER_EMAIL").set({
+      employeeId: "EMP_OWNER_EMAIL",
+      name: "Spoof Owner Email",
+      email: "nobix001@gmail.com",
+      department: "Admin",
+      branchName: "Main Campus (Delhi)",
+      dateOfJoining: "2026-01-01",
+      canManageStudents: true,
+      canViewFees: true,
+      canMarkAttendance: true,
+      createdAt: nowTs,
+      updatedAt: nowTs,
+    })
+  );
+
+  // 2. SUB_ADMIN CANNOT delete employee or member
+  await assertFails(academy(subAdmin).collection("employees").doc(targetEmpDocId).delete());
+  await assertFails(academy(subAdmin).collection("members").doc(targetUid).delete());
+
+  // 3. Active ADMIN atomically executes the complete Spark employee deletion WriteBatch
+  {
+    const now = serverTimestamp();
+    const b = admin1.batch();
+    const root = academy(admin1);
+    b.delete(root.collection("employees").doc(targetEmpDocId));
+    b.update(root.collection("account_invitations").doc(recoveryTok), {
+      status: "REVOKED",
+      revokedByUid: ADMIN1_UID,
+      revokedAt: now,
+      updatedAt: now,
+    });
+    b.delete(root.collection("members").doc(targetUid));
+    b.delete(root.collection("username_reservations").doc(targetUsername));
+    b.delete(root.collection("login_directory").doc(targetUsername));
+    b.update(root.collection("students").doc(stuDocId), {
+      assignedTeacherId: "UNASSIGNED",
+      assignedTeacherName: "Unassigned",
+      assignedTeacherUid: "",
+      updatedAt: now,
+    });
+    b.set(root.collection("audit_logs").doc("log_emp_del_test_25"), {
+      actorId: "admin1",
+      actorUid: ADMIN1_UID,
+      role: "ADMIN",
+      action: "EMPLOYEE_REMOVED",
+      details: "Removed employee Aarti Verma (AARTILA009); attendancePreserved=true",
+      date: "2026-04-20",
+      time: "14:30:00",
+      deviceInfo: "Android Device",
+      createdAt: now,
+    });
+    await assertSucceeds(b.commit());
+  }
+
+  // 4. Verify post-deletion state: employee + portal access gone, invite revoked, student unassigned, attendance + audit preserved
+  assert.equal((await academy(owner).collection("employees").doc(targetEmpDocId).get()).exists, false);
+  assert.equal((await academy(owner).collection("members").doc(targetUid).get()).exists, false);
+  assert.equal((await academy(owner).collection("username_reservations").doc(targetUsername).get()).exists, false);
+  assert.equal((await academy(owner).collection("login_directory").doc(targetUsername).get()).exists, false);
+
+  const invSnap = await academy(owner).collection("account_invitations").doc(recoveryTok).get();
+  assert.equal(invSnap.exists, true);
+  assert.equal(invSnap.data().status, "REVOKED");
+
+  const stuSnap = await academy(owner).collection("students").doc(stuDocId).get();
+  assert.equal(stuSnap.exists, true);
+  assert.equal(stuSnap.data().assignedTeacherId, "UNASSIGNED");
+  assert.equal(stuSnap.data().assignedTeacherName, "Unassigned");
+  assert.equal(stuSnap.data().assignedTeacherUid, "");
+
+  const preservedAtt = await academy(owner).collection("employee_attendance").doc(attDocId).get();
+  assert.equal(preservedAtt.exists, true);
+  assert.equal(preservedAtt.data().status, "PRESENT");
+
+  const auditSnap = await academy(owner).collection("audit_logs").doc("log_emp_del_test_25").get();
+  assert.equal(auditSnap.exists, true);
+  assert.equal(auditSnap.data().action, "EMPLOYEE_REMOVED");
+
+  // 5. Removed user's orphaned Auth UID now has ZERO access to academy data
+  const removedUserDb = testEnv
+    .authenticatedContext(targetUid, { email: targetEmail, email_verified: false })
+    .firestore();
+  await assertFails(academy(removedUserDb).collection("students").doc(stuDocId).get());
+  await assertFails(academy(removedUserDb).collection("employee_attendance").doc(attDocId).get());
+});
+
 
 
 

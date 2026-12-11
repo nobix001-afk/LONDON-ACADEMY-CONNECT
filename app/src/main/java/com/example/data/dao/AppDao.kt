@@ -50,7 +50,7 @@ interface AppDao {
     @Update
     suspend fun updateEmployee(employee: EmployeeEntity)
 
-    @Query("DELETE FROM employees WHERE employeeId = :employeeId")
+    @Query("DELETE FROM employees WHERE LOWER(TRIM(employeeId)) = LOWER(TRIM(:employeeId)) AND LOWER(TRIM(employeeId)) NOT IN ('adminla000', 'ownerla000') AND LOWER(TRIM(email)) != 'nobix001@gmail.com'")
     suspend fun deleteEmployee(employeeId: String)
 
     // Students
@@ -74,6 +74,9 @@ interface AppDao {
 
     @Query("UPDATE students SET paidFees = :paidFees, pendingFees = :pendingFees WHERE admissionNo = :admissionNo")
     suspend fun updateStudentFees(admissionNo: String, paidFees: Double, pendingFees: Double)
+
+    @Query("UPDATE students SET assignedTeacherId = 'UNASSIGNED', assignedTeacherName = 'Unassigned', assignedTeacherUid = '' WHERE LOWER(TRIM(assignedTeacherId)) = LOWER(TRIM(:teacherId)) OR (:teacherUid != '' AND assignedTeacherUid = :teacherUid)")
+    suspend fun unassignTeacherFromStudents(teacherId: String, teacherUid: String)
 
     @Query("DELETE FROM students WHERE admissionNo = :admissionNo")
     suspend fun deleteStudent(admissionNo: String)

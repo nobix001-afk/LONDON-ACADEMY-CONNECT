@@ -13,12 +13,18 @@ import com.example.data.ExcelExporter.ExcelSheet
 import com.example.data.PasswordHasher
 import com.example.data.firebase.CreatedSparkInvitation
 import com.example.data.firebase.EMPLOYEE_PROVISIONABLE_ROLES
+import com.example.data.firebase.EmployeeDeletionOutcome
+import com.example.data.firebase.EmployeeDeletionPreview
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.OperationType
+import com.example.data.firebase.PERMANENT_OWNER_EMAIL
 import com.example.data.firebase.PERMANENT_OWNER_USERNAME
 import com.example.data.firebase.PendingStudentRegistration
 import com.example.data.firebase.PendingStudentRegistrationStore
+import com.example.data.firebase.SparkEmployeeDeletionCodes
+import com.example.data.firebase.SparkEmployeeDeletionPlanner
+import com.example.data.firebase.SparkEmployeeDeletionRepository
 import com.example.data.firebase.SparkInvitationPolicy
 import com.example.data.firebase.SparkInvitationRepository
 import com.example.data.firebase.SparkInvitationResult
@@ -506,6 +512,11 @@ class EduViewModel(
         SparkInvitationRepository(
             db = firestoreRepo.firestoreDb,
             pendingRegistrationStore = pendingRegistrationStore
+        )
+
+    private fun createSparkEmployeeDeletionRepo(): SparkEmployeeDeletionRepository =
+        SparkEmployeeDeletionRepository(
+            db = firestoreRepo.firestoreDb
         )
 
     fun createAdditionalAdmin(
@@ -1348,18 +1359,78 @@ class EduViewModel(
         }
     }
 
-    fun removeEmployee(employee: EmployeeEntity, onComplete: () -> Unit = {}) {
+    fun canRemoveEmployee(employee: EmployeeEntity): Boolean {
+        val caller = authenticatedMember ?: return false
+        if (!caller.isAccountUsable()) return false
+        val callerRole = caller.role.trim().uppercase()
+        if (callerRole !in setOf("OWNER", "ADMIN")) return false
+        if (callerRole != "OWNER" && caller.mustChangePassword) return false
+        if (SparkEmployeeDeletionPlanner.isProtectedOwnerEmployee(employee)) return false
+        if (SparkEmployeeDeletionPlanner.isSelfEmployee(caller, employee)) return false
+        val actor = _currentUser.value
+        if (actor != null && actor.userId.equals(employee.employeeId, ignoreCase = true)) return false
+        return true
+    }
+
+    fun previewEmployeeDeletion(
+        employee: EmployeeEntity,
+        onResult: (SparkInvitationResult<EmployeeDeletionPreview>) -> Unit
+    ) {
         val actor = _currentUser.value
         if (actor != null && actor.userId.equals(employee.employeeId, ignoreCase = true)) {
-            showMessage("You cannot remove your own currently signed-in account.", isError = true)
+            onResult(
+                SparkInvitationResult.Error(
+                    message = "You cannot remove your own currently signed-in account.",
+                    code = SparkEmployeeDeletionCodes.SELF_DELETE_BLOCKED
+                )
+            )
             return
         }
-        val actorId = actor?.userId ?: "ADMIN"
         viewModelScope.launch {
-            repository.deleteEmployee(employee.employeeId, actorId)
-            mediaStorage.deleteOwnedMediaFile(employee.photoUri)
-            showMessage("Removed ${employee.name} (${employee.department}) from institute")
-            onComplete()
+            val result = createSparkEmployeeDeletionRepo().previewEmployeeDeletion(
+                caller = authenticatedMember,
+                employee = employee
+            )
+            onResult(result)
+        }
+    }
+
+    /**
+     * Cloud-first, Spark-compatible employee removal:
+     * - Commits atomic Firestore deletion (employee profile, linked member, owned username reservation,
+     *   login directory, pending invite revocations, student teacher unassignment, verified audit log)
+     *   strictly BEFORE modifying local Room cache or deleting local employee photo.
+     * - If Firebase fails or device is offline, aborts safely with zero local data changes.
+     * - Strictly preserves historical `employee_attendance` records and selfies.
+     */
+    fun removeEmployee(
+        employee: EmployeeEntity,
+        onResult: (SparkInvitationResult<EmployeeDeletionOutcome>) -> Unit = {}
+    ) {
+        val actor = _currentUser.value
+        if (actor != null && actor.userId.equals(employee.employeeId, ignoreCase = true)) {
+            val msg = "You cannot remove your own currently signed-in account."
+            showMessage(msg, isError = true)
+            onResult(SparkInvitationResult.Error(msg, SparkEmployeeDeletionCodes.SELF_DELETE_BLOCKED))
+            return
+        }
+        viewModelScope.launch {
+            when (
+                val result = createSparkEmployeeDeletionRepo().deleteEmployeeSpark(
+                    caller = authenticatedMember,
+                    employee = employee
+                )
+            ) {
+                is SparkInvitationResult.Error -> {
+                    onResult(result)
+                }
+                is SparkInvitationResult.Success -> {
+                    repository.applyVerifiedEmployeeDeletionLocal(employee, result.data)
+                    mediaStorage.deleteOwnedMediaFile(employee.photoUri)
+                    showMessage(result.data.toUserSummaryMessage())
+                    onResult(result)
+                }
+            }
         }
     }
 
@@ -1852,6 +1923,15 @@ class EduViewModel(
     ) {
         viewModelScope.launch {
             val cleanEmployeeId = employeeId.trim()
+            val cleanEmail = email.trim()
+            if (isPermanentOwnerIdentifier(cleanEmployeeId) ||
+                (cleanEmail.isNotBlank() && isPermanentOwnerIdentifier(cleanEmail))
+            ) {
+                val msg = "Account '$PERMANENT_OWNER_USERNAME' ($PERMANENT_OWNER_EMAIL) is reserved exclusively for Admin Main Account."
+                showMessage(msg, isError = true)
+                onResult(false, msg)
+                return@launch
+            }
             val existing = allEmployees.value.firstOrNull { it.employeeId.equals(cleanEmployeeId, ignoreCase = true) }
             if (existing != null) {
                 val msg = "Employee ID $cleanEmployeeId already exists!"

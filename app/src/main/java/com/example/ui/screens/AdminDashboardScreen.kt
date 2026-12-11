@@ -749,7 +749,11 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
                                     null
                                 },
                                 onResetPassword = { resetPasswordTarget = emp.employeeId to emp.name },
-                                onRemove = { employeeToRemove = emp }
+                                onRemove = if (viewModel.canRemoveEmployee(emp)) {
+                                    { employeeToRemove = emp }
+                                } else {
+                                    null
+                                }
                             )
                         }
                     }
@@ -1328,7 +1332,11 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
             employee = emp,
             viewModel = viewModel,
             initialMonthFilter = selectedReportMonth,
-            onRemove = { employeeToRemove = emp },
+            onRemove = if (viewModel.canRemoveEmployee(emp)) {
+                { employeeToRemove = emp }
+            } else {
+                null
+            },
             onDismiss = { inspectingEmployee = null }
         )
     }
@@ -1344,40 +1352,16 @@ fun AdminDashboardScreen(viewModel: EduViewModel) {
     }
 
     employeeToRemove?.let { emp ->
-        AlertDialog(
-            onDismissRequest = { employeeToRemove = null },
-            icon = { Icon(Icons.Default.PersonRemove, contentDescription = null, tint = ErrorRed) },
-            title = { Text("Remove Teacher / Staff?", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Remove ${emp.name} (${emp.department}, ID: ${emp.employeeId}) from London Academy?\n\nTheir active staff profile and portal login will be removed and synced to Firebase.",
-                    fontSize = 13.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.removeEmployee(emp) {
-                            if (inspectingEmployee?.employeeId == emp.employeeId) {
-                                inspectingEmployee = null
-                            }
-                            employeeToRemove = null
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = ErrorRed, contentColor = Color.White),
-                    modifier = Modifier.testTag("confirm_remove_employee_button")
-                ) {
-                    Text("Remove Staff", fontWeight = FontWeight.Bold)
+        EmployeeRemovalConfirmDialog(
+            employee = emp,
+            viewModel = viewModel,
+            onRemoved = {
+                if (inspectingEmployee?.employeeId == emp.employeeId) {
+                    inspectingEmployee = null
                 }
+                employeeToRemove = null
             },
-            dismissButton = {
-                OutlinedButton(
-                    onClick = { employeeToRemove = null },
-                    modifier = Modifier.testTag("cancel_remove_employee_button")
-                ) {
-                    Text("Cancel")
-                }
-            }
+            onDismiss = { employeeToRemove = null }
         )
     }
 
