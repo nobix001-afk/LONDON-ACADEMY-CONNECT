@@ -152,6 +152,8 @@ object GoogleAuthManager {
         return try {
             val authResult = pendingTask.await()
             val user = authResult.user
+
+            Log.d(TAG, "OWNER_AUTH_CHECK uid=${user?.uid}, email=${user?.email}, emailVerified=${user?.isEmailVerified}")
             if (user != null) {
                 GoogleSignInResult.Success(user)
             } else {
@@ -349,6 +351,7 @@ object GoogleAuthManager {
             val firebaseCredential = GoogleAuthProvider.getCredential(googleIdTokenCredential.idToken, null)
             val authResult = Firebase.auth.signInWithCredential(firebaseCredential).await()
             val user = authResult.user
+            Log.d(TAG, "OWNER_AUTH_CHECK uid=${user?.uid}, email=${user?.email}, emailVerified=${user?.isEmailVerified}")
             return if (user != null) {
                 GoogleSignInResult.Success(user)
             } else {
