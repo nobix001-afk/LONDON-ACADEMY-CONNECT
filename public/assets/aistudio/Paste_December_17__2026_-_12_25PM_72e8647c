@@ -1,0 +1,1029 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // 0. GLOBAL DEFAULT-DENY SAFETY NET
+    // =========================================================================
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // 1. CORE PRIMITIVES & IDENTITY HELPERS
+    // =========================================================================
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid is string && request.auth.uid.size() > 0;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isOptionalTimestamp(data, key) {
+      return !(key in data) || data[key] == null || isValidTimestamp(data[key]);
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || data[key] == null || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    // Permanent Super-Owner anchor: adminla000 (legacy ownerla000 also reserved) / nobix001@gmail.com (requires verified email)
+    function isPermanentOwnerEmail(email) {
+      return email is string && email.trim().lower() == 'nobix001@gmail.com';
+    }
+
+    function isPermanentOwnerUsername(username) {
+      return username is string && username.trim().lower() in ['adminla000', 'ownerla000'];
+    }
+
+    function isPermanentOwner() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             isPermanentOwnerEmail(request.auth.token.email);
+    }
+
+    // Normalizes an email address into a deterministic Firestore document ID
+    function emailToKey(email) {
+      return email.lower().replace('@', '_at_').replace('\\.', '_dot_').replace('[^a-z0-9_]', '_');
+    }
+
+    function memberPath(uid) {
+      return /databases/$(database)/documents/academy/main/members/$(uid);
+    }
+
+    function adminInvitePath(emailKey) {
+      return /databases/$(database)/documents/academy/main/admin_invites/$(emailKey);
+    }
+
+    // Pure boolean member/role helpers (single get() per check, zero null-vs-map warnings)
+    function checkActiveMemberData(data) {
+      return data.isActive == true;
+    }
+
+    function checkActiveRoleData(data, role) {
+      return data.isActive == true && data.role == role;
+    }
+
+    function checkAnyActiveRoleData(data, roles) {
+      return data.isActive == true && data.role in roles;
+    }
+
+    function checkInviteData(data) {
+      return data.isActive == true && data.role == 'ADMIN';
+    }
+
+    function checkAdminPermData(data, permKey) {
+      return data.isActive == true &&
+             data.role == 'ADMIN' &&
+             'permissions' in data &&
+             data.permissions is map &&
+             permKey in data.permissions &&
+             data.permissions[permKey] == true;
+    }
+
+    function checkSubAdminPermData(data, permKey) {
+      return data.isActive == true &&
+             data.role == 'SUB_ADMIN' &&
+             'permissions' in data &&
+             data.permissions is map &&
+             permKey in data.permissions &&
+             data.permissions[permKey] == true;
+    }
+
+    function hasActiveMemberDoc() {
+      return isSignedIn() &&
+             exists(memberPath(request.auth.uid)) &&
+             checkActiveMemberData(get(memberPath(request.auth.uid)).data);
+    }
+
+    function hasActiveRole(role) {
+      return isSignedIn() &&
+             exists(memberPath(request.auth.uid)) &&
+             checkActiveRoleData(get(memberPath(request.auth.uid)).data, role);
+    }
+
+    function hasAnyActiveRole(roles) {
+      return isSignedIn() &&
+             exists(memberPath(request.auth.uid)) &&
+             checkAnyActiveRoleData(get(memberPath(request.auth.uid)).data, roles);
+    }
+
+    function checkInviteDoc(emailKey) {
+      return exists(adminInvitePath(emailKey)) &&
+             checkInviteData(get(adminInvitePath(emailKey)).data);
+    }
+
+    function isInvitedActiveAdmin() {
+      return isSignedIn() &&
+             'email_verified' in request.auth.token &&
+             request.auth.token.email_verified == true &&
+             'email' in request.auth.token &&
+             request.auth.token.email is string &&
+             request.auth.token.email.size() >= 5 &&
+             request.auth.token.email.size() <= 120 &&
+             checkInviteDoc(emailToKey(request.auth.token.email));
+    }
+
+    // Permanent Owner and active Admins share full operational & Admin-management authority,
+    // except nobix001@gmail.com is permanently immutable & undeletable.
+    function isAdminOrOwner() {
+      return isPermanentOwner() ||
+             hasAnyActiveRole(['OWNER', 'ADMIN']) ||
+             isInvitedActiveAdmin();
+    }
+
+    function isSubAdmin() {
+      return hasActiveRole('SUB_ADMIN');
+    }
+
+    function isTeacher() {
+      return hasActiveRole('TEACHER');
+    }
+
+    function isStaff() {
+      return hasActiveRole('STAFF');
+    }
+
+    function isStudent() {
+      return hasActiveRole('STUDENT');
+    }
+
+    function isActiveAcademyUser() {
+      return isPermanentOwner() || hasActiveMemberDoc() || isInvitedActiveAdmin();
+    }
+
+    function adminHasPermission(permKey) {
+      return isSignedIn() &&
+             exists(memberPath(request.auth.uid)) &&
+             checkAdminPermData(get(memberPath(request.auth.uid)).data, permKey);
+    }
+
+    function subAdminHasPermission(permKey) {
+      return isSignedIn() &&
+             exists(memberPath(request.auth.uid)) &&
+             checkSubAdminPermData(get(memberPath(request.auth.uid)).data, permKey);
+    }
+
+    function canManageAdminInvites() {
+      return isPermanentOwner() || adminHasPermission('canCreateAdmins');
+    }
+
+    function canCreateMemberRole(targetRole) {
+      return targetRole != 'OWNER' && (
+        (isPermanentOwner() && targetRole in ['ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT']) ||
+        (targetRole == 'ADMIN' && adminHasPermission('canCreateAdmins')) ||
+        (targetRole == 'SUB_ADMIN' && adminHasPermission('canCreateSubAdmins')) ||
+        (targetRole == 'TEACHER' && (adminHasPermission('canCreateTeachers') || subAdminHasPermission('canCreateTeachers'))) ||
+        (targetRole == 'STAFF' && (adminHasPermission('canCreateStaff') || subAdminHasPermission('canCreateStaff'))) ||
+        (targetRole == 'STUDENT' && (adminHasPermission('canCreateStudents') || subAdminHasPermission('canCreateStudents')))
+      );
+    }
+
+    function hasPermEnabled(perms, key) {
+      return perms is map && key in perms && perms[key] == true;
+    }
+
+    function isAllowedAssignedPermissions(targetRole, data) {
+      return (
+        (targetRole in ['TEACHER', 'STAFF', 'STUDENT'] &&
+         (!('permissions' in data) || data.permissions == null)) ||
+        (targetRole == 'SUB_ADMIN' && (
+          !('permissions' in data) || data.permissions == null || (
+            !hasPermEnabled(data.permissions, 'canCreateAdmins') &&
+            !hasPermEnabled(data.permissions, 'canCreateSubAdmins') &&
+            (isPermanentOwner() || (
+              (!hasPermEnabled(data.permissions, 'canCreateTeachers') || adminHasPermission('canCreateTeachers')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateStaff') || adminHasPermission('canCreateStaff')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateStudents') || adminHasPermission('canCreateStudents'))
+            ))
+          )
+        )) ||
+        (targetRole == 'ADMIN' && (
+          !('permissions' in data) || data.permissions == null || (
+            isPermanentOwner() || (
+              !hasPermEnabled(data.permissions, 'canCreateAdmins') &&
+              (!hasPermEnabled(data.permissions, 'canCreateSubAdmins') || adminHasPermission('canCreateSubAdmins')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateTeachers') || adminHasPermission('canCreateTeachers')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateStaff') || adminHasPermission('canCreateStaff')) &&
+              (!hasPermEnabled(data.permissions, 'canCreateStudents') || adminHasPermission('canCreateStudents'))
+            )
+          )
+        ))
+      );
+    }
+
+    function checkInvitePermissionsMatch(inviteData, memberData) {
+      return (!('permissions' in inviteData) || inviteData.permissions == null)
+        ? (!('permissions' in memberData) || memberData.permissions == null)
+        : ('permissions' in memberData && memberData.permissions == inviteData.permissions);
+    }
+
+    function matchesOwnInvitePermissions(memberData) {
+      return checkInvitePermissionsMatch(
+        get(adminInvitePath(emailToKey(request.auth.token.email))).data,
+        memberData
+      );
+    }
+
+    function subAdminCanCreateStudents() {
+      return subAdminHasPermission('canCreateStudents');
+    }
+
+    function subAdminCanEditStudents() {
+      return subAdminHasPermission('canEditStudents');
+    }
+
+    function subAdminCanViewFees() {
+      return subAdminHasPermission('canViewFees');
+    }
+
+    function isProtectedOwnerMemberDoc(data) {
+      return data.role == 'OWNER' ||
+             isPermanentOwnerEmail(data.email) ||
+             ('portalUserId' in data && isPermanentOwnerUsername(data.portalUserId));
+    }
+
+    // =========================================================================
+    // 2. SCHEMA VALIDATION BLUEPRINTS (NO PASSWORD HASHES ALLOWED ANYWHERE)
+    // =========================================================================
+
+    function isValidPermissionsMap(perms) {
+      return perms is map &&
+             perms.keys().hasOnly([
+               'canCreateAdmins',
+               'canCreateSubAdmins',
+               'canCreateTeachers',
+               'canCreateStaff',
+               'canCreateStudents',
+               'canEditStudents',
+               'canViewFees',
+               'canMarkAttendance'
+             ]) &&
+             (!('canCreateAdmins' in perms) || perms.canCreateAdmins is bool) &&
+             (!('canCreateSubAdmins' in perms) || perms.canCreateSubAdmins is bool) &&
+             (!('canCreateTeachers' in perms) || perms.canCreateTeachers is bool) &&
+             (!('canCreateStaff' in perms) || perms.canCreateStaff is bool) &&
+             (!('canCreateStudents' in perms) || perms.canCreateStudents is bool) &&
+             (!('canEditStudents' in perms) || perms.canEditStudents is bool) &&
+             (!('canViewFees' in perms) || perms.canViewFees is bool) &&
+             (!('canMarkAttendance' in perms) || perms.canMarkAttendance is bool);
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['uid', 'role', 'isActive', 'email', 'displayName', 'createdByUid', 'createdAt']) &&
+             data.keys().hasOnly(['uid', 'role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+             data.role in ['OWNER', 'ADMIN', 'SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+             data.isActive is bool &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             isOptionalString(data, 'portalUserId', 80) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             isOptionalString(data, 'linkedEntityId', 80) &&
+             (!('permissions' in data) || data.permissions == null || isValidPermissionsMap(data.permissions)) &&
+             (!('mustChangePassword' in data) || data.mustChangePassword is bool) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidAdminInvite(data) {
+      return data.keys().hasAll(['email', 'displayName', 'role', 'isActive', 'createdByUid', 'createdAt']) &&
+             data.keys().hasOnly(['email', 'displayName', 'role', 'isActive', 'permissions', 'createdByUid', 'createdAt', 'updatedAt']) &&
+             data.email is string && data.email.size() >= 5 && data.email.size() <= 120 &&
+             !isPermanentOwnerEmail(data.email) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.role == 'ADMIN' &&
+             data.isActive is bool &&
+             (!('permissions' in data) || data.permissions == null || isValidPermissionsMap(data.permissions)) &&
+             data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidLegacyUserProfile(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 100 &&
+             data.email is string && data.email.size() <= 120 &&
+             isOptionalString(data, 'photoUrl', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidBranch(data) {
+      return data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 100 &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 80 &&
+             isOptionalString(data, 'address', 300) &&
+             isOptionalString(data, 'contactNo', 30) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidCourse(data) {
+      return data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 120 &&
+             data.defaultDuration is string && data.defaultDuration.size() >= 1 && data.defaultDuration.size() <= 40 &&
+             data.defaultFees is number && data.defaultFees >= 0 &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 80 &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidEmployee(data) {
+      return data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 80 &&
+             isOptionalString(data, 'authUid', 128) &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 100 &&
+             data.dateOfJoining is string && data.dateOfJoining.size() >= 1 && data.dateOfJoining.size() <= 20 &&
+             data.canManageStudents is bool &&
+             data.canViewFees is bool &&
+             data.canMarkAttendance is bool &&
+             isOptionalString(data, 'contactNo', 30) &&
+             isOptionalString(data, 'email', 120) &&
+             isOptionalString(data, 'photoUri', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidStudent(data) {
+      return data.admissionNo is string && data.admissionNo.size() >= 1 && data.admissionNo.size() <= 60 &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 120 &&
+             data.branchName is string && data.branchName.size() >= 1 && data.branchName.size() <= 100 &&
+             data.batchName is string && data.batchName.size() >= 1 && data.batchName.size() <= 80 &&
+             data.totalFees is number && data.totalFees >= 0 &&
+             data.paidFees is number && data.paidFees >= 0 &&
+             data.pendingFees is number && data.pendingFees >= 0 &&
+             data.installmentCount is int && data.installmentCount >= 1 && data.installmentCount <= 60 &&
+             data.assignedTeacherId is string && data.assignedTeacherId.size() >= 1 && data.assignedTeacherId.size() <= 80 &&
+             isOptionalString(data, 'assignedTeacherUid', 128) &&
+             data.portalUserId is string && data.portalUserId.size() >= 1 && data.portalUserId.size() <= 80 &&
+             isOptionalString(data, 'portalAuthUid', 128) &&
+             data.status in ['ACTIVE', 'INACTIVE', 'COMPLETED'] &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidEmployeeAttendance(data) {
+      return data.employeeId is string && data.employeeId.size() >= 1 && data.employeeId.size() <= 80 &&
+             isOptionalString(data, 'authUid', 128) &&
+             data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 100 &&
+             data.department is string && data.department.size() >= 1 && data.department.size() <= 80 &&
+             data.date is string && data.date.size() >= 1 && data.date.size() <= 20 &&
+             data.time is string && data.time.size() <= 20 &&
+             data.status is string && data.status in ['PRESENT', 'ABSENT', 'HALF_DAY', 'LEAVE'] &&
+             data.latitude is number &&
+             data.longitude is number &&
+             data.distanceMeters is number && data.distanceMeters >= 0 &&
+             data.isMockLocation is bool &&
+             data.workedMinutes is int && data.workedMinutes >= 0 &&
+             data.requiredMinutes is int && data.requiredMinutes >= 0 &&
+             isOptionalString(data, 'selfieUri', 500) &&
+             isOptionalString(data, 'deviceModel', 120) &&
+             isOptionalString(data, 'checkOutTime', 20) &&
+             isOptionalString(data, 'notes', 300) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidStudentAttendance(data) {
+      return data.admissionNo is string && data.admissionNo.size() >= 1 && data.admissionNo.size() <= 60 &&
+             isOptionalString(data, 'studentAuthUid', 128) &&
+             isOptionalString(data, 'markedByUid', 128) &&
+             isOptionalString(data, 'assignedTeacherUid', 128) &&
+             data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+             data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 120 &&
+             data.batchName is string && data.batchName.size() >= 1 && data.batchName.size() <= 80 &&
+             data.date is string && data.date.size() >= 1 && data.date.size() <= 20 &&
+             data.status is string && data.status in ['PRESENT', 'ABSENT', 'HALF_DAY', 'LEAVE'] &&
+             data.markedByUserId is string && data.markedByUserId.size() >= 1 && data.markedByUserId.size() <= 80 &&
+             data.workedMinutes is int && data.workedMinutes >= 0 &&
+             data.requiredMinutes is int && data.requiredMinutes >= 0 &&
+             data.latitude is number &&
+             data.longitude is number &&
+             data.distanceMeters is number && data.distanceMeters >= 0 &&
+             data.isMockLocation is bool &&
+             isOptionalString(data, 'checkInTime', 20) &&
+             isOptionalString(data, 'checkOutTime', 20) &&
+             isOptionalString(data, 'notes', 300) &&
+             isOptionalString(data, 'selfieUri', 500) &&
+             isOptionalString(data, 'deviceModel', 120) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidFeePayment(data) {
+      return data.receiptNo is string && data.receiptNo.size() >= 1 && data.receiptNo.size() <= 60 &&
+             data.admissionNo is string && data.admissionNo.size() >= 1 && data.admissionNo.size() <= 60 &&
+             isOptionalString(data, 'studentAuthUid', 128) &&
+             data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+             data.amount is number && data.amount > 0 &&
+             data.paymentDate is string && data.paymentDate.size() >= 1 && data.paymentDate.size() <= 20 &&
+             data.paymentMode is string && data.paymentMode.size() >= 1 && data.paymentMode.size() <= 50 &&
+             data.paymentPlan is string && data.paymentPlan.size() >= 1 && data.paymentPlan.size() <= 40 &&
+             data.collectedBy is string && data.collectedBy.size() >= 1 && data.collectedBy.size() <= 80 &&
+             isOptionalString(data, 'installmentMonth', 80) &&
+             isOptionalString(data, 'courseName', 120) &&
+             isOptionalString(data, 'nextDueDate', 20) &&
+             isOptionalString(data, 'remarks', 300) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidFeeInstallment(data) {
+      return data.admissionNo is string && data.admissionNo.size() >= 1 && data.admissionNo.size() <= 60 &&
+             isOptionalString(data, 'studentAuthUid', 128) &&
+             data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+             data.courseName is string && data.courseName.size() >= 1 && data.courseName.size() <= 120 &&
+             data.monthName is string && data.monthName.size() >= 1 && data.monthName.size() <= 80 &&
+             data.installmentNumber is int && data.installmentNumber >= 1 && data.installmentNumber <= 60 &&
+             data.dueDate is string && data.dueDate.size() >= 1 && data.dueDate.size() <= 20 &&
+             data.installmentAmount is number && data.installmentAmount >= 0 &&
+             data.amountPaid is number && data.amountPaid >= 0 &&
+             data.remainingAmount is number && data.remainingAmount >= 0 &&
+             data.status is string && data.status in ['PAID', 'PARTIAL', 'PENDING', 'OVERDUE'] &&
+             isOptionalString(data, 'paymentMode', 50) &&
+             isOptionalString(data, 'lastPaymentDate', 20) &&
+             isOptionalString(data, 'remarks', 300) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidAppNotification(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 160 &&
+             data.message is string && data.message.size() >= 1 && data.message.size() <= 1000 &&
+             data.category is string && data.category.size() >= 1 && data.category.size() <= 60 &&
+             data.targetType is string && data.targetType.size() >= 1 && data.targetType.size() <= 60 &&
+             data.date is string && data.date.size() >= 1 && data.date.size() <= 20 &&
+             data.time is string && data.time.size() >= 1 && data.time.size() <= 20 &&
+             data.sentBy is string && data.sentBy.size() >= 1 && data.sentBy.size() <= 100 &&
+             isOptionalString(data, 'targetValue', 120) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidHoliday(data) {
+      return data.holidayName is string && data.holidayName.size() >= 1 && data.holidayName.size() <= 120 &&
+             data.date is string && data.date.size() >= 1 && data.date.size() <= 20 &&
+             isOptionalString(data, 'description', 300) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidOfficeSettings(data) {
+      return data.officeName is string && data.officeName.size() >= 1 && data.officeName.size() <= 120 &&
+             data.latitude is number &&
+             data.longitude is number &&
+             data.allowedRadiusMeters is number && data.allowedRadiusMeters > 0 &&
+             data.weeklyOff is string && data.weeklyOff in ['SUNDAY', 'SAT_SUN'] &&
+             data.standardDailyHours is number && data.standardDailyHours > 0 &&
+             data.standardStudentDailyHours is number && data.standardStudentDailyHours > 0 &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    function isValidAuditLog(data) {
+      return data.actorId is string && data.actorId.size() >= 1 && data.actorId.size() <= 80 &&
+             data.actorUid is string && data.actorUid.size() >= 1 && data.actorUid.size() <= 128 &&
+             data.role is string && data.role.size() >= 1 && data.role.size() <= 40 &&
+             data.action is string && data.action.size() >= 1 && data.action.size() <= 80 &&
+             data.details is string && data.details.size() >= 1 && data.details.size() <= 500 &&
+             data.date is string && data.date.size() >= 1 && data.date.size() <= 20 &&
+             data.time is string && data.time.size() >= 1 && data.time.size() <= 20 &&
+             isOptionalString(data, 'deviceInfo', 120) &&
+             isValidTimestamp(data.createdAt);
+    }
+
+    function isValidStudentInterview(data) {
+      return data.interviewId is string && data.interviewId.size() >= 1 && data.interviewId.size() <= 80 &&
+             data.admissionNo is string && data.admissionNo.size() >= 1 && data.admissionNo.size() <= 60 &&
+             isOptionalString(data, 'studentAuthUid', 128) &&
+             data.studentName is string && data.studentName.size() >= 1 && data.studentName.size() <= 100 &&
+             data.companyName is string && data.companyName.size() >= 1 && data.companyName.size() <= 140 &&
+             data.interviewDate is string && data.interviewDate.size() >= 1 && data.interviewDate.size() <= 20 &&
+             data.status is string && data.status in ['SCHEDULED', 'ATTENDED', 'SELECTED', 'REJECTED', 'PENDING'] &&
+             data.addedBy is string && data.addedBy.size() >= 1 && data.addedBy.size() <= 80 &&
+             isOptionalString(data, 'courseName', 120) &&
+             isOptionalString(data, 'jobRole', 120) &&
+             isOptionalString(data, 'interviewLocation', 200) &&
+             isOptionalString(data, 'remarks', 500) &&
+             isValidTimestamp(data.createdAt) &&
+             isOptionalTimestamp(data, 'updatedAt');
+    }
+
+    // =========================================================================
+    // 3. SHARED LONDON ACADEMY WORKSPACE (/academy/main/...)
+    // =========================================================================
+    match /academy/main {
+      allow read, write: if false;
+
+      // Explicitly block any password hash or credentials collection from all client reads/writes
+      match /credentials/{docId} {
+        allow read, write: if false;
+      }
+      match /password_hashes/{docId} {
+        allow read, write: if false;
+      }
+
+      // 3.1 Admin Invite Registry (Gmail allowlist for Google-authenticated Admins)
+      // Only Permanent Owner or an active Admin explicitly granted canCreateAdmins can create/edit/delete Admin invites.
+      // nobix001@gmail.com can never be added/modified/deleted here.
+      match /admin_invites/{emailKey} {
+        allow get: if isSignedIn() && isValidId(emailKey) && (
+          isAdminOrOwner() ||
+          ('email_verified' in request.auth.token &&
+           request.auth.token.email_verified == true &&
+           'email' in request.auth.token &&
+           request.auth.token.email is string &&
+           emailToKey(request.auth.token.email) == emailKey)
+        );
+        allow list: if isAdminOrOwner();
+        allow create: if isSignedIn() && isValidId(emailKey) &&
+                         isValidAdminInvite(incoming()) &&
+                         emailToKey(incoming().email) == emailKey &&
+                         incoming().createdByUid == request.auth.uid &&
+                         canManageAdminInvites() &&
+                         isAllowedAssignedPermissions('ADMIN', incoming());
+        allow update: if isSignedIn() && isValidId(emailKey) &&
+                         isValidAdminInvite(incoming()) &&
+                         !isPermanentOwnerEmail(existing().email) &&
+                         incoming().email == existing().email &&
+                         incoming().role == 'ADMIN' &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'isActive', 'permissions', 'updatedAt']) &&
+                         canManageAdminInvites() &&
+                         (!incoming().diff(existing()).affectedKeys().hasAny(['permissions']) || isPermanentOwner()) &&
+                         isAllowedAssignedPermissions('ADMIN', incoming());
+        allow delete: if isSignedIn() && isValidId(emailKey) &&
+                         !isPermanentOwnerEmail(existing().email) &&
+                         canManageAdminInvites();
+      }
+
+      // 3.2 Canonical Role & Membership Registry (keyed by Firebase Auth UID)
+      // - OWNER: can create ADMIN, SUB_ADMIN, TEACHER, STAFF, STUDENT (never another OWNER).
+      // - ADMIN: can create accounts strictly according to their assigned permissions.
+      // - SUB_ADMIN: can create TEACHER, STAFF, STUDENT strictly according to their assigned permissions (never ADMIN/SUB_ADMIN).
+      // - TEACHER, STAFF, STUDENT: can NEVER create any account.
+      // - Admin Main Account (internal role OWNER; adminla000 / nobix001@gmail.com) can NEVER be deleted, disabled, demoted, or modified by others.
+      match /members/{memberUid} {
+        allow get: if isSignedIn() && isValidId(memberUid) && (
+          request.auth.uid == memberUid || isAdminOrOwner()
+        );
+        allow list: if isAdminOrOwner();
+
+        allow create: if isSignedIn() && isValidId(memberUid) &&
+                         isValidMember(incoming()) &&
+                         incoming().uid == memberUid && (
+          // Permanent Owner bootstrapping their own single immutable OWNER document
+          (isPermanentOwner() &&
+           memberUid == request.auth.uid &&
+           incoming().role == 'OWNER' &&
+           incoming().isActive == true &&
+           isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || incoming().portalUserId == null || isPermanentOwnerUsername(incoming().portalUserId)) &&
+           (!('permissions' in incoming()) || incoming().permissions == null) &&
+           incoming().createdByUid == request.auth.uid) ||
+          // Invited Google Admin claiming their own ADMIN membership doc on first sign-in (inherits exact invite permissions)
+          (isInvitedActiveAdmin() &&
+           memberUid == request.auth.uid &&
+           incoming().role == 'ADMIN' &&
+           incoming().isActive == true &&
+           incoming().email.lower() == request.auth.token.email.lower() &&
+           !isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
+           matchesOwnInvitePermissions(incoming()) &&
+           incoming().createdByUid == request.auth.uid) ||
+          // Authorized OWNER, permitted ADMIN, or permitted SUB_ADMIN creating a non-Owner member record
+          (canCreateMemberRole(incoming().role) &&
+           isAllowedAssignedPermissions(incoming().role, incoming()) &&
+           incoming().role != 'OWNER' &&
+           !isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
+           incoming().createdByUid == request.auth.uid)
+        );
+
+        allow update: if isSignedIn() && isValidId(memberUid) &&
+                         isValidMember(incoming()) &&
+                         incoming().uid == existing().uid &&
+                         incoming().createdByUid == existing().createdByUid &&
+                         incoming().createdAt == existing().createdAt && (
+          // Permanent Owner updating only displayName, canonical portalUserId ('adminla000'), or updatedAt on their own protected record
+          (isProtectedOwnerMemberDoc(existing()) &&
+           isPermanentOwner() &&
+           request.auth.uid == memberUid &&
+           incoming().role == 'OWNER' &&
+           incoming().isActive == true &&
+           incoming().email == existing().email &&
+           (!('portalUserId' in incoming()) || incoming().portalUserId == null || isPermanentOwnerUsername(incoming().portalUserId)) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'portalUserId', 'updatedAt'])) ||
+          // Permanent Owner or Active Admin managing a non-Owner member
+          (!isProtectedOwnerMemberDoc(existing()) &&
+           incoming().role != 'OWNER' &&
+           !isPermanentOwnerEmail(incoming().email) &&
+           (!('portalUserId' in incoming()) || !isPermanentOwnerUsername(incoming().portalUserId)) &&
+           isAllowedAssignedPermissions(incoming().role, incoming()) &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['role', 'isActive', 'email', 'portalUserId', 'displayName', 'linkedEntityId', 'permissions', 'mustChangePassword', 'updatedAt']) && (
+            // Permanent Owner managing any non-Owner member (including ADMINs and permissions)
+            isPermanentOwner() ||
+            // Active Admin managing other non-Owner members (cannot self-escalate own permissions or grant canCreateAdmins)
+            (hasActiveRole('ADMIN') &&
+             request.auth.uid != memberUid && (
+               // Managing another ADMIN requires canCreateAdmins and cannot change ADMIN permissions
+               (existing().role == 'ADMIN' &&
+                incoming().role == 'ADMIN' &&
+                adminHasPermission('canCreateAdmins') &&
+                !incoming().diff(existing()).affectedKeys().hasAny(['permissions'])) ||
+               // Managing lower roles (SUB_ADMIN, TEACHER, STAFF, STUDENT) without promoting to ADMIN
+               (existing().role in ['SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+                incoming().role in ['SUB_ADMIN', 'TEACHER', 'STAFF', 'STUDENT'] &&
+                (!incoming().diff(existing()).affectedKeys().hasAny(['permissions']) ||
+                 (incoming().role == 'SUB_ADMIN' && adminHasPermission('canCreateSubAdmins'))))
+             ))
+          ))
+        );
+
+        // Permanent Owner document can NEVER be deleted by anyone; deleting an ADMIN requires OWNER or canCreateAdmins
+        allow delete: if isSignedIn() && isValidId(memberUid) &&
+                         !isProtectedOwnerMemberDoc(existing()) &&
+                         request.auth.uid != memberUid && (
+          isPermanentOwner() ||
+          (hasActiveRole('ADMIN') && existing().role != 'ADMIN') ||
+          (adminHasPermission('canCreateAdmins') && existing().role == 'ADMIN')
+        );
+      }
+
+      // 3.3 Branches (Read: active academy members; Write: Owner/Admin only)
+      match /branches/{branchId} {
+        allow get: if isValidId(branchId) && isActiveAcademyUser();
+        allow list: if isActiveAcademyUser();
+        allow create: if isValidId(branchId) &&
+                         incoming().keys().hasAll(['branchName', 'addedBy', 'createdAt']) &&
+                         incoming().keys().hasOnly(['branchName', 'address', 'contactNo', 'addedBy', 'createdAt', 'updatedAt']) &&
+                         isValidBranch(incoming()) &&
+                         isAdminOrOwner();
+        allow update: if isValidId(branchId) &&
+                         isValidBranch(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['branchName', 'address', 'contactNo', 'addedBy', 'updatedAt']) &&
+                         isAdminOrOwner();
+        allow delete: if isValidId(branchId) && isAdminOrOwner();
+      }
+
+      // 3.4 Courses (Read: active academy members; Write: Owner/Admin only)
+      match /courses/{courseId} {
+        allow get: if isValidId(courseId) && isActiveAcademyUser();
+        allow list: if isActiveAcademyUser();
+        allow create: if isValidId(courseId) &&
+                         incoming().keys().hasAll(['courseName', 'defaultDuration', 'defaultFees', 'addedBy', 'createdAt']) &&
+                         incoming().keys().hasOnly(['courseName', 'defaultDuration', 'defaultFees', 'addedBy', 'createdAt', 'updatedAt']) &&
+                         isValidCourse(incoming()) &&
+                         isAdminOrOwner();
+        allow update: if isValidId(courseId) &&
+                         isValidCourse(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['courseName', 'defaultDuration', 'defaultFees', 'addedBy', 'updatedAt']) &&
+                         isAdminOrOwner();
+        allow delete: if isValidId(courseId) && isAdminOrOwner();
+      }
+
+      // 3.5 Employees (Owner/Admin full CRUD; Employee/Sub-Admin read own profile only; Sub-Admin cannot create/edit/delete)
+      match /employees/{employeeId} {
+        allow get: if isSignedIn() && isValidId(employeeId) && (
+          isAdminOrOwner() ||
+          (hasActiveMemberDoc() && resource.data.authUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isAdminOrOwner() ||
+          (hasActiveMemberDoc() && resource.data.authUid == request.auth.uid)
+        );
+        allow create: if isValidId(employeeId) &&
+                         incoming().keys().hasAll(['employeeId', 'name', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'createdAt']) &&
+                         incoming().keys().hasOnly(['employeeId', 'authUid', 'name', 'contactNo', 'email', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'photoUri', 'createdAt', 'updatedAt']) &&
+                         isValidEmployee(incoming()) &&
+                         isAdminOrOwner();
+        allow update: if isValidId(employeeId) &&
+                         isValidEmployee(incoming()) &&
+                         incoming().employeeId == existing().employeeId &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'name', 'contactNo', 'email', 'department', 'branchName', 'dateOfJoining', 'canManageStudents', 'canViewFees', 'canMarkAttendance', 'photoUri', 'updatedAt']) &&
+                         isAdminOrOwner();
+        allow delete: if isValidId(employeeId) && isAdminOrOwner();
+      }
+
+      // 3.6 Students
+      // - Owner/Admin: full CRUD
+      // - Sub-Admin: read; create only if permissions.canCreateStudents; update profile fields only if permissions.canEditStudents (cannot alter fee totals or delete)
+      // - Teacher: read assigned students only (assignedTeacherUid == uid)
+      // - Student: read own student record only (portalAuthUid == uid)
+      match /students/{studentId} {
+        allow get: if isSignedIn() && isValidId(studentId) && (
+          isAdminOrOwner() ||
+          isSubAdmin() ||
+          (isTeacher() && resource.data.assignedTeacherUid == request.auth.uid) ||
+          (isStudent() && resource.data.portalAuthUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isAdminOrOwner() ||
+          isSubAdmin() ||
+          (isTeacher() && resource.data.assignedTeacherUid == request.auth.uid) ||
+          (isStudent() && resource.data.portalAuthUid == request.auth.uid)
+        );
+        allow create: if isSignedIn() && isValidId(studentId) && (
+          isAdminOrOwner() ||
+          subAdminCanCreateStudents()
+        ) &&
+                         request.resource.data.keys().hasAll(['admissionNo', 'name', 'courseName', 'branchName', 'batchName', 'dateOfJoining', 'courseDuration', 'totalFees', 'paidFees', 'pendingFees', 'paymentPlan', 'installmentCount', 'assignedTeacherId', 'assignedTeacherName', 'portalUserId', 'status', 'createdAt']) &&
+                         request.resource.data.keys().hasOnly(['admissionNo', 'name', 'contactNo', 'address', 'fatherName', 'motherName', 'studentPhotoUri', 'aadhaarCardUri', 'courseName', 'branchName', 'batchName', 'batchTiming', 'dateOfJoining', 'courseDuration', 'totalFees', 'paidFees', 'pendingFees', 'paymentPlan', 'installmentCount', 'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'portalUserId', 'portalAuthUid', 'nextDueDate', 'monthlyFeeAmount', 'status', 'createdAt', 'updatedAt']) &&
+                         isValidStudent(request.resource.data);
+        allow update: if isSignedIn() && isValidId(studentId) && (
+          isAdminOrOwner() ||
+          (subAdminCanEditStudents() &&
+           request.resource.data.totalFees == resource.data.totalFees &&
+           request.resource.data.paidFees == resource.data.paidFees &&
+           request.resource.data.pendingFees == resource.data.pendingFees)
+        ) &&
+                         request.resource.data.admissionNo == resource.data.admissionNo &&
+                         request.resource.data.createdAt == resource.data.createdAt &&
+                         request.resource.data.diff(resource.data).affectedKeys().hasOnly(['name', 'contactNo', 'address', 'fatherName', 'motherName', 'studentPhotoUri', 'aadhaarCardUri', 'courseName', 'branchName', 'batchName', 'batchTiming', 'dateOfJoining', 'courseDuration', 'totalFees', 'paidFees', 'pendingFees', 'paymentPlan', 'installmentCount', 'assignedTeacherId', 'assignedTeacherUid', 'assignedTeacherName', 'portalUserId', 'portalAuthUid', 'nextDueDate', 'monthlyFeeAmount', 'status', 'updatedAt']) &&
+                         isValidStudent(request.resource.data);
+        allow delete: if isSignedIn() && isValidId(studentId) && isAdminOrOwner();
+      }
+
+      // 3.7 Employee Attendance (GPS + Selfie)
+      // - Owner/Admin: full CRUD
+      // - Sub-Admin / Teacher / Staff: read, create, and clock-out update for their own authUid only
+      match /employee_attendance/{recordId} {
+        allow get: if isSignedIn() && isValidId(recordId) && (
+          isAdminOrOwner() ||
+          ((isSubAdmin() || isTeacher() || isStaff()) && resource.data.authUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isAdminOrOwner() ||
+          ((isSubAdmin() || isTeacher() || isStaff()) && resource.data.authUid == request.auth.uid)
+        );
+        allow create: if isValidId(recordId) &&
+                         incoming().keys().hasAll(['employeeId', 'employeeName', 'department', 'date', 'time', 'status', 'latitude', 'longitude', 'distanceMeters', 'isMockLocation', 'workedMinutes', 'requiredMinutes', 'createdAt']) &&
+                         incoming().keys().hasOnly(['employeeId', 'authUid', 'employeeName', 'department', 'date', 'time', 'status', 'latitude', 'longitude', 'distanceMeters', 'selfieUri', 'isMockLocation', 'deviceModel', 'checkOutTime', 'workedMinutes', 'requiredMinutes', 'notes', 'createdAt', 'updatedAt']) &&
+                         isValidEmployeeAttendance(incoming()) && (
+          isAdminOrOwner() ||
+          ((isSubAdmin() || isTeacher() || isStaff()) && incoming().authUid == request.auth.uid)
+        );
+        allow update: if isValidId(recordId) &&
+                         isValidEmployeeAttendance(incoming()) &&
+                         incoming().employeeId == existing().employeeId &&
+                         incoming().date == existing().date &&
+                         incoming().createdAt == existing().createdAt && (
+          (isAdminOrOwner() &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['authUid', 'employeeName', 'department', 'time', 'status', 'latitude', 'longitude', 'distanceMeters', 'selfieUri', 'isMockLocation', 'deviceModel', 'checkOutTime', 'workedMinutes', 'requiredMinutes', 'notes', 'updatedAt'])) ||
+          ((isSubAdmin() || isTeacher() || isStaff()) &&
+           existing().authUid == request.auth.uid &&
+           incoming().authUid == existing().authUid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'workedMinutes', 'notes', 'updatedAt']))
+        );
+        allow delete: if isValidId(recordId) && isAdminOrOwner();
+      }
+
+      // 3.8 Student Attendance (GPS + Selfie / Teacher Batch Attendance)
+      // - Owner/Admin: full CRUD
+      // - Teacher: read/create/update attendance they mark for their assigned students
+      // - Student: read/create/clock-out update own attendance only
+      match /student_attendance/{recordId} {
+        allow get: if isSignedIn() && isValidId(recordId) && (
+          isAdminOrOwner() ||
+          (isTeacher() && (resource.data.markedByUid == request.auth.uid || resource.data.assignedTeacherUid == request.auth.uid)) ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isAdminOrOwner() ||
+          (isTeacher() && (resource.data.markedByUid == request.auth.uid || resource.data.assignedTeacherUid == request.auth.uid)) ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+        );
+        allow create: if isValidId(recordId) &&
+                         incoming().keys().hasAll(['admissionNo', 'studentName', 'courseName', 'batchName', 'date', 'status', 'markedByUserId', 'workedMinutes', 'requiredMinutes', 'latitude', 'longitude', 'distanceMeters', 'isMockLocation', 'createdAt']) &&
+                         incoming().keys().hasOnly(['admissionNo', 'studentAuthUid', 'markedByUid', 'assignedTeacherUid', 'studentName', 'courseName', 'batchName', 'date', 'status', 'markedByUserId', 'checkInTime', 'checkOutTime', 'workedMinutes', 'requiredMinutes', 'notes', 'latitude', 'longitude', 'distanceMeters', 'selfieUri', 'isMockLocation', 'deviceModel', 'createdAt', 'updatedAt']) &&
+                         isValidStudentAttendance(incoming()) && (
+          isAdminOrOwner() ||
+          (isTeacher() && incoming().markedByUid == request.auth.uid) ||
+          (isStudent() && incoming().studentAuthUid == request.auth.uid && incoming().markedByUid == request.auth.uid)
+        );
+        allow update: if isValidId(recordId) &&
+                         isValidStudentAttendance(incoming()) &&
+                         incoming().admissionNo == existing().admissionNo &&
+                         incoming().date == existing().date &&
+                         incoming().createdAt == existing().createdAt && (
+          (isAdminOrOwner() &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['studentAuthUid', 'markedByUid', 'assignedTeacherUid', 'studentName', 'courseName', 'batchName', 'status', 'markedByUserId', 'checkInTime', 'checkOutTime', 'workedMinutes', 'requiredMinutes', 'notes', 'latitude', 'longitude', 'distanceMeters', 'selfieUri', 'isMockLocation', 'deviceModel', 'updatedAt'])) ||
+          (isTeacher() &&
+           (existing().markedByUid == request.auth.uid || existing().assignedTeacherUid == request.auth.uid) &&
+           incoming().markedByUid == request.auth.uid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['status', 'markedByUserId', 'markedByUid', 'checkInTime', 'checkOutTime', 'workedMinutes', 'notes', 'updatedAt'])) ||
+          (isStudent() &&
+           existing().studentAuthUid == request.auth.uid &&
+           incoming().studentAuthUid == existing().studentAuthUid &&
+           incoming().diff(existing()).affectedKeys().hasOnly(['checkOutTime', 'workedMinutes', 'notes', 'updatedAt']))
+        );
+        allow delete: if isValidId(recordId) && isAdminOrOwner();
+      }
+
+      // 3.9 Fee Payments (Owner/Admin full CRUD; Student read own only; Sub-Admin read-only if permitted)
+      match /fee_payments/{paymentId} {
+        allow get: if isSignedIn() && isValidId(paymentId) && (
+          isAdminOrOwner() ||
+          subAdminCanViewFees() ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isAdminOrOwner() ||
+          subAdminCanViewFees() ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+        );
+        allow create: if isValidId(paymentId) &&
+                         incoming().keys().hasAll(['receiptNo', 'admissionNo', 'studentName', 'amount', 'paymentDate', 'paymentMode', 'paymentPlan', 'collectedBy', 'createdAt']) &&
+                         incoming().keys().hasOnly(['receiptNo', 'admissionNo', 'studentAuthUid', 'studentName', 'amount', 'paymentDate', 'paymentMode', 'paymentPlan', 'installmentMonth', 'courseName', 'nextDueDate', 'collectedBy', 'remarks', 'createdAt', 'updatedAt']) &&
+                         isValidFeePayment(incoming()) &&
+                         isAdminOrOwner();
+        allow update: if isValidId(paymentId) &&
+                         isValidFeePayment(incoming()) &&
+                         incoming().receiptNo == existing().receiptNo &&
+                         incoming().admissionNo == existing().admissionNo &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['studentAuthUid', 'studentName', 'amount', 'paymentDate', 'paymentMode', 'paymentPlan', 'installmentMonth', 'courseName', 'nextDueDate', 'collectedBy', 'remarks', 'updatedAt']) &&
+                         isAdminOrOwner();
+        allow delete: if isValidId(paymentId) && isAdminOrOwner();
+      }
+
+      // 3.10 Fee Installments (Owner/Admin full CRUD; Student read own only; Sub-Admin read-only if permitted)
+      match /fee_installments/{installmentId} {
+        allow get: if isSignedIn() && isValidId(installmentId) && (
+          isAdminOrOwner() ||
+          subAdminCanViewFees() ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isAdminOrOwner() ||
+          subAdminCanViewFees() ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+        );
+        allow create: if isValidId(installmentId) &&
+                         incoming().keys().hasAll(['admissionNo', 'studentName', 'courseName', 'monthName', 'installmentNumber', 'dueDate', 'installmentAmount', 'amountPaid', 'remainingAmount', 'status', 'createdAt']) &&
+                         incoming().keys().hasOnly(['admissionNo', 'studentAuthUid', 'studentName', 'courseName', 'monthName', 'installmentNumber', 'dueDate', 'installmentAmount', 'amountPaid', 'remainingAmount', 'status', 'paymentMode', 'lastPaymentDate', 'remarks', 'createdAt', 'updatedAt']) &&
+                         isValidFeeInstallment(incoming()) &&
+                         isAdminOrOwner();
+        allow update: if isValidId(installmentId) &&
+                         isValidFeeInstallment(incoming()) &&
+                         incoming().admissionNo == existing().admissionNo &&
+                         incoming().installmentNumber == existing().installmentNumber &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['studentAuthUid', 'studentName', 'courseName', 'monthName', 'dueDate', 'installmentAmount', 'amountPaid', 'remainingAmount', 'status', 'paymentMode', 'lastPaymentDate', 'remarks', 'updatedAt']) &&
+                         isAdminOrOwner();
+        allow delete: if isValidId(installmentId) && isAdminOrOwner();
+      }
+
+      // 3.11 Notifications (Read: active academy members; Write: Owner/Admin only)
+      match /notifications/{notificationId} {
+        allow get: if isValidId(notificationId) && isActiveAcademyUser();
+        allow list: if isActiveAcademyUser();
+        allow create: if isValidId(notificationId) &&
+                         incoming().keys().hasAll(['title', 'message', 'category', 'targetType', 'date', 'time', 'sentBy', 'createdAt']) &&
+                         incoming().keys().hasOnly(['title', 'message', 'category', 'targetType', 'targetValue', 'date', 'time', 'sentBy', 'createdAt', 'updatedAt']) &&
+                         isValidAppNotification(incoming()) &&
+                         isAdminOrOwner();
+        allow update: if isValidId(notificationId) &&
+                         isValidAppNotification(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['title', 'message', 'category', 'targetType', 'targetValue', 'date', 'time', 'sentBy', 'updatedAt']) &&
+                         isAdminOrOwner();
+        allow delete: if isValidId(notificationId) && isAdminOrOwner();
+      }
+
+      // 3.12 Holidays (Read: active academy members; Write: Owner/Admin only)
+      match /holidays/{holidayId} {
+        allow get: if isValidId(holidayId) && isActiveAcademyUser();
+        allow list: if isActiveAcademyUser();
+        allow create: if isValidId(holidayId) &&
+                         incoming().keys().hasAll(['holidayName', 'date', 'createdAt']) &&
+                         incoming().keys().hasOnly(['holidayName', 'date', 'description', 'createdAt', 'updatedAt']) &&
+                         isValidHoliday(incoming()) &&
+                         isAdminOrOwner();
+        allow update: if isValidId(holidayId) &&
+                         isValidHoliday(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['holidayName', 'date', 'description', 'updatedAt']) &&
+                         isAdminOrOwner();
+        allow delete: if isValidId(holidayId) && isAdminOrOwner();
+      }
+
+      // 3.13 Office Settings / Geofence (Read: active academy members; Write: Owner/Admin only)
+      match /office_settings/{settingId} {
+        allow get: if isValidId(settingId) && isActiveAcademyUser();
+        allow list: if isActiveAcademyUser();
+        allow create: if isValidId(settingId) &&
+                         incoming().keys().hasAll(['officeName', 'latitude', 'longitude', 'allowedRadiusMeters', 'weeklyOff', 'standardDailyHours', 'standardStudentDailyHours', 'createdAt']) &&
+                         incoming().keys().hasOnly(['officeName', 'latitude', 'longitude', 'allowedRadiusMeters', 'weeklyOff', 'standardDailyHours', 'standardStudentDailyHours', 'createdAt', 'updatedAt']) &&
+                         isValidOfficeSettings(incoming()) &&
+                         isAdminOrOwner();
+        allow update: if isValidId(settingId) &&
+                         isValidOfficeSettings(incoming()) &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['officeName', 'latitude', 'longitude', 'allowedRadiusMeters', 'weeklyOff', 'standardDailyHours', 'standardStudentDailyHours', 'updatedAt']) &&
+                         isAdminOrOwner();
+        allow delete: if isValidId(settingId) && isAdminOrOwner();
+      }
+
+      // 3.14 Audit Logs (Append-only immutable; Read: Owner/Admin only; Create: active member for own actorUid)
+      match /audit_logs/{logId} {
+        allow get: if isValidId(logId) && isAdminOrOwner();
+        allow list: if isAdminOrOwner();
+        allow create: if isValidId(logId) &&
+                         incoming().keys().hasAll(['actorId', 'actorUid', 'role', 'action', 'details', 'date', 'time', 'createdAt']) &&
+                         incoming().keys().hasOnly(['actorId', 'actorUid', 'role', 'action', 'details', 'date', 'time', 'deviceInfo', 'createdAt']) &&
+                         isValidAuditLog(incoming()) &&
+                         incoming().actorUid == request.auth.uid &&
+                         isActiveAcademyUser();
+        allow update, delete: if false;
+      }
+
+      // 3.15 Student Interviews / Placements
+      match /student_interviews/{interviewId} {
+        allow get: if isSignedIn() && isValidId(interviewId) && (
+          isAdminOrOwner() ||
+          isSubAdmin() ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+        );
+        allow list: if isSignedIn() && (
+          isAdminOrOwner() ||
+          isSubAdmin() ||
+          (isStudent() && resource.data.studentAuthUid == request.auth.uid)
+        );
+        allow create: if isValidId(interviewId) &&
+                         incoming().keys().hasAll(['interviewId', 'admissionNo', 'studentName', 'companyName', 'interviewDate', 'status', 'addedBy', 'createdAt']) &&
+                         incoming().keys().hasOnly(['interviewId', 'admissionNo', 'studentAuthUid', 'studentName', 'courseName', 'companyName', 'jobRole', 'interviewDate', 'interviewLocation', 'status', 'remarks', 'addedBy', 'createdAt', 'updatedAt']) &&
+                         isValidStudentInterview(incoming()) && (
+          isAdminOrOwner() ||
+          subAdminCanEditStudents()
+        );
+        allow update: if isValidId(interviewId) &&
+                         isValidStudentInterview(incoming()) &&
+                         incoming().interviewId == existing().interviewId &&
+                         incoming().admissionNo == existing().admissionNo &&
+                         incoming().createdAt == existing().createdAt &&
+                         incoming().diff(existing()).affectedKeys().hasOnly(['studentAuthUid', 'studentName', 'courseName', 'companyName', 'jobRole', 'interviewDate', 'interviewLocation', 'status', 'remarks', 'addedBy', 'updatedAt']) && (
+          isAdminOrOwner() ||
+          subAdminCanEditStudents()
+        );
+        allow delete: if isValidId(interviewId) && isAdminOrOwner();
+      }
+    }
+
+    // =========================================================================
+    // 4. LEGACY /users/{userId} PATHS (NON-DESTRUCTIVE MIGRATION LOCKDOWN)
+    // =========================================================================
+    // - Self-role assignment (activePortalRole / role) is strictly forbidden.
+    // - Legacy subcollections are accessible ONLY to verified Owner/Admins for
+    //   non-destructive data preservation & migration; ordinary Gmail users are
+    //   completely blocked from reading or creating isolated workspaces.
+    match /users/{userId} {
+      allow get: if isOwner(userId) && isAdminOrOwner();
+      allow list: if false;
+      allow create: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isAdminOrOwner() &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'displayName', 'email', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'displayName', 'email', 'photoUrl', 'createdAt', 'updatedAt']) &&
+                       isValidLegacyUserProfile(incoming());
+      allow update: if isOwner(userId) &&
+                       isValidId(userId) &&
+                       isAdminOrOwner() &&
+                       isValidLegacyUserProfile(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'photoUrl', 'updatedAt']);
+      allow delete: if false;
+
+      match /{legacyCollection}/{docId} {
+        allow get, list: if isOwner(userId) && isAdminOrOwner();
+        allow write: if false;
+      }
+    }
+  }
+}
