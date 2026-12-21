@@ -256,7 +256,12 @@ class SparkInvitationRepository(
                 requireExistingEmployee: Boolean
             ): UsernameLinkInspectionSnapshot {
                 // 1. Inspect username_reservations/{normalizedUsername} from SERVER
-                val resSnap = getDocumentStrictServer(usernameReservationDoc(normalizedUsername))
+                val resSnap = runWithDiagnosticLog(
+                    operation = "inspectForInvitation.username_reservation",
+                    username = normalizedUsername
+                ) {
+                    getDocumentStrictServer(usernameReservationDoc(normalizedUsername))
+                }
                 val reservationState = if (resSnap.exists()) {
                     ServerUsernameReservationState(
                         exists = true,
@@ -278,7 +283,13 @@ class SparkInvitationRepository(
                     reservationState.invitationToken.isNotBlank() &&
                     reservationState.invitationToken != LEGACY_BACKFILL_RESERVATION_SENTINEL
                 ) {
-                    val invSnap = getDocumentStrictServer(accountInvitationDoc(reservationState.invitationToken))
+                    val invSnap = runWithDiagnosticLog(
+                        operation = "inspectForInvitation.account_invitation",
+                        username = normalizedUsername,
+                        explicitSecrets = listOf(reservationState.invitationToken)
+                    ) {
+                        getDocumentStrictServer(accountInvitationDoc(reservationState.invitationToken))
+                    }
                     if (invSnap.exists()) {
                         ServerReferencedInvitationState(
                             exists = true,
@@ -302,13 +313,23 @@ class SparkInvitationRepository(
                     reservationState.status == "CLAIMED" &&
                     reservationState.uid.isNotBlank()
                 ) {
-                    parseMemberSnapshot(getDocumentStrictServer(memberDoc(reservationState.uid)))
+                    runWithDiagnosticLog(
+                        operation = "inspectForInvitation.reservation_member",
+                        username = normalizedUsername
+                    ) {
+                        parseMemberSnapshot(getDocumentStrictServer(memberDoc(reservationState.uid)))
+                    }
                 } else {
                     ServerMemberSnapshotState(exists = false)
                 }
 
                 // 4. Inspect login_directory/{normalizedUsername}
-                val dirSnap = getDocumentStrictServer(loginDirectoryDoc(normalizedUsername))
+                val dirSnap = runWithDiagnosticLog(
+                    operation = "inspectForInvitation.login_directory",
+                    username = normalizedUsername
+                ) {
+                    getDocumentStrictServer(loginDirectoryDoc(normalizedUsername))
+                }
                 val loginDirState = if (dirSnap.exists()) {
                     ServerLoginDirectoryState(
                         exists = true,
@@ -320,7 +341,12 @@ class SparkInvitationRepository(
                 }
 
                 // 5. Inspect academy/main/members for any member owning this normalized username
-                val allMembersSnap = academyMainDoc().collection("members").get(Source.SERVER).await()
+                val allMembersSnap = runWithDiagnosticLog(
+                    operation = "inspectForInvitation.members_list",
+                    username = normalizedUsername
+                ) {
+                    academyMainDoc().collection("members").get(Source.SERVER).await()
+                }
                 val matchingMembers = allMembersSnap.documents
                     .map { parseMemberSnapshot(it) }
                     .filter {
@@ -333,12 +359,17 @@ class SparkInvitationRepository(
                 val shouldCheckEmployee = requireExistingEmployee ||
                     targetRole.trim().uppercase(Locale.ROOT) in EMPLOYEE_PROVISIONABLE_ROLES
                 val employeeState: ServerEmployeeLinkState? = if (shouldCheckEmployee) {
-                    resolveExistingEmployeeState(
-                        explicitEmployeeId = explicitEmployeeId,
-                        explicitEmployeeDocId = explicitEmployeeDocId,
-                        normalizedUsername = normalizedUsername,
-                        requireExistingEmployee = requireExistingEmployee
-                    )
+                    runWithDiagnosticLog(
+                        operation = "inspectForInvitation.resolve_employee",
+                        username = normalizedUsername
+                    ) {
+                        resolveExistingEmployeeState(
+                            explicitEmployeeId = explicitEmployeeId,
+                            explicitEmployeeDocId = explicitEmployeeDocId,
+                            normalizedUsername = normalizedUsername,
+                            requireExistingEmployee = requireExistingEmployee
+                        )
+                    }
                 } else {
                     null
                 }
@@ -382,7 +413,13 @@ class SparkInvitationRepository(
                         )
                     )
                 }
-                batch.commit().await()
+                runWithDiagnosticLog(
+                    operation = "executeStaleCleanup.batchCommit",
+                    username = cleanupPlan.deleteReservationUsername ?: cleanupPlan.deleteOrphanedLoginDirectoryUsername,
+                    explicitSecrets = listOfNotNull(cleanupPlan.revokeExpiredInvitationToken)
+                ) {
+                    batch.commit().await()
+                }
             }
 
             override suspend fun commitNewInvitation(
@@ -430,7 +467,13 @@ class SparkInvitationRepository(
                 val batch = db.batch()
                 batch.set(accountInvitationDoc(token), invitationPayload)
                 batch.set(usernameReservationDoc(normalizedUsername), reservationPayload)
-                batch.commit().await()
+                runWithDiagnosticLog(
+                    operation = "commitNewInvitation.batchCommit",
+                    username = normalizedUsername,
+                    explicitSecrets = listOf(token, syntheticAuthEmail)
+                ) {
+                    batch.commit().await()
+                }
 
                 val createdInvite = FirestoreAccountInvitation(
                     token = token,
@@ -732,7 +775,13 @@ class SparkInvitationRepository(
             val batch = db.batch()
             batch.set(accountInvitationDoc(token), invitationPayload)
             batch.set(usernameReservationDoc(normalizedUsername), reservationPayload)
-            batch.commit().await()
+            runWithDiagnosticLog(
+                operation = "createInvitation.subAdminBatchCommit",
+                username = normalizedUsername,
+                explicitSecrets = listOf(token, syntheticAuthEmail)
+            ) {
+                batch.commit().await()
+            }
 
             val createdInvite = FirestoreAccountInvitation(
                 token = token,
@@ -1567,10 +1616,56 @@ class SparkInvitationRepository(
         }
     }
 
+    private inline fun <T> runWithDiagnosticLog(
+        operation: String,
+        username: String? = null,
+        explicitSecrets: Collection<String> = emptyList(),
+        block: () -> T
+    ): T {
+        return try {
+            block()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (t: Throwable) {
+            logDiagnosticFailure(
+                operation = operation,
+                t = t,
+                username = username,
+                explicitSecrets = explicitSecrets
+            )
+            throw t
+        }
+    }
+
+    private fun logDiagnosticFailure(
+        operation: String,
+        t: Throwable,
+        username: String? = null,
+        explicitSecrets: Collection<String> = emptyList()
+    ) {
+        val fsEx = generateSequence(t) { it.cause }
+            .filterIsInstance<FirebaseFirestoreException>()
+            .firstOrNull()
+        val errorCode = fsEx?.code?.name ?: SecurityLogSanitizer.extractSafeErrorCode(t)
+        val rawMsg = fsEx?.message ?: t.message
+        val sanitizedMsg = SecurityLogSanitizer.sanitizeMessage(rawMsg, explicitSecrets)
+            .ifBlank { "No message" }
+        val userLabel = username?.takeIf { it.isNotBlank() } ?: "-"
+        Log.e(
+            TAG,
+            "INVITE_DIAG op=$operation username=$userLabel code=$errorCode message=$sanitizedMsg"
+        )
+    }
+
     private fun mapCreateFailure(
         t: Throwable,
         normalizedUsername: String
     ): SparkInvitationResult.Error {
+        logDiagnosticFailure(
+            operation = "mapCreateFailure",
+            t = t,
+            username = normalizedUsername
+        )
         val fsEx = generateSequence(t) { it.cause }
             .filterIsInstance<FirebaseFirestoreException>()
             .firstOrNull()
