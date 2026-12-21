@@ -41,12 +41,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.firebase.CreatedSparkInvitation
 import com.example.data.firebase.FirestoreAcademyMember
 import com.example.data.firebase.FirestoreAcademyRepository
 import com.example.data.firebase.FirestoreAccountInvitation
 import com.example.data.firebase.GoogleAuthManager
+import com.example.data.firebase.InviteDiagnosticBuffer
 import com.example.data.firebase.LegacyBackfillExecutionReport
 import com.example.data.firebase.LegacyUsernameBackfillPlanner
 import com.example.data.firebase.LegacyUsernameBackfillRunner
@@ -59,6 +61,7 @@ import com.example.data.firebase.SparkInvitationRepository
 import com.example.data.firebase.SparkInvitationResult
 import com.example.data.firebase.SparkUsernameConflictCodes
 import com.example.data.firebase.isPermanentOwnerIdentifier
+import com.example.ui.components.InviteDiagnosticViewerDialog
 import com.example.ui.components.OwnerPasswordResetDialog
 import com.example.ui.components.RoleBadge
 import com.example.ui.components.SectionHeader
@@ -158,6 +161,13 @@ fun AdminMembersSection(
     var isRunningLegacyBackfill by remember { mutableStateOf(false) }
     var legacyBackfillReport by remember { mutableStateOf<LegacyBackfillExecutionReport?>(null) }
     var legacyBackfillError by remember { mutableStateOf<String?>(null) }
+
+    // TEMPORARY Owner-only in-memory INVITE_DIAG viewer state
+    var showInviteDiagDialog by remember { mutableStateOf(false) }
+    val rawInviteDiagEntries by InviteDiagnosticBuffer.entries.collectAsStateWithLifecycle()
+    val visibleInviteDiagEntries = remember(isPermanentOwnerCaller, rawInviteDiagEntries) {
+        if (isPermanentOwnerCaller) rawInviteDiagEntries else emptyList()
+    }
 
     fun createRepo(): FirestoreAcademyRepository {
         val dbId = runCatching { appContext.getString(R.string.firestore_database_id).trim() }.getOrDefault("")
@@ -442,6 +452,101 @@ fun AdminMembersSection(
                     onRecoverStaleSubmit = { submitCreateInvitation(recoverStaleReservation = true) },
                     recoverButtonTestTag = "admin_recover_stale_reservation_button"
                 )
+            }
+        }
+
+        // TEMPORARY Owner-only in-memory INVITE_DIAG viewer card
+        if (isPermanentOwnerCaller) {
+            item {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("owner_invite_diag_card"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = PureWhite),
+                    border = BorderStroke(1.dp, BorderGrey),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Shield,
+                                    contentDescription = "Temporary Owner-only diagnostic logs",
+                                    tint = RoyalNavy,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Invitation Diagnostics (Owner Only)",
+                                    fontFamily = PoppinsFontFamily,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    color = RoyalNavy
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (visibleInviteDiagEntries.isEmpty()) {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                } else {
+                                    RoyalDarkRed.copy(alpha = 0.12f)
+                                }
+                            ) {
+                                Text(
+                                    text = "${visibleInviteDiagEntries.size} log(s)",
+                                    fontFamily = InterFontFamily,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (visibleInviteDiagEntries.isEmpty()) MutedText else RoyalDarkRed,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Temporary in-memory viewer for sanitized INVITE_DIAG errors from this session. Cleared when the app closes.",
+                            fontFamily = InterFontFamily,
+                            fontSize = 11.sp,
+                            lineHeight = 15.sp,
+                            color = MutedText
+                        )
+                        OutlinedButton(
+                            onClick = { showInviteDiagDialog = true },
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, RoyalNavy),
+                            colors = ButtonDefaults.outlinedButtonColors(contentColor = RoyalNavy),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("open_invite_diag_viewer_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = "Open diagnostic logs",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = "View Diagnostic Logs",
+                                fontFamily = InterFontFamily,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+                }
             }
         }
 
@@ -1247,6 +1352,20 @@ fun AdminMembersSection(
                 ownerResetCooldownSeconds = 0
             },
             onDismiss = { showOwnerCodeResetDialog = false }
+        )
+    }
+
+    if (showInviteDiagDialog && isPermanentOwnerCaller) {
+        InviteDiagnosticViewerDialog(
+            caller = effectiveMember,
+            entries = visibleInviteDiagEntries,
+            onCopyLogs = { text ->
+                copyTextToClipboard(context, "INVITE_DIAG Logs", text)
+            },
+            onClearLogs = {
+                InviteDiagnosticBuffer.clearForOwner(effectiveMember)
+            },
+            onDismiss = { showInviteDiagDialog = false }
         )
     }
 }

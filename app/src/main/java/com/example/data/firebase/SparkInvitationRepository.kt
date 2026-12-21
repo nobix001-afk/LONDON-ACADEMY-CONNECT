@@ -1651,6 +1651,13 @@ class SparkInvitationRepository(
         val sanitizedMsg = SecurityLogSanitizer.sanitizeMessage(rawMsg, explicitSecrets)
             .ifBlank { "No message" }
         val userLabel = username?.takeIf { it.isNotBlank() } ?: "-"
+        InviteDiagnosticBuffer.record(
+            operation = operation,
+            username = userLabel,
+            errorCode = errorCode,
+            sanitizedMessage = sanitizedMsg,
+            explicitSecrets = explicitSecrets
+        )
         Log.e(
             TAG,
             "INVITE_DIAG op=$operation username=$userLabel code=$errorCode message=$sanitizedMsg"
